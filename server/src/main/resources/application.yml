@@ -1,0 +1,62 @@
+spring:
+  application:
+    name: one-server
+  datasource:
+    url: ${DB_URL}
+    username: ${DB_USER}
+    password: ${DB_PASSWORD}
+    driver-class-name: com.mysql.cj.jdbc.Driver
+    hikari:
+      maximum-pool-size: 10
+      minimum-idle: 2
+  flyway:
+    enabled: true
+    locations: classpath:db/migration
+    # 迁移用独立 DDL 账号（应用运行时账号只有 CURD，无法建表——最小权限原则）
+    user: ${DB_MIGRATE_USER:${DB_USER}}
+    password: ${DB_MIGRATE_PASSWORD:${DB_PASSWORD}}
+  jackson:
+    time-zone: Asia/Shanghai
+    serialization:
+      write-bigdecimal-as-plain: true
+  servlet:
+    multipart:
+      max-file-size: 5MB
+      max-request-size: 6MB
+
+server:
+  port: ${SERVER_PORT:8080}
+  shutdown: graceful
+  error:
+    include-stacktrace: never
+    include-message: never
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health
+  endpoint:
+    health:
+      show-details: never
+
+mybatis-plus:
+  configuration:
+    map-underscore-to-camel-case: true
+  global-config:
+    banner: false
+
+app:
+  upload-dir: ${APP_UPLOAD_DIR:./uploads}
+  jwt:
+    secret: ${JWT_SECRET}
+    access-ttl-minutes: 15
+    refresh-ttl-days: 7
+  push:
+    jpush:
+      appkey: ${JPUSH_APPKEY:}
+      master-secret: ${JPUSH_MASTER_SECRET:}
+
+logging:
+  level:
+    com.lensen.one: INFO

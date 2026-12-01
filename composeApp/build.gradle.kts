@@ -1,0 +1,116 @@
+@file:OptIn(org.jetbrains.kotlin.gradle.ExperimentalWasmDsl::class)
+
+import org.jetbrains.compose.desktop.application.dsl.TargetFormat
+import org.jetbrains.kotlin.gradle.dsl.JvmTarget
+
+plugins {
+    alias(libs.plugins.kotlinMultiplatform)
+    alias(libs.plugins.androidApplication)
+    alias(libs.plugins.composeMultiplatform)
+    alias(libs.plugins.composeCompiler)
+}
+
+// Compose Desktop 的桌面依赖按当前操作系统选择对应构件
+fun currentDesktopComposeArtifact(): String {
+    val os = System.getProperty("os.name").lowercase()
+    val arch = System.getProperty("os.arch").lowercase()
+    val isArm = "aarch64" in arch || "arm" in arch
+    return when {
+        "mac" in os -> if (isArm) "org.jetbrains.compose.desktop:desktop-jvm-macos-arm64"
+                       else "org.jetbrains.compose.desktop:desktop-jvm-macos-x64"
+        "windows" in os -> "org.jetbrains.compose.desktop:desktop-jvm-windows-x64"
+        "linux" in os -> if (isArm) "org.jetbrains.compose.desktop:desktop-jvm-linux-arm64"
+                         else "org.jetbrains.compose.desktop:desktop-jvm-linux-x64"
+        else -> error("Compose Desktop 不支持的操作系统: $os")
+    }
+}
+
+kotlin {
+    // Android
+    androidTarget {
+        compilerOptions {
+            jvmTarget.set(JvmTarget.JVM_17)
+        }
+    }
+
+    // macOS / Windows / Linux 桌面端（JVM）
+    jvm("desktop")
+
+    // Web（WebAssembly）
+    wasmJs {
+        browser {
+            commonWebpackConfig {
+                outputFileName = "composeApp.js"
+            }
+        }
+        binaries.executable()
+    }
+
+    sourceSets {
+        // 三端共享的代码与依赖都放 commonMain
+        val commonMain by getting {
+            dependencies {
+                implementation(libs.compose.runtime)
+                implementation(libs.compose.foundation)
+                implementation(libs.compose.material3)
+                implementation(libs.compose.ui)
+                implementation(libs.compose.resources)
+            }
+        }
+
+        val androidMain by getting {
+            dependencies {
+                implementation(libs.androidx.activity.compose)
+            }
+        }
+
+        val desktopMain by getting {
+            dependencies {
+                implementation("${currentDesktopComposeArtifact()}:${libs.versions.composeMultiplatform.get()}")
+            }
+        }
+    }
+}
+
+android {
+    namespace = "com.lensen.one"
+    compileSdk = libs.versions.androidCompileSdk.get().toInt()
+
+    defaultConfig {
+        applicationId = "com.lensen.one"
+        minSdk = libs.versions.androidMinSdk.get().toInt()
+        targetSdk = libs.versions.androidTargetSdk.get().toInt()
+        versionCode = 1
+        versionName = "1.0.0"
+    }
+
+    packaging {
+        resources {
+            excludes += "/META-INF/{AL2.0,LGPL2.1}"
+        }
+    }
+
+    buildTypes {
+        release {
+            isMinifyEnabled = false
+        }
+    }
+
+    compileOptions {
+        sourceCompatibility = JavaVersion.VERSION_17
+        targetCompatibility = JavaVersion.VERSION_17
+    }
+}
+
+// 桌面端打包配置（./gradlew :composeApp:packageDistributionForCurrentOS）
+compose.desktop {
+    application {
+        mainClass = "com.lensen.one.MainKt"
+
+        nativeDistributions {
+            targetFormats(TargetFormat.Dmg, TargetFormat.Msi, TargetFormat.Deb)
+            packageName = "ONE"
+            packageVersion = "1.0.0"
+        }
+    }
+}

@@ -1,0 +1,46 @@
+package com.lensen.one.server.entity
+
+import com.baomidou.mybatisplus.annotation.FieldStrategy
+import com.baomidou.mybatisplus.annotation.IdType
+import com.baomidou.mybatisplus.annotation.TableField
+import com.baomidou.mybatisplus.annotation.TableId
+import com.baomidou.mybatisplus.annotation.TableName
+import java.math.BigDecimal
+import java.time.LocalDateTime
+
+enum class Direction { IN, OUT }
+
+/** BILL=转账账单（走审批、按保留期清理） TODO=待办（永久保存，同日历同提醒） */
+enum class RecordType { BILL, TODO }
+
+/** 审批状态：仅 BILL 有值（TODO 为 null） */
+enum class RecordStatus { PENDING, APPROVED, REJECTED }
+
+@TableName("`record`")
+class Record {
+    @TableId(type = IdType.AUTO)
+    var id: Long? = null
+
+    @TableField(insertStrategy = FieldStrategy.NEVER, updateStrategy = FieldStrategy.NEVER)
+    var tenantId: Long? = null
+    var type: RecordType = RecordType.BILL
+    /** 提交人/记录人 */
+    var memberId: Long = 0
+    var personId: Long = 0
+    var channelId: Long = 0
+    var direction: Direction = Direction.OUT
+    /** 两位小数金额 */
+    var amount: BigDecimal = BigDecimal.ZERO
+    /** 发生/计划时间：PENDING 审批中为空，由管理员审批时补 */
+    var occurAt: LocalDateTime? = null
+    var remindAt: LocalDateTime? = null
+    var reminded: Boolean = false
+    var status: RecordStatus? = null
+    var approvedBy: Long? = null
+    var approvedAt: LocalDateTime? = null
+    var rejectReason: String? = null
+    var imagePath: String? = null
+    var imageMime: String? = null
+    var remark: String? = null
+    var createdAt: LocalDateTime? = null
+}

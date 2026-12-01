@@ -1,0 +1,90 @@
+package com.lensen.one.server.service
+
+import com.lensen.one.server.common.ApiException
+import com.lensen.one.server.common.ErrorCode
+import org.springframework.beans.factory.annotation.Value
+import org.springframework.stereotype.Service
+import org.springframework.web.multipart.MultipartFile
+import java.io.InputStream
+import java.nio.file.Files
+import java.nio.file.Path
+import java.nio.file.Paths
+import java.nio.file.StandardCopyOption
+import java.time.LocalDate
+import java.time.format.DateTimeFormatter
+import java.util.UUID
+
+data class StoredFile(val path: String, val mime: String)
+
+/**
+ * 截图存储：本地磁盘（按月分目录 + UUID 随机文件名）。
+ * 安全措施：扩展名/MIME 白名单、文件头魔数校验、大小限制、路径穿越防护。
+ * 生产部署时目录应在应用目录之外并做好备份；随账目到期一并物理删除（无痕迹）。
+ */
+@Service
+class FileStorageService(@Value("\${app.upload-dir}") uploadDir: String) {
+
+    private val baseDir: Path = Paths.get(uploadDir).toAbsolutePath().normalize()
+
+    init {
+        Files.createDirectories(baseDir)
+    }
+
+    private val allowedExt = setOf("jpg", "jpeg", "png", "webp")
+    private val allowedMime = setOf("image/jpeg", "image/png", "image/webp")
+    private val maxBytes = 5L * 1024 * 1024
+
+    fun store(file: MultipartFile): StoredFile {
+        if (file.isEmpty) throw ApiException(ErrorCode.BAD_REQUEST, "文件为空")
+        if (file.size > maxBytes) throw ApiException(ErrorCode.BAD_REQUEST, "图片不能超过 5MB")
+
+        val original = file.originalFilename ?: throw ApiException(ErrorCode.BAD_REQUEST, "缺少文件名")
+        val ext = original.substringAfterLast('.', "").lowercase()
+        if (ext !in allowedExt) throw ApiException(ErrorCode.BAD_REQUEST, "仅支持 jpg / png / webp 图片")
+        val mime = file.contentType?.lowercase() ?: ""
+        if (mime !in allowedMime) throw ApiException(ErrorCode.BAD_REQUEST, "仅支持图片类型")
+
+        // 文件头魔数校验：防止改后缀伪造图片
+        val head = file.inputStream.use { it.readNBytes(12) }
+        if (!magicMatches(head, ext)) throw ApiException(ErrorCode.BAD_REQUEST, "文件内容不是合法图片")
+
+        val month = DateTimeFormatter.ofPattern("yyyyMM").format(LocalDate.now())
+        val relPath = "$month/${UUID.randomUUID()}.$ext"
+        val target = resolve(relPath)
+        Files.createDirectories(target.parent)
+        file.inputStream.use { input: InputStream -> Files.copy(input, target, StandardCopyOption.REPLACE_EXISTING) }
+        return StoredFile(relPath, mime)
+    }
+
+    /** 打开已存储文件（供下载/预览），已做路径穿越防护 */
+    fun open(relativePath: String): Path = resolve(relativePath)
+
+    /** 物理删除文件（账目过期清理时连带删除，无痕迹） */
+    fun delete(relativePath: String) {
+        runCatching { Files.deleteIfExists(resolve(relativePath)) }
+    }
+
+    fun mimeOf(relativePath: String): String =
+        when (relativePath.substringAfterLast('.', "").lowercase()) {
+            "png" -> "image/png"
+            "webp" -> "image/webp"
+            else -> "image/jpeg"
+        }
+
+    private fun resolve(relativePath: String): Path {
+        val path = baseDir.resolve(relativePath).normalize()
+        if (!path.startsWith(baseDir)) throw ApiException(ErrorCode.BAD_REQUEST, "非法文件路径")
+        return path
+    }
+
+    private fun magicMatches(head: ByteArray, ext: String): Boolean {
+        if (head.size < 12) return false
+        return when (ext) {
+            "jpg", "jpeg" -> head[0] == 0xFF.toByte() && head[1] == 0xD8.toByte()
+            "png" -> head[0] == 0x89.toByte() && head[1] == 0x50.toByte()
+            "webp" -> head[0] == 0x52.toByte() && head[1] == 0x49.toByte() &&
+                head[8] == 0x57.toByte() && head[9] == 0x45.toByte()
+            else -> false
+        }
+    }
+}
