@@ -8,7 +8,6 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
@@ -32,7 +31,7 @@ import com.lensen.one.data.PresetView
 import com.lensen.one.data.RecordView
 import com.lensen.one.data.SessionExpiredException
 
-/** 全屏转圈遮罩：所有异步操作期间显示，给用户明确的「处理中」反馈 */
+/** 全屏转圈遮罩：异步操作期间给用户明确的「处理中」反馈 */
 @Composable
 fun LoadingOverlay(busy: Boolean, text: String = "处理中…") {
     if (!busy) return
@@ -64,10 +63,7 @@ fun DropdownField(
     var expanded by remember { mutableStateOf(false) }
     val selected = options.firstOrNull { it.id == selectedId }
     Box {
-        OutlinedButton(
-            onClick = { expanded = true },
-            modifier = Modifier.fillMaxWidth(),
-        ) {
+        OutlinedButton(onClick = { expanded = true }, modifier = Modifier.fillMaxWidth()) {
             Text(
                 text = selected?.name ?: "请选择$label",
                 color = if (selected == null) MaterialTheme.colorScheme.onSurfaceVariant
@@ -88,11 +84,24 @@ fun DropdownField(
     }
 }
 
-/** 审批状态徽章 */
+/** 小标签（渠道/人物等，置于卡片顶部） */
+@Composable
+fun TagText(text: String, color: Color = MaterialTheme.colorScheme.primary) {
+    Surface(color = color.copy(alpha = 0.10f), shape = RoundedCornerShape(6.dp)) {
+        Text(
+            text,
+            color = color,
+            style = MaterialTheme.typography.labelSmall,
+            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+        )
+    }
+}
+
+/** 审批状态徽章（置于卡片最右） */
 @Composable
 fun StatusBadge(status: String?) {
     val (text, color) = when (status) {
-        "PENDING" -> "待审批" to Color(0xFFEF6C00)
+        "PENDING" -> "待审核" to Color(0xFFEF6C00)
         "APPROVED" -> "已通过" to Color(0xFF2E7D32)
         "REJECTED" -> "已驳回" to Color(0xFFB3261E)
         else -> return
@@ -121,46 +130,47 @@ fun TypeBadge(type: String) {
     }
 }
 
-/** 账目卡片：日历/列表通用 */
+fun formatMoney(v: Double): String {
+    val cents = (v * 100).toInt()
+    val yuan = cents / 100
+    val rem = (cents % 100 + 100) % 100
+    return "$yuan.${rem.toString().padStart(2, '0')}"
+}
+
+/** 账目卡片：标签在上，审批状态放最右 */
 @Composable
 fun RecordCard(record: RecordView, trailing: (@Composable () -> Unit)? = null) {
     Surface(shape = RoundedCornerShape(12.dp), tonalElevation = 1.dp, modifier = Modifier.fillMaxWidth()) {
-        Row(
-            modifier = Modifier.padding(12.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
+        Row(modifier = Modifier.padding(12.dp), verticalAlignment = Alignment.Top) {
             Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     TypeBadge(record.type)
-                    StatusBadge(record.status)
+                    if (record.channelName.isNotBlank()) TagText(record.channelName, Color(0xFF00695C))
+                    if (record.personName != "-") TagText(record.personName, Color(0xFF6A1B9A))
                 }
                 Text(
-                    "${record.personName} · ${record.channelName}",
+                    text = if (record.type == "TODO") (record.remark ?: "待办事项") else record.personName,
                     style = MaterialTheme.typography.bodyLarge,
                     fontWeight = FontWeight.Medium,
                 )
                 Text(
-                    record.occurAt?.take(16) ?: "待审批定日期",
+                    text = record.occurAt?.take(16) ?: "日期待管理员审核确定",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
                 record.rejectReason?.let {
                     Text("驳回原因：$it", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
                 }
-                record.remark?.let {
-                    Text("备注：$it", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                }
             }
             Column(horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                StatusBadge(record.status)
                 Text(
-                    text = (if (record.direction == "IN") "+" else "-") + "¥" +
-                        String.format("%.2f", record.amount),
+                    text = "¥${formatMoney(record.amount)}",
                     style = MaterialTheme.typography.titleMedium,
                     fontWeight = FontWeight.Bold,
-                    color = if (record.direction == "IN") ColorSchemeIncome else MaterialTheme.colorScheme.error,
                 )
                 if (record.imagePath != null) {
-                    Text("📎 有截图", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Text("有截图", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
                 trailing?.invoke()
             }
@@ -183,7 +193,7 @@ suspend fun safeCall(
     } catch (e: ApiException) {
         showMessage(e.message)
     } catch (_: Exception) {
-        showMessage("网络异常，请检查服务地址")
+        showMessage("网络异常，请检查网络")
     } finally {
         setBusy(false)
     }

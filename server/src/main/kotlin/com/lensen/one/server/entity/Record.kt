@@ -26,8 +26,10 @@ class Record {
     var type: RecordType = RecordType.BILL
     /** 提交人/记录人 */
     var memberId: Long = 0
-    var personId: Long = 0
-    var channelId: Long = 0
+    /** 对方人物：成员提交后为空，审批时管理员补 */
+    var personId: Long? = null
+    /** 渠道：管理员审批时选定（花呗/信用卡） */
+    var channelId: Long? = null
     var direction: Direction = Direction.OUT
     /** 两位小数金额 */
     var amount: BigDecimal = BigDecimal.ZERO

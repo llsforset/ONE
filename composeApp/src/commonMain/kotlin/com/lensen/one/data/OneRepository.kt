@@ -11,18 +11,15 @@ class OneRepository(private val api: ApiClient) {
         api.tokenStore.write(StoredSession(tokens.accessToken, tokens.refreshToken, api.baseUrl))
     }
 
-    suspend fun login(baseUrl: String, username: String, password: String): MemberInfo {
-        setBaseUrl(baseUrl)
+    suspend fun login(username: String, password: String): MemberInfo {
         val tokens = api.post<TokenResponse, LoginBody>(
-            "/api/auth/login",
-            LoginBody(username = username.trim(), password = password),
+            "/api/auth/login", LoginBody(username = username.trim(), password = password),
         ).data ?: throw ApiException(50000, "登录结果为空")
         saveSession(tokens)
         return tokens.member
     }
 
     suspend fun register(
-        baseUrl: String,
         username: String,
         password: String,
         displayName: String,
@@ -30,7 +27,6 @@ class OneRepository(private val api: ApiClient) {
         joinCode: String?,
         tenantName: String?,
     ): MemberInfo {
-        setBaseUrl(baseUrl)
         val tokens = api.post<TokenResponse, RegisterBody>(
             "/api/auth/register",
             RegisterBody(
@@ -48,17 +44,27 @@ class OneRepository(private val api: ApiClient) {
 
     suspend fun me(): MemberInfo = api.get<MemberInfo>("/api/auth/me").data ?: throw SessionExpiredException()
 
+    suspend fun updateProfile(displayName: String): ProfileView =
+        api.put<ProfileView, ProfileBody>("/api/auth/profile", ProfileBody(displayName = displayName.trim()))
+            .data ?: throw ApiException(50000, "保存失败")
+
+    suspend fun changePassword(oldPassword: String, newPassword: String) {
+        api.put<Unit, PasswordBody>("/api/auth/password", PasswordBody(oldPassword, newPassword))
+    }
+
+    // ---------- 预设 ----------
+
     suspend fun persons(): List<PresetView> = api.get<List<PresetView>>("/api/persons").data.orEmpty()
 
     suspend fun addPerson(name: String, visibleAll: Boolean, memberIds: List<Long>) {
-        api.post<Unit, PersonBody>("/api/persons", PersonBody(name = name.trim(), visibleAll = visibleAll, memberIds = memberIds))
+        api.post<Unit, PersonBody>("/api/persons", PersonBody(name.trim(), visibleAll, memberIds))
     }
 
     suspend fun deletePerson(id: Long) = api.delete<Unit>("/api/persons/$id")
 
     suspend fun channels(): List<PresetView> = api.get<List<PresetView>>("/api/channels").data.orEmpty()
 
-    suspend fun addChannel(name: String) = api.post<Unit, ChannelBody>("/api/channels", ChannelBody(name = name.trim()))
+    // ---------- 账目 ----------
 
     suspend fun recordsMonth(month: String): List<RecordView> =
         api.get<List<RecordView>>("/api/records?month=$month").data.orEmpty()
@@ -69,39 +75,43 @@ class OneRepository(private val api: ApiClient) {
     suspend fun recordsPending(): List<RecordView> =
         api.get<List<RecordView>>("/api/records?pending=true").data.orEmpty()
 
+    suspend fun recordsReviewed(): List<RecordView> =
+        api.get<List<RecordView>>("/api/records?reviewed=true").data.orEmpty()
+
     suspend fun recordsMine(): List<RecordView> =
         api.get<List<RecordView>>("/api/records?mine=true").data.orEmpty()
 
-    suspend fun createRecord(
-        type: String,
-        personId: Long,
-        channelId: Long,
-        direction: String,
+    /** 记账：成员（personId/channelId 为空、无日期）提交待审批；管理员直接生效 */
+    suspend fun createBill(
+        personId: Long?,
+        channelId: Long?,
         amount: String,
         occurAt: String?,
-        remindAt: String?,
         imagePath: String?,
-        remark: String?,
     ): RecordView =
         api.post<RecordView, CreateRecordBody>(
             "/api/records",
             CreateRecordBody(
-                type = type,
+                type = "BILL",
                 personId = personId,
                 channelId = channelId,
-                direction = direction,
                 amount = amount,
                 occurAt = occurAt,
-                remindAt = remindAt,
                 imagePath = imagePath,
-                remark = remark?.takeIf { it.isNotBlank() },
             ),
         ).data ?: throw ApiException(50000, "创建结果为空")
 
-    suspend fun approve(id: Long, occurAt: String, amount: String?): RecordView =
+    /** 记待办：日期 + 事项，仅自己可见 */
+    suspend fun createTodo(occurAt: String, remark: String): RecordView =
+        api.post<RecordView, CreateRecordBody>(
+            "/api/records",
+            CreateRecordBody(type = "TODO", amount = "0", occurAt = occurAt, remark = remark),
+        ).data ?: throw ApiException(50000, "创建结果为空")
+
+    suspend fun approve(id: Long, occurAt: String, personId: Long, channelId: Long, amount: String?): RecordView =
         api.post<RecordView, ApproveBody>(
             "/api/records/$id/approve",
-            ApproveBody(occurAt = occurAt, amount = amount?.takeIf { it.isNotBlank() }),
+            ApproveBody(occurAt = occurAt, personId = personId, channelId = channelId, amount = amount?.takeIf { it.isNotBlank() }),
         ).data ?: throw ApiException(50000, "审批结果为空")
 
     suspend fun reject(id: Long, reason: String): RecordView =
@@ -115,9 +125,43 @@ class OneRepository(private val api: ApiClient) {
 
     suspend fun fetchRecordImage(recordId: Long): ByteArray = api.fetchBytes("/api/records/$recordId/image")
 
+    // ---------- 用户 / 审核 / 设置（管理员） ----------
+
+    suspend fun members(): List<MemberBrief> = api.get<List<MemberBrief>>("/api/members").data.orEmpty()
+
+    suspend fun createUser(username: String, password: String, displayName: String, role: String): MemberBrief =
+        api.post<MemberBrief, CreateUserBody>("/api/members", CreateUserBody(username, password, displayName, role))
+            .data ?: throw ApiException(50000, "创建结果为空")
+
+    suspend fun changeRole(memberId: Long, role: String) {
+        api.put<Unit, RoleBody>("/api/members/$memberId/role", RoleBody(role))
+    }
+
+    suspend fun assignments(): List<ReviewAssignmentView> =
+        api.get<List<ReviewAssignmentView>>("/api/review-assignments").data.orEmpty()
+
+    suspend fun assignReviewer(memberId: Long, adminId: Long?) {
+        api.put<Unit, AssignBody>("/api/review-assignments/$memberId", AssignBody(adminId))
+    }
+
     suspend fun retentionMonths(): Int = api.get<Map<String, Int>>("/api/retention").data?.get("months") ?: 3
 
     suspend fun setRetentionMonths(months: Int) = api.put<Unit, RetentionBody>("/api/retention", RetentionBody(months))
 
-    suspend fun members(): List<MemberBrief> = api.get<List<MemberBrief>>("/api/members").data.orEmpty()
+    // ---------- 聊天 ----------
+
+    suspend fun conversations(): List<ConversationView> =
+        api.get<List<ConversationView>>("/api/chat/conversations").data.orEmpty()
+
+    suspend fun createConversation(peerChatId: String): ConversationView =
+        api.post<ConversationView, CreateConversationBody>("/api/chat/conversations", CreateConversationBody(peerChatId))
+            .data ?: throw ApiException(50000, "创建会话失败")
+
+    suspend fun messages(conversationId: Long, sinceId: Long): List<MessageView> =
+        api.get<List<MessageView>>("/api/chat/messages?conversationId=$conversationId&sinceId=$sinceId").data.orEmpty()
+
+    suspend fun sendMessage(conversationId: Long, content: String): MessageView =
+        api.post<MessageView, SendMessageBody>(
+            "/api/chat/messages", SendMessageBody(conversationId, content.trim()),
+        ).data ?: throw ApiException(50000, "发送失败")
 }

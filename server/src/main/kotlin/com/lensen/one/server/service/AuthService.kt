@@ -6,6 +6,7 @@ import com.lensen.one.server.common.ErrorCode
 import com.lensen.one.server.config.JwtProperties
 import com.lensen.one.server.dto.LoginRequest
 import com.lensen.one.server.dto.MemberInfo
+import com.lensen.one.server.dto.ProfileView
 import com.lensen.one.server.dto.RefreshRequest
 import com.lensen.one.server.dto.RegisterRequest
 import com.lensen.one.server.dto.TokenResponse
@@ -53,7 +54,11 @@ class AuthService(
         private const val MAX_FAILED_ATTEMPTS = 5
         private const val LOCK_MINUTES = 5L
         private const val DEFAULT_RETENTION_MONTHS = 3
-        private val DEFAULT_CHANNELS = listOf("支付宝", "微信", "银行卡", "现金")
+        private val DEFAULT_CHANNELS = listOf("花呗", "信用卡")
+        private val CHAT_ID_CHARS = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789".toCharArray()
+
+        fun generateChatId(random: SecureRandom = SecureRandom()): String =
+            (1..8).map { CHAT_ID_CHARS[random.nextInt(CHAT_ID_CHARS.size)] }.joinToString("")
     }
 
     @Transactional
@@ -144,6 +149,28 @@ class AuthService(
         return toMemberInfo(member, tenant)
     }
 
+    /** 编辑昵称 */
+    fun updateProfile(memberId: Long, displayName: String): ProfileView {
+        val member = memberMapper.selectById(memberId) ?: throw ApiException(ErrorCode.UNAUTHORIZED)
+        member.displayName = displayName.trim().take(64)
+        memberMapper.updateById(member)
+        return ProfileView(member.displayName, member.chatId)
+    }
+
+    /** 修改密码：校验原密码，成功后吊销全部刷新令牌（所有设备重新登录） */
+    @Transactional
+    fun changePassword(memberId: Long, oldPassword: String, newPassword: String) {
+        val member = memberMapper.selectById(memberId) ?: throw ApiException(ErrorCode.UNAUTHORIZED)
+        if (!passwordEncoder.matches(oldPassword, member.passwordHash)) {
+            throw ApiException(ErrorCode.USERNAME_OR_PASSWORD_WRONG, "原密码不正确")
+        }
+        member.passwordHash = passwordEncoder.encode(newPassword)
+        val rows = memberMapper.updateById(member)
+        println("ONE-DBG changePassword memberId=$memberId rows=$rows newHash=${member.passwordHash.take(10)}")
+        // 只吊销该成员的刷新令牌（其他用户不受影响）
+        refreshTokenMapper.delete(QueryWrapper<RefreshToken>().eq("member_id", memberId))
+    }
+
     // ---------- 内部实现 ----------
 
     private fun joinTenant(req: RegisterRequest): TokenResponse {
@@ -196,7 +223,20 @@ class AuthService(
         username = req.username
         passwordHash = passwordEncoder.encode(req.password)
         displayName = req.displayName.take(64)
+        chatId = uniqueChatId()
         this.role = role
+    }
+
+    /** 生成不冲突的聊天 ID（创建用户/注册共用） */
+    fun uniqueChatId(): String {
+        repeat(5) {
+            val candidate = generateChatId()
+            val count = memberMapper.selectCount(
+                QueryWrapper<Member>().eq("chat_id", candidate)
+            ) ?: 0L
+            if (count == 0L) return candidate
+        }
+        throw ApiException(ErrorCode.SYSTEM_ERROR, "聊天 ID 生成失败，请重试")
     }
 
     private fun issueTokens(member: Member, tenant: Tenant): TokenResponse {
@@ -223,6 +263,7 @@ class AuthService(
         role = member.role.name,
         tenantId = member.tenantId,
         tenantName = tenant.name,
+        chatId = member.chatId,
         // 加入码只有管理员可见
         joinCode = if (member.role == Role.ADMIN) tenant.joinCode else null,
     )

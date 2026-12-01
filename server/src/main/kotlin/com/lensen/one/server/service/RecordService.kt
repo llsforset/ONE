@@ -6,17 +6,18 @@ import com.lensen.one.server.common.ErrorCode
 import com.lensen.one.server.dto.ApproveRequest
 import com.lensen.one.server.dto.RecordRequest
 import com.lensen.one.server.dto.RecordView
-import com.lensen.one.server.entity.Direction
-import com.lensen.one.server.entity.PersonVisibility
 import com.lensen.one.server.entity.Record
 import com.lensen.one.server.entity.RecordStatus
 import com.lensen.one.server.entity.RecordType
+import com.lensen.one.server.entity.ReviewAssignment
 import com.lensen.one.server.mapper.ChannelMapper
 import com.lensen.one.server.mapper.MemberMapper
 import com.lensen.one.server.mapper.PersonMapper
 import com.lensen.one.server.mapper.PersonVisibilityMapper
 import com.lensen.one.server.mapper.RecordMapper
+import com.lensen.one.server.mapper.ReviewAssignmentMapper
 import com.lensen.one.server.security.SecurityUtils
+import com.lensen.one.server.push.PushService
 import org.springframework.stereotype.Service
 import org.springframework.transaction.annotation.Transactional
 import java.time.DateTimeException
@@ -30,44 +31,48 @@ class RecordService(
     private val channelMapper: ChannelMapper,
     private val memberMapper: MemberMapper,
     private val personVisibilityMapper: PersonVisibilityMapper,
+    private val reviewAssignmentMapper: ReviewAssignmentMapper,
     private val fileStorageService: FileStorageService,
+    private val pushService: PushService,
 ) {
     /**
-     * 记录类型与规则：
-     * - BILL + 管理员：自带日期直接生效（APPROVED）
-     * - BILL + 普通成员：截图必填，无日期（审批时管理员补），进入 PENDING
-     * - TODO：任何人直接生效，永久保存（不参与保留期清理），同日历同提醒
+     * V1.1 规则：
+     * - BILL + 普通成员：金额 + 截图（人物/渠道/日期都不填），PENDING，待管理员审批
+     * - BILL + 管理员：金额 + 日期 + 人物 + 渠道（花呗/信用卡），直接 APPROVED
+     * - TODO：日期 + 事项描述，仅自己可见，永久保存
      */
     fun create(req: RecordRequest): RecordView {
         val type = parseType(req.type)
-        val person = requireVisiblePerson(req.personId)
-        val channel = channelMapper.selectById(req.channelId)
-            ?: throw ApiException(ErrorCode.BAD_REQUEST, "渠道不存在")
-        val direction = parseDirection(req.direction)
         val now = LocalDateTime.now()
+        // 金额：账单必填；待办可空（按 0 存档）
+        val amount = if (type == RecordType.TODO) {
+            req.amount ?: java.math.BigDecimal.ZERO
+        } else {
+            req.amount ?: throw ApiException(ErrorCode.BAD_REQUEST, "请填写金额")
+        }
 
         val record = Record().apply {
             memberId = SecurityUtils.memberId()
             this.type = type
-            personId = person.id!!
-            channelId = channel.id!!
-            this.direction = direction
-            amount = req.amount
+            this.amount = amount
             reminded = false
-            remark = req.remark?.takeIf { it.isNotBlank() }
             imagePath = req.imagePath?.takeIf { it.isNotBlank() }
             imageMime = imagePath?.let { fileStorageService.mimeOf(it) }
+            remark = req.remark?.takeIf { it.isNotBlank() }
         }
 
         when {
             type == RecordType.TODO -> {
                 val occurAt = req.occurAt ?: throw ApiException(ErrorCode.BAD_REQUEST, "待办需填写计划日期")
+                if (req.remark.isNullOrBlank()) throw ApiException(ErrorCode.BAD_REQUEST, "待办需填写事项内容")
                 record.occurAt = occurAt
                 record.remindAt = if (occurAt.isAfter(now)) (req.remindAt ?: occurAt) else null
                 record.status = null
             }
             SecurityUtils.isAdmin() -> {
                 val occurAt = req.occurAt ?: throw ApiException(ErrorCode.BAD_REQUEST, "管理员记账需填写发生日期")
+                record.personId = requirePerson(req.personId).id
+                record.channelId = requireChannel(req.channelId).id
                 record.occurAt = occurAt
                 record.remindAt = if (occurAt.isAfter(now)) (req.remindAt ?: occurAt) else null
                 record.status = RecordStatus.APPROVED
@@ -75,10 +80,11 @@ class RecordService(
                 record.approvedAt = now
             }
             else -> {
-                // 普通成员提交账单：截图必填，日期由管理员审批时补
                 if (record.imagePath.isNullOrBlank()) {
                     throw ApiException(ErrorCode.BAD_REQUEST, "提交账单必须上传转账截图")
                 }
+                record.personId = null
+                record.channelId = null
                 record.occurAt = null
                 record.remindAt = null
                 record.status = RecordStatus.PENDING
@@ -86,10 +92,14 @@ class RecordService(
         }
 
         recordMapper.insert(record)
+
+        // 成员提交待审核 → 通知对应的审核管理员（未指派则通知全部管理员）；真推送在阶段3接入
+        if (record.status == RecordStatus.PENDING) notifyReviewers(record)
+
         return toView(record, now)
     }
 
-    /** 审批通过：管理员敲定日期（可顺带修正人物/渠道/金额/备注），生效进日历 */
+    /** 审批通过：管理员敲定日期 + 人物 + 渠道（可修正金额），生效进日历 */
     @Transactional
     fun approve(id: Long, req: ApproveRequest): RecordView {
         requireAdmin()
@@ -98,11 +108,10 @@ class RecordService(
         if (record.status != RecordStatus.PENDING) throw ApiException(ErrorCode.BAD_REQUEST, "该账单不在待审批状态")
 
         val now = LocalDateTime.now()
+        record.personId = requirePerson(req.personId).id
+        record.channelId = requireChannel(req.channelId).id
         record.occurAt = req.occurAt
-        req.personId?.let { record.personId = personMapper.selectById(it)?.id!! }
-        req.channelId?.let { record.channelId = channelMapper.selectById(it)?.id!! }
         req.amount?.let { record.amount = it }
-        req.remark?.takeIf { it.isNotBlank() }?.let { record.remark = it }
         record.status = RecordStatus.APPROVED
         record.approvedBy = SecurityUtils.memberId()
         record.approvedAt = now
@@ -127,27 +136,45 @@ class RecordService(
         return toView(record, LocalDateTime.now())
     }
 
-    /** 待审批列表（仅管理员：成员不能看到他人提交的单子） */
+    /**
+     * 待审核列表（仅管理员）。
+     * 可见性：被指派成员的提交只有其对应审核管理员可见；未指派成员的提交所有管理员可见。
+     */
     fun pendingList(): List<RecordView> {
+        requireAdmin()
+        val me = SecurityUtils.memberId()
+        val assignments = reviewAssignmentMapper.selectList(QueryWrapper<ReviewAssignment>())
+            .associate { it.memberId to it.adminId }
+        val pending = recordMapper.selectList(
+            QueryWrapper<Record>().eq("status", RecordStatus.PENDING.name).orderByDesc("created_at")
+        )
+        return toViews(pending.filter { assignments[it.memberId] == null || assignments[it.memberId] == me }, now())
+    }
+
+    /** 已审核列表（仅管理员）：通过/驳回的项，所有管理员可见 */
+    fun reviewedList(): List<RecordView> {
         requireAdmin()
         return toViews(
             recordMapper.selectList(
-                QueryWrapper<Record>().eq("status", RecordStatus.PENDING.name).orderByDesc("created_at")
+                QueryWrapper<Record>()
+                    .eq("type", RecordType.BILL.name)
+                    .and { w -> w.eq("status", RecordStatus.APPROVED.name).or().eq("status", RecordStatus.REJECTED.name) }
+                    .orderByDesc("approved_at")
             ),
-            LocalDateTime.now(),
+            now(),
         )
     }
 
-    /** 我的提交（含待审批/驳回原因），成员查看自己的单子状态 */
+    /** 我的提交（含待审批/驳回原因），成员查看自己的单子状态；管理员也可见自己的 */
     fun mine(): List<RecordView> =
         toViews(
             recordMapper.selectList(
                 QueryWrapper<Record>().eq("member_id", SecurityUtils.memberId()).orderByDesc("created_at")
             ),
-            LocalDateTime.now(),
+            now(),
         )
 
-    /** 日历月视图：仅已生效记录（已通过账单 + 待办）；PENDING/REJECTED 无日期自然不进日历 */
+    /** 日历月视图：已通过账单（租户内） + 自己的待办（私有待办） */
     fun monthView(month: String): List<RecordView> {
         val ym = try {
             YearMonth.parse(month)
@@ -156,29 +183,47 @@ class RecordService(
         }
         val start = ym.atDay(1).atStartOfDay()
         val end = ym.plusMonths(1).atDay(1).atStartOfDay()
-        val records = recordMapper.selectList(
+        val me = SecurityUtils.memberId()
+        val bills = recordMapper.selectList(
             QueryWrapper<Record>()
+                .eq("type", RecordType.BILL.name)
+                .eq("status", RecordStatus.APPROVED.name)
                 .ge("occur_at", start)
                 .lt("occur_at", end)
-                .orderByAsc("occur_at")
-                .orderByAsc("id")
         )
-        return toViews(records, LocalDateTime.now())
+        val todos = recordMapper.selectList(
+            QueryWrapper<Record>()
+                .eq("type", RecordType.TODO.name)
+                .eq("member_id", me)
+                .ge("occur_at", start)
+                .lt("occur_at", end)
+        )
+        return toViews((bills + todos).sortedWith(compareBy({ it.occurAt }, { it.id })), now())
     }
 
-    /** 未来列表（未来账单 + 待办） */
-    fun futureList(): List<RecordView> =
-        toViews(
-            recordMapper.selectList(
-                QueryWrapper<Record>().gt("occur_at", LocalDateTime.now()).orderByAsc("occur_at")
-            ),
-            LocalDateTime.now(),
+    /** 未来列表：未来账单（租户内已通过） + 自己的待办 */
+    fun futureList(): List<RecordView> {
+        val now = LocalDateTime.now()
+        val me = SecurityUtils.memberId()
+        val bills = recordMapper.selectList(
+            QueryWrapper<Record>()
+                .eq("type", RecordType.BILL.name)
+                .eq("status", RecordStatus.APPROVED.name)
+                .gt("occur_at", now)
         )
+        val todos = recordMapper.selectList(
+            QueryWrapper<Record>()
+                .eq("type", RecordType.TODO.name)
+                .eq("member_id", me)
+                .gt("occur_at", now)
+        )
+        return toViews((bills + todos).sortedWith(compareBy({ it.occurAt }, { it.id })), now)
+    }
 
     fun detail(id: Long): RecordView =
         toView(
             recordMapper.selectById(id) ?: throw ApiException(ErrorCode.NOT_FOUND),
-            LocalDateTime.now(),
+            now(),
         )
 
     /** 校验归属后返回账目实体（图片下载用） */
@@ -192,11 +237,12 @@ class RecordService(
             throw ApiException(ErrorCode.FORBIDDEN)
         }
         recordMapper.deleteById(id)
-        // 连带删除截图文件（无痕迹）
         record.imagePath?.let { fileStorageService.delete(it) }
     }
 
     // ---------- 内部实现 ----------
+
+    private fun now(): LocalDateTime = LocalDateTime.now()
 
     private fun parseType(raw: String): RecordType =
         try {
@@ -205,26 +251,37 @@ class RecordService(
             throw ApiException(ErrorCode.BAD_REQUEST, "type 仅支持 BILL / TODO")
         }
 
-    private fun parseDirection(raw: String): Direction =
-        try {
-            Direction.valueOf(raw.trim().uppercase())
-        } catch (_: IllegalArgumentException) {
-            throw ApiException(ErrorCode.BAD_REQUEST, "direction 仅支持 IN / OUT")
-        }
+    /** 管理员可指定任意租户内人物；成员提交不走人物 */
+    private fun requirePerson(personId: Long?) =
+        personMapper.selectById(personId ?: throw ApiException(ErrorCode.BAD_REQUEST, "请选择人物"))
+            ?: throw ApiException(ErrorCode.BAD_REQUEST, "人物不存在")
 
-    /** 成员只能选「全租户共享」或「分配给自己」的人物；管理员不受限 */
-    private fun requireVisiblePerson(personId: Long) =
-        personMapper.selectById(personId)?.also { person ->
-            val principal = SecurityUtils.principal()
-            if (principal.role != "ADMIN" && !person.visibleAll) {
-                val visible = personVisibilityMapper.selectCount(
-                    QueryWrapper<PersonVisibility>()
-                        .eq("person_id", personId)
-                        .eq("member_id", principal.memberId)
-                ) ?: 0L
-                if (visible == 0L) throw ApiException(ErrorCode.NOT_FOUND, "人物不存在")
-            }
-        } ?: throw ApiException(ErrorCode.BAD_REQUEST, "人物不存在")
+    private fun requireChannel(channelId: Long?) =
+        channelMapper.selectById(channelId ?: throw ApiException(ErrorCode.BAD_REQUEST, "请选择渠道"))
+            ?: throw ApiException(ErrorCode.BAD_REQUEST, "渠道不存在")
+
+    /** 提交待审核时通知审核管理员（未指派 → 全部管理员） */
+    private fun notifyReviewers(record: Record) {
+        val tenantId = record.tenantId ?: return
+        val assignment = reviewAssignmentMapper.selectList(
+            QueryWrapper<ReviewAssignment>().eq("member_id", record.memberId)
+        ).firstOrNull()
+        val admins = memberMapper.selectList(
+            QueryWrapper<com.lensen.one.server.entity.Member>()
+                .eq("tenant_id", tenantId)
+                .eq("role", "ADMIN")
+        )
+        val targets = assignment?.adminId
+            ?.let { adminId -> admins.filter { it.id == adminId }.ifEmpty { admins } }
+            ?: admins
+        targets.forEach { admin ->
+            pushService.sendToMember(
+                admin,
+                "ONE 审核提醒",
+                "有新的账单提交待您审核（提交人 #${record.memberId}）",
+            )
+        }
+    }
 
     private fun requireAdmin() {
         if (!SecurityUtils.isAdmin()) throw ApiException(ErrorCode.FORBIDDEN)
@@ -235,10 +292,14 @@ class RecordService(
 
     private fun toViews(records: List<Record>, now: LocalDateTime): List<RecordView> {
         if (records.isEmpty()) return emptyList()
-        val personNames = personMapper.selectBatchIds(records.map { it.personId })
-            .associate { it.id!! to it.name }
-        val channelNames = channelMapper.selectBatchIds(records.map { it.channelId })
-            .associate { it.id!! to it.name }
+        // 隐私规则：渠道由管理员审批时选定，普通成员（含提交人自己）不可见
+        val viewerIsAdmin = SecurityUtils.isAdmin()
+        val personIds = records.mapNotNull { it.personId }
+        val channelIds = records.mapNotNull { it.channelId }
+        val personNames = if (personIds.isEmpty()) emptyMap() else
+            personMapper.selectBatchIds(personIds).associate { it.id!! to it.name }
+        val channelNames = if (channelIds.isEmpty()) emptyMap() else
+            channelMapper.selectBatchIds(channelIds).associate { it.id!! to it.name }
         val memberIds = records.flatMap { listOf(it.memberId, it.approvedBy) }.filterNotNull()
         val memberNames = memberMapper.selectBatchIds(memberIds)
             .associate { it.id!! to it.displayName }
@@ -248,10 +309,9 @@ class RecordService(
                 type = r.type.name,
                 status = r.status?.name,
                 personId = r.personId,
-                personName = personNames[r.personId] ?: "-",
-                channelId = r.channelId,
-                channelName = channelNames[r.channelId] ?: "-",
-                direction = r.direction.name,
+                personName = r.personId?.let { personNames[it] } ?: "-",
+                channelId = if (viewerIsAdmin) r.channelId else null,
+                channelName = if (viewerIsAdmin) (r.channelId?.let { channelNames[it] } ?: "-") else "",
                 amount = r.amount,
                 occurAt = r.occurAt,
                 remindAt = r.remindAt,

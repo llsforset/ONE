@@ -4,7 +4,6 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -29,7 +28,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
-import com.lensen.one.data.DEFAULT_BASE_URL
 import com.lensen.one.data.MemberInfo
 import com.lensen.one.data.OneRepository
 import com.lensen.one.data.TokenStore
@@ -37,10 +35,10 @@ import com.lensen.one.ui.LoadingOverlay
 import com.lensen.one.ui.safeCall
 import kotlinx.coroutines.launch
 
+/** 登录 / 注册：服务地址已内置，登录一次长期有效 */
 @Composable
 fun LoginScreen(repo: OneRepository, tokenStore: TokenStore, onLoggedIn: (MemberInfo) -> Unit) {
     var isRegister by remember { mutableStateOf(false) }
-    var serverUrl by remember { mutableStateOf(DEFAULT_BASE_URL) }
     var username by remember { mutableStateOf("") }
     var password by remember { mutableStateOf("") }
     var displayName by remember { mutableStateOf("") }
@@ -51,7 +49,7 @@ fun LoginScreen(repo: OneRepository, tokenStore: TokenStore, onLoggedIn: (Member
     var error by remember { mutableStateOf<String?>(null) }
     val scope = rememberCoroutineScope()
 
-    // 自动登录：本地有会话则直接尝试 me()
+    // 自动登录：本地有会话直接进入（微信式长期在线）
     LaunchedEffect(Unit) {
         val stored = tokenStore.read() ?: return@LaunchedEffect
         busy = true
@@ -74,7 +72,6 @@ fun LoginScreen(repo: OneRepository, tokenStore: TokenStore, onLoggedIn: (Member
             ) {
                 val member = if (isRegister) {
                     repo.register(
-                        baseUrl = serverUrl,
                         username = username.trim(),
                         password = password,
                         displayName = displayName.trim().ifBlank { username.trim() },
@@ -83,7 +80,7 @@ fun LoginScreen(repo: OneRepository, tokenStore: TokenStore, onLoggedIn: (Member
                         tenantName = tenantName.takeIf { !joinMode },
                     )
                 } else {
-                    repo.login(serverUrl, username.trim(), password)
+                    repo.login(username.trim(), password)
                 }
                 onLoggedIn(member)
             }
@@ -96,22 +93,15 @@ fun LoginScreen(repo: OneRepository, tokenStore: TokenStore, onLoggedIn: (Member
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.Center,
         ) {
-            Text("ONE 记账", style = MaterialTheme.typography.headlineLarge, fontWeight = FontWeight.Bold)
+            Text("ONE", style = MaterialTheme.typography.displaySmall, fontWeight = FontWeight.Bold)
             Text(
-                "人物 × 渠道 × 金额，一笔一清",
+                "ALL IN ONE",
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.padding(top = 4.dp, bottom = 24.dp),
+                modifier = Modifier.padding(top = 4.dp, bottom = 32.dp),
             )
 
             Column(modifier = Modifier.widthIn(max = 420.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                OutlinedTextField(
-                    value = serverUrl,
-                    onValueChange = { serverUrl = it },
-                    label = { Text("服务地址") },
-                    modifier = Modifier.fillMaxWidth(),
-                    singleLine = true,
-                )
                 OutlinedTextField(
                     value = username,
                     onValueChange = { username = it },
@@ -135,16 +125,8 @@ fun LoginScreen(repo: OneRepository, tokenStore: TokenStore, onLoggedIn: (Member
                         singleLine = true,
                     )
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        FilterChip(
-                            selected = !joinMode,
-                            onClick = { joinMode = false },
-                            label = { Text("创建新租户") },
-                        )
-                        FilterChip(
-                            selected = joinMode,
-                            onClick = { joinMode = true },
-                            label = { Text("加入现有租户") },
-                        )
+                        FilterChip(selected = !joinMode, onClick = { joinMode = false }, label = { Text("创建新租户") })
+                        FilterChip(selected = joinMode, onClick = { joinMode = true }, label = { Text("加入现有租户") })
                     }
                     if (joinMode) {
                         OutlinedTextField(

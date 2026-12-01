@@ -16,6 +16,8 @@ class Member {
     var username: String = ""
     var passwordHash: String = ""
     var displayName: String = ""
+    /** 聊天 ID（8 位），用于被加会话 */
+    var chatId: String? = null
     var role: Role = Role.MEMBER
     var failedAttempts: Int = 0
     var lockedUntil: LocalDateTime? = null

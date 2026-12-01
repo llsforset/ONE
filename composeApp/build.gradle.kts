@@ -56,6 +56,7 @@ kotlin {
                 implementation(libs.compose.material3)
                 implementation(libs.compose.ui)
                 implementation(libs.compose.resources)
+                implementation(compose.materialIconsExtended) // 线条风格图标（Outlined 系）
             }
         }
 

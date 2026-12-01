@@ -1,20 +1,24 @@
 package com.lensen.one
 
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.CheckCircle
+import androidx.compose.material.icons.outlined.DateRange
+import androidx.compose.material.icons.outlined.MailOutline
+import androidx.compose.material.icons.outlined.Person
 import androidx.compose.material3.CenterAlignedTopAppBar
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.ExtendedFloatingActionButton
-import androidx.compose.material3.FloatingActionButton
+import androidx.compose.material3.Icon
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -28,16 +32,21 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import com.lensen.one.data.ApiClient
+import com.lensen.one.data.ConversationView
 import com.lensen.one.data.MemberInfo
 import com.lensen.one.data.OneRepository
 import com.lensen.one.data.TokenStore
 import com.lensen.one.ui.LoadingOverlay
 import com.lensen.one.ui.OneTheme
-import com.lensen.one.ui.screens.AddRecordScreen
-import com.lensen.one.ui.screens.AdminScreen
+import com.lensen.one.ui.screens.AddBillScreen
+import com.lensen.one.ui.screens.AddTodoScreen
 import com.lensen.one.ui.screens.CalendarScreen
-import com.lensen.one.ui.screens.ListsScreen
+import com.lensen.one.ui.screens.ChatDetailScreen
+import com.lensen.one.ui.screens.ChatListScreen
 import com.lensen.one.ui.screens.LoginScreen
+import com.lensen.one.ui.screens.MeScreen
+import com.lensen.one.ui.screens.ReviewScreen
+import com.lensen.one.ui.screens.SettingsScreen
 import kotlinx.coroutines.launch
 
 @Composable
@@ -58,7 +67,6 @@ fun App() {
                 repo.setBaseUrl(stored.baseUrl)
                 member = repo.me()
             } catch (_: Exception) {
-                // 会话失效 → 停在登录页
             } finally {
                 booting = false
             }
@@ -67,27 +75,46 @@ fun App() {
         when {
             booting -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { CircularProgressIndicator() }
             member == null -> LoginScreen(repo, tokenStore, onLoggedIn = { member = it })
-            else -> MainScreen(repo, member!!, onLogout = {
-                tokenStore.clear()
-                member = null
-            })
+            else -> MainScreen(
+                repo = repo,
+                member = member!!,
+                onLogout = {
+                    tokenStore.clear()
+                    member = null
+                },
+                onMemberUpdated = { member = it },
+            )
         }
     }
 }
 
-private enum class MainTab(val label: String, val icon: String) {
-    CALENDAR("日历", "📅"),
-    LISTS("列表", "🗂"),
-    ADMIN("管理", "🛠"),
+/** 底部四栏：信息 ｜ 日历 ｜ 审核 ｜ 我 */
+private enum class MainTab(val label: String, val icon: androidx.compose.ui.graphics.vector.ImageVector) {
+    CHAT("信息", Icons.Outlined.MailOutline),
+    CALENDAR("日历", Icons.Outlined.DateRange),
+    REVIEW("审核", Icons.Outlined.CheckCircle),
+    ME("我", Icons.Outlined.Person),
+}
+
+/** 全屏覆盖页 */
+private sealed interface Overlay {
+    data class Chat(val conversation: ConversationView) : Overlay
+    data object AddBill : Overlay
+    data object AddTodo : Overlay
+    data object Settings : Overlay
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun MainScreen(repo: OneRepository, member: MemberInfo, onLogout: () -> Unit) {
+private fun MainScreen(
+    repo: OneRepository,
+    member: MemberInfo,
+    onLogout: () -> Unit,
+    onMemberUpdated: (MemberInfo) -> Unit,
+) {
     val isAdmin = member.role == "ADMIN"
-    val tabs = if (isAdmin) MainTab.entries.toList() else MainTab.entries.filter { it != MainTab.ADMIN }
-    var tab by remember { mutableStateOf(tabs.first()) }
-    var showAdd by remember { mutableStateOf(false) }
+    var tab by remember { mutableStateOf(MainTab.CHAT) }
+    var overlay by remember { mutableStateOf<Overlay?>(null) }
     var refreshTick by remember { mutableIntStateOf(0) }
     var busy by remember { mutableStateOf(false) }
     val snackbar = remember { SnackbarHostState() }
@@ -100,42 +127,47 @@ private fun MainScreen(repo: OneRepository, member: MemberInfo, onLogout: () -> 
     Scaffold(
         topBar = {
             CenterAlignedTopAppBar(
-                title = { Text("${member.tenantName} · ${member.displayName}${if (isAdmin) "（管理员）" else ""}") },
-                colors = TopAppBarDefaults.centerAlignedTopAppBarColors(),
-                actions = {
-                    TextButton(onClick = onLogout) { Text("退出") }
-                },
+                title = { Text(member.username) },
+                colors = TopAppBarDefaults.centerAlignedTopAppBarColors(
+                    containerColor = androidx.compose.material3.MaterialTheme.colorScheme.surface,
+                ),
             )
         },
         bottomBar = {
             NavigationBar {
-                tabs.forEach { t ->
+                MainTab.entries.forEach { t ->
                     NavigationBarItem(
                         selected = tab == t,
                         onClick = { tab = t },
-                        icon = { Text(t.icon) },
+                        icon = { Icon(t.icon, contentDescription = t.label) },
                         label = { Text(t.label) },
                     )
                 }
             }
         },
         snackbarHost = { SnackbarHost(snackbar) },
-        floatingActionButton = {
-            FloatingActionButton(onClick = { showAdd = true }, modifier = Modifier.padding(bottom = 4.dp)) {
-                Text("＋ 记一笔", modifier = Modifier.padding(horizontal = 8.dp))
-            }
-        },
     ) { padding ->
         Box(Modifier.fillMaxSize().padding(padding)) {
             when (tab) {
+                MainTab.CHAT -> ChatListScreen(
+                    repo = repo,
+                    member = member,
+                    refreshTick = refreshTick,
+                    setBusy = { busy = it },
+                    showMessage = { showMessage(it) },
+                    onSessionExpired = onLogout,
+                    onOpenConversation = { overlay = Overlay.Chat(it) },
+                )
                 MainTab.CALENDAR -> CalendarScreen(
                     repo = repo,
                     refreshTick = refreshTick,
                     setBusy = { busy = it },
                     showMessage = { showMessage(it) },
                     onSessionExpired = onLogout,
+                    onAddBill = { overlay = Overlay.AddBill },
+                    onAddTodo = { overlay = Overlay.AddTodo },
                 )
-                MainTab.LISTS -> ListsScreen(
+                MainTab.REVIEW -> ReviewScreen(
                     repo = repo,
                     member = member,
                     refreshTick = refreshTick,
@@ -144,23 +176,35 @@ private fun MainScreen(repo: OneRepository, member: MemberInfo, onLogout: () -> 
                     onSessionExpired = onLogout,
                     onChanged = { refreshTick++ },
                 )
-                MainTab.ADMIN -> AdminScreen(
+                MainTab.ME -> MeScreen(
                     repo = repo,
                     member = member,
-                    refreshTick = refreshTick,
                     setBusy = { busy = it },
                     showMessage = { showMessage(it) },
                     onSessionExpired = onLogout,
-                    onChanged = { refreshTick++ },
+                    onLogout = onLogout,
+                    onMemberUpdated = onMemberUpdated,
+                    onOpenSettings = { overlay = Overlay.Settings },
                 )
             }
-            if (showAdd) {
-                AddRecordScreen(
+
+            when (val o = overlay) {
+                null -> {}
+                is Overlay.Chat -> ChatDetailScreen(
                     repo = repo,
                     member = member,
-                    onCancel = { showAdd = false },
+                    conversation = o.conversation,
+                    onClose = { overlay = null },
+                    setBusy = { busy = it },
+                    showMessage = { showMessage(it) },
+                    onSessionExpired = onLogout,
+                )
+                Overlay.AddBill -> AddBillScreen(
+                    repo = repo,
+                    member = member,
+                    onClose = { overlay = null },
                     onDone = { msg ->
-                        showAdd = false
+                        overlay = null
                         refreshTick++
                         showMessage(msg)
                     },
@@ -168,7 +212,30 @@ private fun MainScreen(repo: OneRepository, member: MemberInfo, onLogout: () -> 
                     showMessage = { showMessage(it) },
                     onSessionExpired = onLogout,
                 )
+                Overlay.AddTodo -> AddTodoScreen(
+                    repo = repo,
+                    onClose = { overlay = null },
+                    onDone = { msg ->
+                        overlay = null
+                        refreshTick++
+                        showMessage(msg)
+                    },
+                    setBusy = { busy = it },
+                    showMessage = { showMessage(it) },
+                    onSessionExpired = onLogout,
+                )
+                Overlay.Settings -> SettingsScreen(
+                    repo = repo,
+                    member = member,
+                    onClose = { overlay = null },
+                    setBusy = { busy = it },
+                    showMessage = { showMessage(it) },
+                    onSessionExpired = onLogout,
+                    onLogout = onLogout,
+                    onChanged = { refreshTick++ },
+                )
             }
+
             LoadingOverlay(busy)
         }
     }

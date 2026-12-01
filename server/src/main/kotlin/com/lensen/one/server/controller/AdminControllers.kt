@@ -1,17 +1,21 @@
 package com.lensen.one.server.controller
 
-import com.baomidou.mybatisplus.core.conditions.query.QueryWrapper
 import com.lensen.one.server.common.ApiResponse
+import com.lensen.one.server.dto.AssignBody
+import com.lensen.one.server.dto.CreateUserBody
 import com.lensen.one.server.dto.MemberBrief
 import com.lensen.one.server.dto.RetentionRequest
 import com.lensen.one.server.dto.RetentionView
-import com.lensen.one.server.entity.Member
-import com.lensen.one.server.mapper.MemberMapper
-import com.lensen.one.server.security.SecurityUtils
+import com.lensen.one.server.dto.ReviewAssignmentView
+import com.lensen.one.server.dto.RoleBody
+import com.lensen.one.server.service.MemberService
 import com.lensen.one.server.service.RetentionService
+import com.lensen.one.server.service.ReviewAssignmentService
 import jakarta.validation.Valid
 import org.springframework.security.access.prepost.PreAuthorize
 import org.springframework.web.bind.annotation.GetMapping
+import org.springframework.web.bind.annotation.PathVariable
+import org.springframework.web.bind.annotation.PostMapping
 import org.springframework.web.bind.annotation.PutMapping
 import org.springframework.web.bind.annotation.RequestBody
 import org.springframework.web.bind.annotation.RequestMapping
@@ -19,19 +23,41 @@ import org.springframework.web.bind.annotation.RestController
 
 @RestController
 @RequestMapping("/api/members")
-class MemberController(private val memberMapper: MemberMapper) {
+class MemberController(private val memberService: MemberService) {
 
-    /** 租户成员列表（仅管理员）。member 表不做租户插件过滤，这里显式按租户过滤 */
+    /** 租户成员列表（仅管理员） */
     @GetMapping
     @PreAuthorize("hasRole('ADMIN')")
-    fun list(): ApiResponse<List<MemberBrief>> {
-        val tenantId = SecurityUtils.principal().tenantId
-        val members = memberMapper.selectList(
-            QueryWrapper<Member>().eq("tenant_id", tenantId).orderByAsc("id")
-        )
-        return ApiResponse.ok(
-            members.map { MemberBrief(it.id!!, it.username, it.displayName, it.role.name) }
-        )
+    fun list(): ApiResponse<List<MemberBrief>> = ApiResponse.ok(memberService.listMembers())
+
+    /** 直接新增用户（可指定角色，含管理员） */
+    @PostMapping
+    @PreAuthorize("hasRole('ADMIN')")
+    fun create(@Valid @RequestBody req: CreateUserBody): ApiResponse<MemberBrief> =
+        ApiResponse.ok(memberService.createUser(req))
+
+    /** 调整角色（提升成员为管理员 / 降级；保留最后一名管理员） */
+    @PutMapping("/{id}/role")
+    @PreAuthorize("hasRole('ADMIN')")
+    fun changeRole(@PathVariable id: Long, @Valid @RequestBody req: RoleBody): ApiResponse<MemberBrief> =
+        ApiResponse.ok(memberService.changeRole(id, req.role))
+}
+
+@RestController
+@RequestMapping("/api/review-assignments")
+class ReviewAssignmentController(private val reviewAssignmentService: ReviewAssignmentService) {
+
+    /** 审核分配列表（成员 → 审核管理员，未指派 adminId=null） */
+    @GetMapping
+    @PreAuthorize("hasRole('ADMIN')")
+    fun list(): ApiResponse<List<ReviewAssignmentView>> = ApiResponse.ok(reviewAssignmentService.list())
+
+    /** 指派/变更/取消（adminId=null 取消）；只影响新提交的账单 */
+    @PutMapping("/{memberId}")
+    @PreAuthorize("hasRole('ADMIN')")
+    fun assign(@PathVariable memberId: Long, @RequestBody req: AssignBody): ApiResponse<Unit> {
+        reviewAssignmentService.assign(memberId, req.adminId)
+        return ApiResponse.ok()
     }
 }
 

@@ -17,11 +17,9 @@ data class MemberInfo(
     val role: String,
     val tenantId: Long,
     val tenantName: String,
+    val chatId: String? = null,
     val joinCode: String? = null,
 )
-
-@Serializable
-data class PresetView(val id: Long, val name: String)
 
 @Serializable
 data class MemberBrief(
@@ -32,7 +30,21 @@ data class MemberBrief(
 )
 
 @Serializable
+data class PresetView(val id: Long, val name: String)
+
+@Serializable
 data class UploadView(val path: String, val mime: String)
+
+@Serializable
+data class ProfileView(val displayName: String, val chatId: String? = null)
+
+@Serializable
+data class ReviewAssignmentView(
+    val memberId: Long,
+    val memberName: String,
+    val adminId: Long? = null,
+    val adminName: String? = null,
+)
 
 /** 日期字段一律使用服务端格式字符串：yyyy-MM-dd HH:mm:ss */
 @Serializable
@@ -40,11 +52,10 @@ data class RecordView(
     val id: Long,
     val type: String,
     val status: String? = null,
-    val personId: Long,
+    val personId: Long? = null,
     val personName: String,
-    val channelId: Long,
+    val channelId: Long? = null,
     val channelName: String,
-    val direction: String,
     val amount: Double,
     val occurAt: String? = null,
     val remindAt: String? = null,
@@ -58,13 +69,27 @@ data class RecordView(
     val createdAt: String? = null,
 )
 
-/** 业务异常：code 对应服务端错误码 */
-class ApiException(val code: Int, override val message: String) : Exception(message)
+@Serializable
+data class ConversationView(
+    val id: Long,
+    val peerMemberId: Long,
+    val peerName: String,
+    val peerChatId: String,
+    val lastMessage: String? = null,
+    val lastMessageAt: String? = null,
+)
 
-/** 登录已过期（刷新失败），需回登录页 */
-class SessionExpiredException : Exception("登录已过期")
+@Serializable
+data class MessageView(
+    val id: Long,
+    val conversationId: Long,
+    val senderId: Long,
+    val mine: Boolean,
+    val content: String,
+    val createdAt: String? = null,
+)
 
-// ---------- 请求体 DTO ----------
+// ---------- 请求体 ----------
 
 @Serializable
 data class LoginBody(val username: String, val password: String)
@@ -86,14 +111,10 @@ data class RefreshBody(val refreshToken: String)
 data class PersonBody(val name: String, val visibleAll: Boolean, val memberIds: List<Long> = emptyList())
 
 @Serializable
-data class ChannelBody(val name: String)
-
-@Serializable
 data class CreateRecordBody(
     val type: String,
-    val personId: Long,
-    val channelId: Long,
-    val direction: String,
+    val personId: Long? = null,
+    val channelId: Long? = null,
     val amount: String,
     val occurAt: String? = null,
     val remindAt: String? = null,
@@ -102,10 +123,48 @@ data class CreateRecordBody(
 )
 
 @Serializable
-data class ApproveBody(val occurAt: String, val amount: String? = null)
+data class ApproveBody(
+    val occurAt: String,
+    val personId: Long,
+    val channelId: Long,
+    val amount: String? = null,
+    val remindAt: String? = null,
+)
 
 @Serializable
 data class RejectBody(val reason: String)
 
 @Serializable
 data class RetentionBody(val months: Int)
+
+@Serializable
+data class ProfileBody(val displayName: String)
+
+@Serializable
+data class PasswordBody(val oldPassword: String, val newPassword: String)
+
+@Serializable
+data class CreateUserBody(
+    val username: String,
+    val password: String,
+    val displayName: String,
+    val role: String = "MEMBER",
+)
+
+@Serializable
+data class RoleBody(val role: String)
+
+@Serializable
+data class AssignBody(val adminId: Long? = null)
+
+@Serializable
+data class CreateConversationBody(val peerChatId: String)
+
+@Serializable
+data class SendMessageBody(val conversationId: Long, val content: String)
+
+/** 业务异常：code 对应服务端错误码 */
+class ApiException(val code: Int, override val message: String) : Exception(message)
+
+/** 登录已过期（刷新失败），需回登录页 */
+class SessionExpiredException : Exception("登录已过期")

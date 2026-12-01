@@ -4,6 +4,7 @@ import com.baomidou.mybatisplus.core.conditions.query.QueryWrapper
 import com.lensen.one.server.entity.Record
 import com.lensen.one.server.mapper.ChannelMapper
 import com.lensen.one.server.mapper.MemberMapper
+import com.lensen.one.server.mapper.MessageMapper
 import com.lensen.one.server.mapper.PersonMapper
 import com.lensen.one.server.mapper.RecordMapper
 import com.lensen.one.server.mapper.RetentionConfigMapper
@@ -25,6 +26,7 @@ class Jobs(
     private val personMapper: PersonMapper,
     private val channelMapper: ChannelMapper,
     private val retentionConfigMapper: RetentionConfigMapper,
+    private val messageMapper: MessageMapper,
     private val fileStorageService: FileStorageService,
     private val pushService: PushService,
 ) {
@@ -88,5 +90,15 @@ class Jobs(
             deleted += recordMapper.deleteByIds(expired.map { it.id!! })
         }
         if (deleted > 0) log.info("过期清理：删除 {} 条账单", deleted)
+    }
+
+    /** 聊天记录 3 个月硬清理（会话本身保留）；客户端每次从服务端拉取，本地随服务器同步消失 */
+    @Scheduled(fixedDelay = 3_600_000, initialDelay = 180_000)
+    fun cleanupChatMessages() {
+        val cutoff = LocalDateTime.now().minusMonths(3)
+        val deleted = messageMapper.delete(
+            QueryWrapper<com.lensen.one.server.entity.Message>().lt("created_at", cutoff)
+        )
+        if (deleted > 0) log.info("聊天记录清理：删除 {} 条消息", deleted)
     }
 }

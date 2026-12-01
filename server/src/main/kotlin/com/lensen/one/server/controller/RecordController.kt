@@ -30,9 +30,10 @@ class RecordController(
 
     /**
      * 查询账目：
-     * - month=yyyy-MM → 日历月视图（已生效：已通过账单 + 待办）
+     * - month=yyyy-MM → 日历月视图（已通过账单 + 自己的待办）
      * - future=true   → 未来账单/待办列表
-     * - pending=true  → 待审批列表（仅管理员）
+     * - pending=true  → 待审核列表（仅管理员，按审核分配过滤）
+     * - reviewed=true → 已审核列表（仅管理员，全部可见）
      * - mine=true     → 我的提交（含审批状态与驳回原因）
      */
     @GetMapping
@@ -40,14 +41,16 @@ class RecordController(
         @RequestParam(required = false) month: String?,
         @RequestParam(required = false) future: Boolean?,
         @RequestParam(required = false) pending: Boolean?,
+        @RequestParam(required = false) reviewed: Boolean?,
         @RequestParam(required = false) mine: Boolean?,
     ): ApiResponse<List<RecordView>> {
         val data = when {
             pending == true -> recordService.pendingList()
+            reviewed == true -> recordService.reviewedList()
             mine == true -> recordService.mine()
             future == true -> recordService.futureList()
             !month.isNullOrBlank() -> recordService.monthView(month)
-            else -> throw ApiException(ErrorCode.BAD_REQUEST, "需提供 month / future / pending / mine 参数之一")
+            else -> throw ApiException(ErrorCode.BAD_REQUEST, "需提供 month / future / pending / reviewed / mine 参数之一")
         }
         return ApiResponse.ok(data)
     }

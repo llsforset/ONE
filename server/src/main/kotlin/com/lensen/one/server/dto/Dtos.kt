@@ -52,6 +52,7 @@ data class MemberInfo(
     val role: String,
     val tenantId: Long,
     val tenantName: String,
+    val chatId: String? = null,
     /** 只有管理员可见（用于邀请新成员） */
     val joinCode: String?,
 )
@@ -82,17 +83,16 @@ data class UploadView(val path: String, val mime: String)
 // ---------- 账目 ----------
 
 data class RecordRequest(
-    /** BILL=转账账单（成员提交需审批+截图必填；管理员直接生效） TODO=待办（永久保存） */
+    /** BILL=转账账单（成员提交=金额+截图；管理员=金额+日期+人物+渠道） TODO=待办（日期+事项，仅自己可见） */
     val type: String = "BILL",
-    @field:NotNull val personId: Long,
-    @field:NotNull val channelId: Long,
-    /** IN=收 OUT=支 */
-    val direction: String = "OUT",
-    @field:NotNull
+    /** 管理员记账 / 审批补齐时使用；成员提交不填 */
+    val personId: Long? = null,
+    val channelId: Long? = null,
+    /** 账单必填；待办可不填（按 0 存档） */
     @field:Digits(integer = 10, fraction = 2, message = "金额最多 10 位整数、2 位小数")
     @field:DecimalMin(value = "0.01", message = "金额必须大于 0")
     @field:DecimalMax(value = "99999999.99", message = "金额超出范围")
-    val amount: BigDecimal,
+    val amount: BigDecimal? = null,
     /** 发生/计划时间：成员提交账单时留空（审批时管理员补）；管理员记账与 TODO 必填 */
     val occurAt: LocalDateTime? = null,
     /** 未来账的提醒时间；不填则默认为发生时间 */
@@ -100,20 +100,20 @@ data class RecordRequest(
     val remindAt: LocalDateTime? = null,
     /** 转账截图（成员提交账单必填） */
     val imagePath: String? = null,
+    /** TODO 的事项内容（账单不再使用备注） */
     @field:Size(max = 255) val remark: String? = null,
 )
 
 data class ApproveRequest(
-    /** 审批时由管理员敲定发生日期 */
+    /** 审批时由管理员敲定日期与人物/渠道 */
     @field:NotNull val occurAt: LocalDateTime,
-    val personId: Long? = null,
-    val channelId: Long? = null,
+    @field:NotNull val personId: Long,
+    @field:NotNull val channelId: Long,
     @field:Digits(integer = 10, fraction = 2, message = "金额最多 10 位整数、2 位小数")
     @field:DecimalMin(value = "0.01", message = "金额必须大于 0")
     val amount: BigDecimal? = null,
     @field:Future(message = "提醒时间必须是未来时间")
     val remindAt: LocalDateTime? = null,
-    @field:Size(max = 255) val remark: String? = null,
 )
 
 data class RejectRequest(
@@ -126,11 +126,10 @@ data class RecordView(
     val id: Long,
     val type: String,
     val status: String?,
-    val personId: Long,
+    val personId: Long?,
     val personName: String,
-    val channelId: Long,
+    val channelId: Long?,
     val channelName: String,
-    val direction: String,
     val amount: BigDecimal,
     val occurAt: LocalDateTime?,
     val remindAt: LocalDateTime?,
@@ -158,3 +157,82 @@ data class RetentionRequest(
 )
 
 data class RetentionView(val months: Int)
+
+// ---------- 个人资料 / 密码 ----------
+
+data class ProfileBody(
+    @field:NotBlank
+    @field:Size(max = 64)
+    val displayName: String,
+)
+
+data class PasswordBody(
+    @field:NotBlank val oldPassword: String,
+    @field:NotBlank
+    @field:Size(min = 8, max = 64, message = "新密码长度需为 8-64 位")
+    val newPassword: String,
+)
+
+data class ProfileView(val displayName: String, val chatId: String?)
+
+// ---------- 用户管理（管理员） ----------
+
+data class CreateUserBody(
+    @field:NotBlank
+    @field:Size(min = 3, max = 32)
+    @field:Pattern(regexp = "^[a-zA-Z0-9_]+$", message = "用户名仅限字母、数字、下划线")
+    val username: String,
+    @field:NotBlank
+    @field:Size(min = 8, max = 64, message = "密码长度需为 8-64 位")
+    val password: String,
+    @field:NotBlank
+    @field:Size(max = 64)
+    val displayName: String,
+    /** MEMBER / ADMIN */
+    val role: String = "MEMBER",
+)
+
+data class RoleBody(
+    @field:NotBlank
+    @field:Pattern(regexp = "^(ADMIN|MEMBER)$", message = "角色仅支持 ADMIN / MEMBER")
+    val role: String,
+)
+
+// ---------- 审核分配 ----------
+
+data class AssignBody(val adminId: Long?)
+
+data class ReviewAssignmentView(val memberId: Long, val memberName: String, val adminId: Long?, val adminName: String?)
+
+// ---------- 聊天 ----------
+
+data class CreateConversationBody(
+    @field:NotBlank
+    @field:Size(max = 12)
+    val peerChatId: String,
+)
+
+data class ConversationView(
+    val id: Long,
+    val peerMemberId: Long,
+    val peerName: String,
+    val peerChatId: String,
+    val lastMessage: String?,
+    val lastMessageAt: LocalDateTime?,
+)
+
+data class SendMessageBody(
+    @field:NotNull val conversationId: Long,
+    @field:NotBlank
+    @field:Size(max = 500)
+    val content: String,
+)
+
+data class MessageView(
+    val id: Long,
+    val conversationId: Long,
+    val senderId: Long,
+    val mine: Boolean,
+    val content: String,
+    val createdAt: LocalDateTime?,
+)
