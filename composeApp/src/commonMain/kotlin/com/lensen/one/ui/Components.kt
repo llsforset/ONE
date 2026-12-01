@@ -1,0 +1,197 @@
+package com.lensen.one.ui
+
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import com.lensen.one.data.ApiException
+import com.lensen.one.data.PresetView
+import com.lensen.one.data.RecordView
+import com.lensen.one.data.SessionExpiredException
+
+/** 全屏转圈遮罩：所有异步操作期间显示，给用户明确的「处理中」反馈 */
+@Composable
+fun LoadingOverlay(busy: Boolean, text: String = "处理中…") {
+    if (!busy) return
+    Box(
+        modifier = Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.35f)),
+        contentAlignment = Alignment.Center,
+    ) {
+        Surface(shape = RoundedCornerShape(16.dp), tonalElevation = 6.dp) {
+            Column(
+                modifier = Modifier.padding(24.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                CircularProgressIndicator()
+                Text(text, style = MaterialTheme.typography.bodyMedium)
+            }
+        }
+    }
+}
+
+/** 人物/渠道下拉选择框 */
+@Composable
+fun DropdownField(
+    label: String,
+    options: List<PresetView>,
+    selectedId: Long?,
+    onSelect: (PresetView) -> Unit,
+) {
+    var expanded by remember { mutableStateOf(false) }
+    val selected = options.firstOrNull { it.id == selectedId }
+    Box {
+        OutlinedButton(
+            onClick = { expanded = true },
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            Text(
+                text = selected?.name ?: "请选择$label",
+                color = if (selected == null) MaterialTheme.colorScheme.onSurfaceVariant
+                else MaterialTheme.colorScheme.onSurface,
+            )
+        }
+        DropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
+            if (options.isEmpty()) {
+                DropdownMenuItem(text = { Text("暂无可选项") }, onClick = { expanded = false })
+            }
+            options.forEach { option ->
+                DropdownMenuItem(
+                    text = { Text(option.name) },
+                    onClick = { onSelect(option); expanded = false },
+                )
+            }
+        }
+    }
+}
+
+/** 审批状态徽章 */
+@Composable
+fun StatusBadge(status: String?) {
+    val (text, color) = when (status) {
+        "PENDING" -> "待审批" to Color(0xFFEF6C00)
+        "APPROVED" -> "已通过" to Color(0xFF2E7D32)
+        "REJECTED" -> "已驳回" to Color(0xFFB3261E)
+        else -> return
+    }
+    Surface(color = color.copy(alpha = 0.12f), shape = RoundedCornerShape(6.dp)) {
+        Text(
+            text,
+            color = color,
+            style = MaterialTheme.typography.labelSmall,
+            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+        )
+    }
+}
+
+/** 类型徽章：账单 / 待办 */
+@Composable
+fun TypeBadge(type: String) {
+    val (text, color) = if (type == "TODO") "待办" to Color(0xFF6A1B9A) else "账单" to Color(0xFF006A60)
+    Surface(color = color.copy(alpha = 0.12f), shape = RoundedCornerShape(6.dp)) {
+        Text(
+            text,
+            color = color,
+            style = MaterialTheme.typography.labelSmall,
+            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+        )
+    }
+}
+
+/** 账目卡片：日历/列表通用 */
+@Composable
+fun RecordCard(record: RecordView, trailing: (@Composable () -> Unit)? = null) {
+    Surface(shape = RoundedCornerShape(12.dp), tonalElevation = 1.dp, modifier = Modifier.fillMaxWidth()) {
+        Row(
+            modifier = Modifier.padding(12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                    TypeBadge(record.type)
+                    StatusBadge(record.status)
+                }
+                Text(
+                    "${record.personName} · ${record.channelName}",
+                    style = MaterialTheme.typography.bodyLarge,
+                    fontWeight = FontWeight.Medium,
+                )
+                Text(
+                    record.occurAt?.take(16) ?: "待审批定日期",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                record.rejectReason?.let {
+                    Text("驳回原因：$it", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
+                }
+                record.remark?.let {
+                    Text("备注：$it", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+            }
+            Column(horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Text(
+                    text = (if (record.direction == "IN") "+" else "-") + "¥" +
+                        String.format("%.2f", record.amount),
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.Bold,
+                    color = if (record.direction == "IN") ColorSchemeIncome else MaterialTheme.colorScheme.error,
+                )
+                if (record.imagePath != null) {
+                    Text("📎 有截图", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+                trailing?.invoke()
+            }
+        }
+    }
+}
+
+/** 统一异步包装：转圈 + 错误提示 + 会话过期回调 */
+suspend fun safeCall(
+    setBusy: (Boolean) -> Unit,
+    showMessage: (String) -> Unit,
+    onSessionExpired: () -> Unit,
+    block: suspend () -> Unit,
+) {
+    setBusy(true)
+    try {
+        block()
+    } catch (e: SessionExpiredException) {
+        onSessionExpired()
+    } catch (e: ApiException) {
+        showMessage(e.message)
+    } catch (_: Exception) {
+        showMessage("网络异常，请检查服务地址")
+    } finally {
+        setBusy(false)
+    }
+}
+
+@Composable
+fun EmptyHint(text: String) {
+    Box(Modifier.fillMaxWidth().padding(vertical = 32.dp), contentAlignment = Alignment.Center) {
+        Text(text, color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodyMedium)
+    }
+}
