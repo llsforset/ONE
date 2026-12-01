@@ -80,7 +80,7 @@ fun ChatListScreen(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween,
         ) {
-            Text("信息", style = MaterialTheme.typography.titleLarge, fontWeight = androidx.compose.ui.text.font.FontWeight.Bold)
+            Text("消息", style = MaterialTheme.typography.titleLarge, fontWeight = androidx.compose.ui.text.font.FontWeight.Bold)
             TextButton(onClick = { showNew = true }) { Text("＋ 发起会话") }
         }
         if (conversations.isEmpty()) {

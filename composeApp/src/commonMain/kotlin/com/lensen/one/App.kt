@@ -86,7 +86,7 @@ fun App() {
 
 /** 底部四栏：信息 ｜ 日历 ｜ 审核 ｜ 我 */
 private enum class MainTab(val label: String, val icon: androidx.compose.ui.graphics.vector.ImageVector) {
-    CHAT("信息", Icons.Outlined.ChatBubble),
+    CHAT("消息", Icons.Outlined.ChatBubble),
     CALENDAR("日历", Icons.Outlined.DateRange),
     REVIEW("审核", Icons.Outlined.CheckCircle),
     ME("我", Icons.Outlined.Person),
