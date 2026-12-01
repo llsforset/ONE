@@ -9,9 +9,7 @@ import androidx.compose.material.icons.outlined.ChatBubble
 import androidx.compose.material.icons.outlined.CheckCircle
 import androidx.compose.material.icons.outlined.DateRange
 import androidx.compose.material.icons.outlined.Person
-import androidx.compose.material3.CenterAlignedTopAppBar
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
@@ -19,7 +17,6 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
-import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -103,7 +100,6 @@ private sealed interface Overlay {
     data object Settings : Overlay
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun MainScreen(
     repo: OneRepository,
@@ -123,17 +119,7 @@ private fun MainScreen(
     }
 
     Scaffold(
-        // 消息页直接置顶显示页面内容，不显示用户名；其余页顶栏显示用户名
-        topBar = {
-            if (tab != MainTab.CHAT) {
-                CenterAlignedTopAppBar(
-                    title = { Text(member.username) },
-                    colors = TopAppBarDefaults.centerAlignedTopAppBarColors(
-                        containerColor = androidx.compose.material3.MaterialTheme.colorScheme.surface,
-                    ),
-                )
-            }
-        },
+        // 各页面自行置顶展示内容，不显示用户名顶栏
         bottomBar = {
             NavigationBar {
                 MainTab.entries.forEach { t ->

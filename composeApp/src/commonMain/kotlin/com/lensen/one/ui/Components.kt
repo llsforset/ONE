@@ -130,6 +130,8 @@ fun TypeBadge(type: String) {
     }
 }
 
+private val ColorPurple = Color(0xFF8E24AA)
+
 fun formatMoney(v: Double): String {
     val cents = (v * 100).toInt()
     val yuan = cents / 100
@@ -137,7 +139,7 @@ fun formatMoney(v: Double): String {
     return "$yuan.${rem.toString().padStart(2, '0')}"
 }
 
-/** 账目卡片：标签在上，审批状态放最右 */
+/** 账单卡片：标签=账单+渠道；右侧=结算徽章（已审核左边）+ 审批状态 + 金额 */
 @Composable
 fun RecordCard(record: RecordView, trailing: (@Composable () -> Unit)? = null) {
     Surface(shape = RoundedCornerShape(12.dp), tonalElevation = 1.dp, modifier = Modifier.fillMaxWidth()) {
@@ -146,10 +148,9 @@ fun RecordCard(record: RecordView, trailing: (@Composable () -> Unit)? = null) {
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     TypeBadge(record.type)
                     if (record.channelName.isNotBlank()) TagText(record.channelName, Color(0xFF00695C))
-                    if (record.personName != "-") TagText(record.personName, Color(0xFF6A1B9A))
                 }
                 Text(
-                    text = if (record.type == "TODO") (record.remark ?: "待办事项") else record.personName,
+                    text = record.personName,
                     style = MaterialTheme.typography.bodyLarge,
                     fontWeight = FontWeight.Medium,
                 )
@@ -163,7 +164,10 @@ fun RecordCard(record: RecordView, trailing: (@Composable () -> Unit)? = null) {
                 }
             }
             Column(horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                StatusBadge(record.status)
+                Row(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
+                    SettlementBadge(record.settlement)
+                    StatusBadge(record.status)
+                }
                 Text(
                     text = "¥${formatMoney(record.amount)}",
                     style = MaterialTheme.typography.titleMedium,
@@ -175,6 +179,58 @@ fun RecordCard(record: RecordView, trailing: (@Composable () -> Unit)? = null) {
                 trailing?.invoke()
             }
         }
+    }
+}
+
+/** 待办卡片（独立模板）：名称 + 描述 + 日期，无金额与审批状态 */
+@Composable
+fun TodoCard(record: RecordView, trailing: (@Composable () -> Unit)? = null) {
+    Surface(shape = RoundedCornerShape(12.dp), tonalElevation = 1.dp, modifier = Modifier.fillMaxWidth()) {
+        Row(modifier = Modifier.padding(12.dp), verticalAlignment = Alignment.Top) {
+            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    TypeBadge(record.type)
+                    if (record.isFuture) TagText("未到计划时间", Color(0xFF8E24AA))
+                }
+                Text(
+                    text = record.title ?: "待办",
+                    style = MaterialTheme.typography.bodyLarge,
+                    fontWeight = FontWeight.Medium,
+                )
+                record.remark?.let {
+                    Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+                Text(
+                    text = record.occurAt?.take(16) ?: "",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+            Column(horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                if (record.remindAt != null) {
+                    Text("已设提醒", style = MaterialTheme.typography.labelSmall, color = ColorPurple)
+                }
+                trailing?.invoke()
+            }
+        }
+    }
+}
+
+/** 结算徽章 */
+@Composable
+fun SettlementBadge(settlement: String?) {
+    val (text, color) = when (settlement) {
+        "SETTLED" -> "已结算" to Color(0xFF2E7D32)
+        "UNSETTLED" -> "未结算" to Color(0xFFE53935)
+        else -> return
+    }
+    Surface(color = color.copy(alpha = 0.12f), shape = RoundedCornerShape(6.dp)) {
+        Text(
+            text,
+            color = color,
+            style = MaterialTheme.typography.labelSmall,
+            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+        )
     }
 }
 

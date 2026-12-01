@@ -9,6 +9,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Tab
@@ -24,6 +25,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.lensen.one.data.MemberInfo
 import com.lensen.one.data.OneRepository
@@ -66,12 +68,15 @@ fun ReviewScreen(
     var approveChannel by remember { mutableStateOf<Long?>(null) }
     var rejectTarget by remember { mutableStateOf<RecordView?>(null) }
     var rejectReason by remember { mutableStateOf("") }
+    var settleTarget by remember { mutableStateOf<RecordView?>(null) }
+    var settleTo by remember { mutableStateOf(true) }
     val scope = rememberCoroutineScope()
 
     LaunchedEffect(adminTab, refreshTick) {
         try {
             if (isAdmin) {
                 if (adminTab == 0) pending = repo.recordsPending() else reviewed = repo.recordsReviewed()
+                if (pending.isNotEmpty()) pending = repo.recordsPending()
                 if (persons.isEmpty()) persons = repo.persons()
                 if (channels.isEmpty()) channels = repo.channels()
             } else {
@@ -83,6 +88,14 @@ fun ReviewScreen(
     }
 
     Column(Modifier.fillMaxSize()) {
+        if (!isAdmin) {
+            Text(
+                "账目审核",
+                style = MaterialTheme.typography.titleLarge,
+                fontWeight = FontWeight.Bold,
+                modifier = Modifier.padding(start = 16.dp, top = 12.dp, bottom = 4.dp),
+            )
+        }
         if (isAdmin) {
             TabRow(selectedTabIndex = adminTab) {
                 Tab(selected = adminTab == 0, onClick = { adminTab = 0 }, text = { Text("待审核") })
@@ -114,7 +127,9 @@ fun ReviewScreen(
                                     Text("驳回", color = MaterialTheme.colorScheme.error)
                                 }
                             }
-                        }) else null,
+                        }) else ({
+                            TextButton(onClick = { settleTarget = record }) { Text("结算") }
+                        }),
                     )
                 }
             }
@@ -212,4 +227,48 @@ fun ReviewScreen(
             dismissButton = { TextButton(onClick = { rejectTarget = null }) { Text("取消") } },
         )
     }
+
+    settleTarget?.let { target ->
+        AlertDialog(
+            onDismissRequest = { settleTarget = null },
+            title = { Text("结算状态") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        "${target.personName} · ¥${formatMoney(target.amount)} · ${target.occurAt?.take(10) ?: ""}",
+                        style = MaterialTheme.typography.bodyMedium,
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        FilterChip(
+                            selected = settleTo,
+                            onClick = { settleTo = true },
+                            label = { Text("已结算") },
+                        )
+                        FilterChip(
+                            selected = !settleTo,
+                            onClick = { settleTo = false },
+                            label = { Text("未结算") },
+                        )
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    scope.launch {
+                        safeCall(setBusy, showMessage, onSessionExpired) {
+                            repo.setSettlement(target.id, settleTo)
+                            showMessage("已标记为" + if (settleTo) "已结算" else "未结算")
+                            settleTarget = null
+                            onChanged()
+                        }
+                    }
+                }) { Text("保存") }
+            },
+            dismissButton = { TextButton(onClick = { settleTarget = null }) { Text("取消") } },
+        )
+    }
 }
+
+@Composable
+private fun SettlementScope() {}
+

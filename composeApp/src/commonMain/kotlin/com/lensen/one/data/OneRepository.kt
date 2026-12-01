@@ -123,6 +123,10 @@ class OneRepository(private val api: ApiClient) {
 
     suspend fun deleteRecord(id: Long) = api.delete<Unit>("/api/records/$id")
 
+    suspend fun setSettlement(id: Long, settled: Boolean) {
+        api.put<Unit, SetSettlementBody>("/api/records/$id/settlement", SetSettlementBody(settled))
+    }
+
     suspend fun uploadImage(bytes: ByteArray, fileName: String, mime: String): UploadView =
         api.uploadImage(bytes, fileName, mime)
 

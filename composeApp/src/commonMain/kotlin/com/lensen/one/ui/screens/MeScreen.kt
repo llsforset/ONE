@@ -271,13 +271,14 @@ fun SettingsScreen(
         }
     }
 
-    LazyColumn(Modifier.fillMaxSize()) {
-        item {
-            Row(modifier = Modifier.fillMaxWidth().padding(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                TextButton(onClick = onClose) { Text("✕") }
-                Text("设置", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+    Surface(modifier = Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
+        LazyColumn(Modifier.fillMaxSize()) {
+            item {
+                Row(modifier = Modifier.fillMaxWidth().padding(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                    TextButton(onClick = onClose) { Text("✕") }
+                    Text("设置", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+                }
             }
-        }
 
         if (isAdmin) {
             item { SettingsSection("用户管理（新增 / 角色调整）") }
@@ -518,7 +519,8 @@ fun SettingsScreen(
                 modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp),
             ) { Text("退出登录", color = MaterialTheme.colorScheme.error) }
         }
-        item { Spacer(Modifier.height(24.dp)) }
+            item { Spacer(Modifier.height(24.dp)) }
+        }
     }
 
     if (showAddUser) {

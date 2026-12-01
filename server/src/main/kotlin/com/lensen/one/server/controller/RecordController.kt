@@ -6,6 +6,7 @@ import com.lensen.one.server.common.ErrorCode
 import com.lensen.one.server.dto.ApproveRequest
 import com.lensen.one.server.dto.RecordRequest
 import com.lensen.one.server.dto.RecordView
+import com.lensen.one.server.dto.SettlementBody
 import com.lensen.one.server.dto.RejectRequest
 import com.lensen.one.server.service.FileStorageService
 import com.lensen.one.server.service.RecordService
@@ -15,6 +16,7 @@ import org.springframework.web.bind.annotation.DeleteMapping
 import org.springframework.web.bind.annotation.GetMapping
 import org.springframework.web.bind.annotation.PathVariable
 import org.springframework.web.bind.annotation.PostMapping
+import org.springframework.web.bind.annotation.PutMapping
 import org.springframework.web.bind.annotation.RequestBody
 import org.springframework.web.bind.annotation.RequestMapping
 import org.springframework.web.bind.annotation.RequestParam
@@ -82,6 +84,11 @@ class RecordController(
     @PostMapping("/{id}/reject")
     fun reject(@PathVariable id: Long, @Valid @RequestBody req: RejectRequest): ApiResponse<RecordView> =
         ApiResponse.ok(recordService.reject(id, req.reason))
+
+    /** 结算状态切换（仅管理员，仅已审核账单） */
+    @PutMapping("/{id}/settlement")
+    fun setSettlement(@PathVariable id: Long, @RequestBody req: SettlementBody): ApiResponse<RecordView> =
+        ApiResponse.ok(recordService.setSettlement(id, req.settled))
 
     @DeleteMapping("/{id}")
     fun delete(@PathVariable id: Long): ApiResponse<Unit> {

@@ -9,12 +9,14 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.ChevronLeft
@@ -36,15 +38,30 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.lensen.one.data.OneRepository
 import com.lensen.one.data.RecordView
 import com.lensen.one.ui.DateUtil
 import com.lensen.one.ui.RecordCard
+import com.lensen.one.ui.TodoCard
+import com.lensen.one.ui.formatMoney
+
+// 事件颜色：未结算账目=红、已结算账目=绿、待办=紫
+private val ColorRed = Color(0xFFE53935)
+private val ColorGreen = Color(0xFF43A047)
+private val ColorPurple = Color(0xFF8E24AA)
+
+private fun eventColor(r: RecordView): Color = when {
+    r.type == "TODO" -> ColorPurple
+    r.settlement == "SETTLED" -> ColorGreen
+    else -> ColorRed
+}
 
 /**
- * 日历：账单标记=实心墨绿点，待办标记=紫色空心圈；同日两者都有时账单优先显示。
- * 右下角两个等宽入口：记账（墨绿）/ 记代办（紫色），颜色区分。
+ * 日历（苹果日历式）：格子里直接显示当日事件条（账单显示金额，待办显示名称）；
+ * 账单优先排列；点格子查看下方详情条目。右下角双入口：记账（绿）/ 记代办（紫）。
  */
 @Composable
 fun CalendarScreen(
@@ -70,7 +87,10 @@ fun CalendarScreen(
 
     fun dayRecords(date: kotlinx.datetime.LocalDate): List<RecordView> {
         val prefix = DateUtil.at(date).take(10)
-        return records.filter { it.occurAt?.startsWith(prefix) == true }
+        // 账单排在待办前面（账单优先）
+        val bills = records.filter { it.occurAt?.startsWith(prefix) == true && it.type == "BILL" }
+        val todos = records.filter { it.occurAt?.startsWith(prefix) == true && it.type == "TODO" }
+        return bills + todos
     }
 
     Box(Modifier.fillMaxSize()) {
@@ -99,45 +119,62 @@ fun CalendarScreen(
                 }
             }
 
+            // 苹果日历式：格子里直接显示当日事件
             DateUtil.monthGrid(month).chunked(7).forEach { week ->
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                     repeat(7) { idx ->
                         val date = week.getOrNull(idx)
-                        Box(Modifier.size(40.dp), contentAlignment = Alignment.Center) {
+                        Box(Modifier.size(46.dp), contentAlignment = Alignment.Center) {
                             if (date != null) {
                                 val isToday = date == DateUtil.today()
                                 val isSelected = date == selected
                                 val dayRecords = dayRecords(date)
-                                val hasBill = dayRecords.any { it.type == "BILL" }
-                                val hasTodo = dayRecords.any { it.type == "TODO" }
                                 Column(
                                     modifier = Modifier
-                                        .size(36.dp)
+                                        .fillMaxWidth()
                                         .background(
                                             when {
-                                                isSelected -> MaterialTheme.colorScheme.primary
-                                                isToday -> MaterialTheme.colorScheme.primaryContainer
+                                                isSelected -> MaterialTheme.colorScheme.primaryContainer
+                                                isToday -> MaterialTheme.colorScheme.surfaceVariant
                                                 else -> Color.Transparent
                                             },
-                                            CircleShape,
+                                            RoundedCornerShape(8.dp),
                                         )
-                                        .clickable { selected = date },
+                                        .clickable { selected = date }
+                                        .padding(vertical = 3.dp),
                                     horizontalAlignment = Alignment.CenterHorizontally,
-                                    verticalArrangement = Arrangement.Center,
                                 ) {
                                     Text(
                                         "${date.dayOfMonth}",
-                                        style = MaterialTheme.typography.bodyMedium,
-                                        fontWeight = if (isToday || isSelected) FontWeight.Bold else FontWeight.Normal,
-                                        color = if (isSelected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurface,
+                                        style = MaterialTheme.typography.labelMedium,
+                                        fontWeight = if (isToday) FontWeight.Bold else FontWeight.Normal,
+                                        color = if (isToday) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
                                     )
-                                    // 标记：账单=实心墨绿点（优先），待办=紫色空心圈
-                                    when {
-                                        hasBill -> Box(
-                                            Modifier.size(5.dp).background(MaterialTheme.colorScheme.primary, CircleShape),
-                                        )
-                                        hasTodo -> Box(
-                                            Modifier.size(6.dp).border(1.5.dp, Color(0xFF6A1B9A), CircleShape),
+                                    // 格子内事件条：最多 2 条，账单优先
+                                    dayRecords.take(2).forEach { r ->
+                                        Box(
+                                            Modifier
+                                                .padding(horizontal = 3.dp, vertical = 1.dp)
+                                                .fillMaxWidth()
+                                                .background(eventColor(r).copy(alpha = 0.16f), RoundedCornerShape(3.dp)),
+                                        ) {
+                                            Text(
+                                                text = if (r.type == "TODO") (r.title ?: "待办").take(4)
+                                                else formatMoney(r.amount),
+                                                fontSize = 8.sp,
+                                                lineHeight = 10.sp,
+                                                color = eventColor(r),
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                                modifier = Modifier.padding(horizontal = 3.dp),
+                                            )
+                                        }
+                                    }
+                                    if (dayRecords.size > 2) {
+                                        Text(
+                                            "+${dayRecords.size - 2}",
+                                            fontSize = 8.sp,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
                                         )
                                     }
                                 }
@@ -147,13 +184,14 @@ fun CalendarScreen(
                 }
             }
 
+            // 详情条目：选中日期的详细列表
             val selPrefix = DateUtil.at(selected).take(10)
             val dayList = records.filter { it.occurAt?.startsWith(selPrefix) == true }
             Text(
-                "${selected.monthNumber} 月 ${selected.dayOfMonth} 日 · 账目与待办",
+                "${selected.monthNumber} 月 ${selected.dayOfMonth} 日 · 详情条目",
                 style = MaterialTheme.typography.titleSmall,
                 fontWeight = FontWeight.Bold,
-                modifier = Modifier.padding(top = 12.dp, bottom = 8.dp),
+                modifier = Modifier.padding(top = 10.dp, bottom = 6.dp),
             )
             if (dayList.isEmpty()) {
                 Text(
@@ -164,12 +202,14 @@ fun CalendarScreen(
                 )
             } else {
                 LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    items(dayList, key = { it.id }) { RecordCard(it) }
+                    items(dayList, key = { it.id }) {
+                        if (it.type == "TODO") TodoCard(it) else RecordCard(it)
+                    }
                 }
             }
         }
 
-        // 右下角双入口：等宽、颜色区分（记账=主题色 / 记代办=紫色）
+        // 右下角双入口：等宽、颜色区分（记账=墨绿 / 记代办=紫）
         Column(
             modifier = Modifier.align(Alignment.BottomEnd).padding(16.dp).width(118.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp),
@@ -178,15 +218,15 @@ fun CalendarScreen(
                 onClick = onAddTodo,
                 modifier = Modifier.fillMaxWidth(),
                 containerColor = Color(0xFFEFE4F7),
-                contentColor = Color(0xFF6A1B9A),
+                contentColor = ColorPurple,
                 icon = { Icon(Icons.Outlined.Edit, contentDescription = null) },
                 text = { Text("记代办") },
             )
             ExtendedFloatingActionButton(
                 onClick = onAddBill,
                 modifier = Modifier.fillMaxWidth(),
-                containerColor = MaterialTheme.colorScheme.primaryContainer,
-                contentColor = MaterialTheme.colorScheme.primary,
+                containerColor = ColorGreen.copy(alpha = 0.18f),
+                contentColor = ColorGreen,
                 icon = { Icon(Icons.Outlined.Add, contentDescription = null) },
                 text = { Text("记账") },
             )

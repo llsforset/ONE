@@ -127,7 +127,9 @@ data class RejectRequest(
 data class RecordView(
     val id: Long,
     val type: String,
-    val status: String?,
+    val title: String? = null,
+    val status: String? = null,
+    val settlement: String? = null,
     val personId: Long?,
     val personName: String,
     val channelId: Long?,
@@ -144,6 +146,10 @@ data class RecordView(
     val approvedByName: String?,
     val createdAt: LocalDateTime,
 )
+
+data class RejectBody(val reason: String)
+
+data class SettlementBody(val settled: Boolean)
 
 data class MemberBrief(
     val id: Long,

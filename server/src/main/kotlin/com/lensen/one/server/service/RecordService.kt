@@ -9,6 +9,7 @@ import com.lensen.one.server.dto.RecordView
 import com.lensen.one.server.entity.Record
 import com.lensen.one.server.entity.RecordStatus
 import com.lensen.one.server.entity.RecordType
+import com.lensen.one.server.entity.Settlement
 import com.lensen.one.server.entity.ReviewAssignment
 import com.lensen.one.server.mapper.ChannelMapper
 import com.lensen.one.server.mapper.MemberMapper
@@ -116,6 +117,7 @@ class RecordService(
         record.occurAt = req.occurAt
         req.amount?.let { record.amount = it }
         record.status = RecordStatus.APPROVED
+        record.settlement = Settlement.UNSETTLED
         record.approvedBy = SecurityUtils.memberId()
         record.approvedAt = now
         record.rejectReason = null
@@ -137,6 +139,19 @@ class RecordService(
         record.rejectReason = reason.trim().take(255)
         recordMapper.updateById(record)
         return toView(record, LocalDateTime.now())
+    }
+
+    /** 结算状态切换（仅管理员，仅已审核账单） */
+    @Transactional
+    fun setSettlement(id: Long, settled: Boolean): RecordView {
+        requireAdmin()
+        val record = recordMapper.selectById(id) ?: throw ApiException(ErrorCode.NOT_FOUND)
+        if (record.status != RecordStatus.APPROVED) {
+            throw ApiException(ErrorCode.BAD_REQUEST, "仅已审核通过的账单可标记结算")
+        }
+        record.settlement = if (settled) Settlement.SETTLED else Settlement.UNSETTLED
+        recordMapper.updateById(record)
+        return toView(record, now())
     }
 
     /**
@@ -310,7 +325,9 @@ class RecordService(
             RecordView(
                 id = r.id!!,
                 type = r.type.name,
+                title = r.title,
                 status = r.status?.name,
+                settlement = r.settlement?.name,
                 personId = r.personId,
                 personName = r.personId?.let { personNames[it] } ?: "-",
                 channelId = if (viewerIsAdmin) r.channelId else null,

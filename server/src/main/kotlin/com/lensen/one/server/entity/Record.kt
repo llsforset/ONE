@@ -16,6 +16,9 @@ enum class RecordType { BILL, TODO }
 /** 审批状态：仅 BILL 有值（TODO 为 null） */
 enum class RecordStatus { PENDING, APPROVED, REJECTED }
 
+/** 结算状态：仅已审核账单有值 */
+enum class Settlement { SETTLED, UNSETTLED }
+
 @TableName("`record`")
 class Record {
     @TableId(type = IdType.AUTO)
@@ -42,6 +45,7 @@ class Record {
     /** 计划时间点的提醒是否已发送（与 remindAt 的提醒相互独立） */
     var remindedAtOccur: Boolean = false
     var status: RecordStatus? = null
+    var settlement: Settlement? = null
     var approvedBy: Long? = null
     var approvedAt: LocalDateTime? = null
     var rejectReason: String? = null

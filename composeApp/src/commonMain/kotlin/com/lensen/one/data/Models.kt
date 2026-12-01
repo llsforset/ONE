@@ -51,7 +51,9 @@ data class ReviewAssignmentView(
 data class RecordView(
     val id: Long,
     val type: String,
+    val title: String? = null,
     val status: String? = null,
+    val settlement: String? = null,
     val personId: Long? = null,
     val personName: String,
     val channelId: Long? = null,
@@ -137,6 +139,9 @@ data class RejectBody(val reason: String)
 
 @Serializable
 data class RetentionBody(val months: Int)
+
+@Serializable
+data class SetSettlementBody(val settled: Boolean)
 
 @Serializable
 data class ProfileBody(val displayName: String)
