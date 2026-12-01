@@ -11,18 +11,21 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.Add
+import androidx.compose.material.icons.outlined.ChevronLeft
+import androidx.compose.material.icons.outlined.ChevronRight
+import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material3.ExtendedFloatingActionButton
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.IconButton
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.outlined.Add
-import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -41,7 +44,7 @@ import com.lensen.one.ui.RecordCard
 
 /**
  * 日历：账单标记=实心墨绿点，待办标记=紫色空心圈；同日两者都有时账单优先显示。
- * 右下角两个入口：记账 / 记代办。
+ * 右下角两个等宽入口：记账（墨绿）/ 记代办（紫色），颜色区分。
  */
 @Composable
 fun CalendarScreen(
@@ -73,7 +76,9 @@ fun CalendarScreen(
     Box(Modifier.fillMaxSize()) {
         Column(Modifier.fillMaxSize().padding(horizontal = 16.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
-                IconButton(onClick = { month = DateUtil.addMonths(month, -1); selected = month }) { Text("←") }
+                IconButton(onClick = { month = DateUtil.addMonths(month, -1); selected = month }) {
+                    Icon(Icons.Outlined.ChevronLeft, contentDescription = "上月")
+                }
                 Text(
                     "${month.year} 年 ${month.monthNumber} 月",
                     style = MaterialTheme.typography.titleMedium,
@@ -81,7 +86,9 @@ fun CalendarScreen(
                     modifier = Modifier.weight(1f),
                 )
                 TextButton(onClick = { month = DateUtil.today(); selected = month }) { Text("今天") }
-                IconButton(onClick = { month = DateUtil.addMonths(month, 1); selected = month }) { Text("→") }
+                IconButton(onClick = { month = DateUtil.addMonths(month, 1); selected = month }) {
+                    Icon(Icons.Outlined.ChevronRight, contentDescription = "下月")
+                }
             }
 
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
@@ -143,14 +150,14 @@ fun CalendarScreen(
             val selPrefix = DateUtil.at(selected).take(10)
             val dayList = records.filter { it.occurAt?.startsWith(selPrefix) == true }
             Text(
-                "${selected.monthNumber} 月 ${selected.dayOfMonth} 日的账目",
+                "${selected.monthNumber} 月 ${selected.dayOfMonth} 日 · 账目与待办",
                 style = MaterialTheme.typography.titleSmall,
                 fontWeight = FontWeight.Bold,
                 modifier = Modifier.padding(top = 12.dp, bottom = 8.dp),
             )
             if (dayList.isEmpty()) {
                 Text(
-                    "这一天没有账目",
+                    "这一天没有账目与待办",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.padding(vertical = 12.dp),
@@ -162,19 +169,24 @@ fun CalendarScreen(
             }
         }
 
-        // 右下角双入口：记账 / 记代办
+        // 右下角双入口：等宽、颜色区分（记账=主题色 / 记代办=紫色）
         Column(
-            modifier = Modifier.align(Alignment.BottomEnd).padding(16.dp),
+            modifier = Modifier.align(Alignment.BottomEnd).padding(16.dp).width(118.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp),
-            horizontalAlignment = Alignment.End,
         ) {
             ExtendedFloatingActionButton(
                 onClick = onAddTodo,
+                modifier = Modifier.fillMaxWidth(),
+                containerColor = Color(0xFFEFE4F7),
+                contentColor = Color(0xFF6A1B9A),
                 icon = { Icon(Icons.Outlined.Edit, contentDescription = null) },
                 text = { Text("记代办") },
             )
             ExtendedFloatingActionButton(
                 onClick = onAddBill,
+                modifier = Modifier.fillMaxWidth(),
+                containerColor = MaterialTheme.colorScheme.primaryContainer,
+                contentColor = MaterialTheme.colorScheme.primary,
                 icon = { Icon(Icons.Outlined.Add, contentDescription = null) },
                 text = { Text("记账") },
             )

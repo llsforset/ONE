@@ -11,8 +11,11 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material3.Button
 import androidx.compose.material3.FilterChip
+import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
@@ -41,11 +44,12 @@ import kotlinx.coroutines.launch
 import kotlinx.datetime.DateTimeUnit
 import kotlinx.datetime.plus
 
-/** 共享的关闭行 */
 @Composable
 private fun FormHeader(title: String, onClose: () -> Unit) {
     Row(modifier = Modifier.fillMaxWidth().padding(8.dp), verticalAlignment = Alignment.CenterVertically) {
-        IconButton(onClick = onClose) { Text("✕") }
+        IconButton(onClick = onClose) {
+            Icon(androidx.compose.material.icons.Icons.Outlined.Close, contentDescription = "关闭")
+        }
         Text(title, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
     }
 }
@@ -65,8 +69,8 @@ private fun DateQuickChips(onPick: (kotlinx.datetime.LocalDate) -> Unit) {
 
 /**
  * 记账：
- * - 普通成员：只填金额 + 转账截图（必填），日期/人物/渠道由管理员审批时确定
- * - 管理员：直接生效，需填日期并选定人物与渠道（花呗/信用卡）
+ * - 普通成员：选渠道 + 金额 + 转账截图（必填），日期与人物由管理员审核时确定 → 提交审核
+ * - 管理员：人物 + 渠道 + 日期 + 金额，直接生效
  */
 @Composable
 fun AddBillScreen(
@@ -98,12 +102,13 @@ fun AddBillScreen(
     }
 
     LaunchedEffect(Unit) {
-        if (!isAdmin) return@LaunchedEffect
         try {
-            persons = repo.persons()
             channels = repo.channels()
-            if (persons.isNotEmpty()) personId = persons.first().id
             if (channels.isNotEmpty()) channelId = channels.first().id
+            if (isAdmin) {
+                persons = repo.persons()
+                if (persons.isNotEmpty()) personId = persons.first().id
+            }
         } catch (_: Exception) {
             showMessage("预设加载失败")
         }
@@ -116,9 +121,9 @@ fun AddBillScreen(
         scope.launch {
             safeCall(setBusy, showMessage, onSessionExpired) {
                 if (!amountValid) throw IllegalStateException("金额需为大于 0 的数字，最多两位小数")
+                val cid = channelId ?: throw IllegalStateException("请选择渠道")
                 if (isAdmin) {
                     val pid = personId ?: throw IllegalStateException("请选择人物")
-                    val cid = channelId ?: throw IllegalStateException("请选择渠道")
                     if (!Regex("^\\d{4}-\\d{2}-\\d{2}$").matches(dateText.trim()))
                         throw IllegalStateException("日期格式应为 yyyy-MM-dd")
                     repo.createBill(pid, cid, amountText.trim(), "${dateText.trim()} ${timeText.trim()}:00", null)
@@ -126,8 +131,8 @@ fun AddBillScreen(
                 } else {
                     val bytes = imageBytes ?: throw IllegalStateException("提交账单必须上传转账截图")
                     val upload = repo.uploadImage(bytes, imageName ?: "shot.png", imageMime ?: "image/png")
-                    repo.createBill(null, null, amountText.trim(), null, upload.path)
-                    onDone("已提交，等待管理员审核")
+                    repo.createBill(null, cid, amountText.trim(), null, upload.path)
+                    onDone("已提交审核，通过后会记入日历")
                 }
             }
         }
@@ -142,7 +147,22 @@ fun AddBillScreen(
             ) {
                 if (isAdmin) {
                     DropdownField("这笔钱跟谁（人物）", persons, personId) { personId = it.id }
-                    DropdownField("渠道", channels, channelId) { channelId = it.id }
+                }
+                DropdownField("渠道（花呗 / 信用卡）", channels, channelId) { channelId = it.id }
+
+                OutlinedTextField(
+                    value = amountText,
+                    onValueChange = { amountText = it },
+                    label = { Text("金额（元，最多两位小数）") },
+                    modifier = Modifier.fillMaxWidth(),
+                    singleLine = true,
+                    isError = amountText.isNotBlank() && !amountValid,
+                    supportingText = {
+                        if (amountText.isNotBlank() && !amountValid) Text("例如：30000 或 30000.50")
+                    },
+                )
+
+                if (isAdmin) {
                     Text("发生日期", style = MaterialTheme.typography.labelLarge)
                     DateQuickChips { dateText = DateUtil.at(it).take(10) }
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -168,7 +188,7 @@ fun AddBillScreen(
                         modifier = Modifier.fillMaxWidth(),
                     ) {
                         Text(
-                            "提交后由管理员审核：通过时确定日期与渠道，之后可在日历查看",
+                            "提交后由管理员审核：日期与人物由管理员确定，通过后进入日历",
                             style = MaterialTheme.typography.bodySmall,
                             modifier = Modifier.padding(10.dp),
                         )
@@ -183,18 +203,6 @@ fun AddBillScreen(
                     }
                 }
 
-                OutlinedTextField(
-                    value = amountText,
-                    onValueChange = { amountText = it },
-                    label = { Text("金额（元，最多两位小数）") },
-                    modifier = Modifier.fillMaxWidth(),
-                    singleLine = true,
-                    isError = amountText.isNotBlank() && !amountValid,
-                    supportingText = {
-                        if (amountText.isNotBlank() && !amountValid) Text("例如：30000 或 30000.50")
-                    },
-                )
-
                 Button(onClick = { submit() }, modifier = Modifier.fillMaxWidth().height(48.dp)) {
                     Text(if (isAdmin) "记账" else "提交审核")
                 }
@@ -204,7 +212,10 @@ fun AddBillScreen(
     }
 }
 
-/** 记代办：日期 + 事项描述，仅自己可见，永久保存 */
+/**
+ * 记代办：名称 + 描述 + 计划日期 + 提醒时间（可独立设置，两个时间点服务器分别提醒）。
+ * 仅自己可见，永久保存。
+ */
 @Composable
 fun AddTodoScreen(
     repo: OneRepository,
@@ -214,19 +225,29 @@ fun AddTodoScreen(
     showMessage: (String) -> Unit,
     onSessionExpired: () -> Unit,
 ) {
+    var title by remember { mutableStateOf("") }
+    var description by remember { mutableStateOf("") }
     var dateText by remember { mutableStateOf(DateUtil.at(DateUtil.today()).take(10)) }
     var timeText by remember { mutableStateOf("09:00") }
-    var content by remember { mutableStateOf("") }
+    var remindOn by remember { mutableStateOf(true) }
+    var remindDateText by remember { mutableStateOf(DateUtil.at(DateUtil.today()).take(10)) }
+    var remindTimeText by remember { mutableStateOf("09:00") }
     val scope = rememberCoroutineScope()
 
     fun submit() {
         scope.launch {
             safeCall(setBusy, showMessage, onSessionExpired) {
-                if (content.isBlank()) throw IllegalStateException("请填写待办事项")
+                if (title.isBlank()) throw IllegalStateException("请填写待办名称")
                 if (!Regex("^\\d{4}-\\d{2}-\\d{2}$").matches(dateText.trim()))
-                    throw IllegalStateException("日期格式应为 yyyy-MM-dd")
-                repo.createTodo("${dateText.trim()} ${timeText.trim()}:00", content.trim())
-                onDone("待办已保存")
+                    throw IllegalStateException("计划日期格式应为 yyyy-MM-dd")
+                if (remindOn) {
+                    if (!Regex("^\\d{4}-\\d{2}-\\d{2}$").matches(remindDateText.trim()))
+                        throw IllegalStateException("提醒日期格式应为 yyyy-MM-dd")
+                }
+                val occurAt = "${dateText.trim()} ${timeText.trim()}:00"
+                val remindAt = if (remindOn) "${remindDateText.trim()} ${remindTimeText.trim()}:00" else null
+                repo.createTodo(title.trim(), description.trim().takeIf { it.isNotBlank() }, occurAt, remindAt)
+                onDone("待办已保存，到点会提醒你")
             }
         }
     }
@@ -244,18 +265,25 @@ fun AddTodoScreen(
                     modifier = Modifier.fillMaxWidth(),
                 ) {
                     Text(
-                        "待办只有自己可见，不受 3 个月清理影响",
+                        "待办只有自己可见，永久保存，不受 3 个月清理影响",
                         style = MaterialTheme.typography.bodySmall,
                         modifier = Modifier.padding(10.dp),
                     )
                 }
                 OutlinedTextField(
-                    value = content,
-                    onValueChange = { content = it },
-                    label = { Text("待办事项") },
+                    value = title,
+                    onValueChange = { title = it },
+                    label = { Text("待办名称") },
+                    modifier = Modifier.fillMaxWidth(),
+                    singleLine = true,
+                )
+                OutlinedTextField(
+                    value = description,
+                    onValueChange = { description = it },
+                    label = { Text("待办描述（选填）") },
                     modifier = Modifier.fillMaxWidth(),
                 )
-                Text("计划日期（可在日历查看，到点提醒）", style = MaterialTheme.typography.labelLarge)
+                Text("计划时间", style = MaterialTheme.typography.labelLarge)
                 DateQuickChips { dateText = DateUtil.at(it).take(10) }
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     OutlinedTextField(
@@ -272,6 +300,32 @@ fun AddTodoScreen(
                         modifier = Modifier.weight(1f),
                         singleLine = true,
                     )
+                }
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    FilterChip(selected = remindOn, onClick = { remindOn = !remindOn }, label = { Text("单独设置提醒时间") })
+                    Text(
+                        if (remindOn) "到提醒时间和计划时间会分别提醒" else "仅在计划时间提醒",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                if (remindOn) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        OutlinedTextField(
+                            value = remindDateText,
+                            onValueChange = { remindDateText = it },
+                            label = { Text("提醒日期") },
+                            modifier = Modifier.weight(1f),
+                            singleLine = true,
+                        )
+                        OutlinedTextField(
+                            value = remindTimeText,
+                            onValueChange = { remindTimeText = it },
+                            label = { Text("提醒时间") },
+                            modifier = Modifier.weight(1f),
+                            singleLine = true,
+                        )
+                    }
                 }
                 Button(onClick = { submit() }, modifier = Modifier.fillMaxWidth().height(48.dp)) {
                     Text("保存待办")

@@ -101,11 +101,14 @@ class OneRepository(private val api: ApiClient) {
             ),
         ).data ?: throw ApiException(50000, "创建结果为空")
 
-    /** 记待办：日期 + 事项，仅自己可见 */
-    suspend fun createTodo(occurAt: String, remark: String): RecordView =
+    /** 记待办：名称 + 描述 + 计划日期 + 提醒时间，仅自己可见 */
+    suspend fun createTodo(title: String, remark: String?, occurAt: String, remindAt: String?): RecordView =
         api.post<RecordView, CreateRecordBody>(
             "/api/records",
-            CreateRecordBody(type = "TODO", amount = "0", occurAt = occurAt, remark = remark),
+            CreateRecordBody(
+                type = "TODO", title = title, amount = "0",
+                occurAt = occurAt, remindAt = remindAt, remark = remark,
+            ),
         ).data ?: throw ApiException(50000, "创建结果为空")
 
     suspend fun approve(id: Long, occurAt: String, personId: Long, channelId: Long, amount: String?): RecordView =
@@ -164,4 +167,19 @@ class OneRepository(private val api: ApiClient) {
         api.post<MessageView, SendMessageBody>(
             "/api/chat/messages", SendMessageBody(conversationId, content.trim()),
         ).data ?: throw ApiException(50000, "发送失败")
+
+    // ---------- 版本更新 ----------
+
+    /** 查询服务端最新版本；currentCode 为本机版本号 */
+    suspend fun checkUpdate(currentCode: Int): AppUpdateInfo {
+        val data = api.get<Map<String, Any?>>("/api/app/latest?current=$currentCode").data
+        return AppUpdateInfo(
+            hasUpdate = data?.get("hasUpdate") as? Boolean ?: false,
+            versionName = data?.get("versionName") as? String ?: "",
+            url = data?.get("url") as? String ?: "",
+        )
+    }
+
+    /** 下载新版 APK 全量字节 */
+    suspend fun downloadApk(): ByteArray = api.fetchBytes("/api/app/download")
 }

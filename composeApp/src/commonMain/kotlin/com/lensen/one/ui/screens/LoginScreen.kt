@@ -3,20 +3,15 @@ package com.lensen.one.ui.screens
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.widthIn
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
-import androidx.compose.material3.FilterChip
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -35,16 +30,11 @@ import com.lensen.one.ui.LoadingOverlay
 import com.lensen.one.ui.safeCall
 import kotlinx.coroutines.launch
 
-/** 登录 / 注册：服务地址已内置，登录一次长期有效 */
+/** 登录：账号由管理员统一创建；登录一次长期有效 */
 @Composable
 fun LoginScreen(repo: OneRepository, tokenStore: TokenStore, onLoggedIn: (MemberInfo) -> Unit) {
-    var isRegister by remember { mutableStateOf(false) }
     var username by remember { mutableStateOf("") }
     var password by remember { mutableStateOf("") }
-    var displayName by remember { mutableStateOf("") }
-    var joinMode by remember { mutableStateOf(false) }
-    var tenantName by remember { mutableStateOf("") }
-    var joinCode by remember { mutableStateOf("") }
     var busy by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
     val scope = rememberCoroutineScope()
@@ -70,26 +60,14 @@ fun LoginScreen(repo: OneRepository, tokenStore: TokenStore, onLoggedIn: (Member
                 showMessage = { error = it },
                 onSessionExpired = { error = "登录已过期，请重新登录" },
             ) {
-                val member = if (isRegister) {
-                    repo.register(
-                        username = username.trim(),
-                        password = password,
-                        displayName = displayName.trim().ifBlank { username.trim() },
-                        mode = if (joinMode) "JOIN" else "CREATE",
-                        joinCode = joinCode.takeIf { joinMode },
-                        tenantName = tenantName.takeIf { !joinMode },
-                    )
-                } else {
-                    repo.login(username.trim(), password)
-                }
-                onLoggedIn(member)
+                onLoggedIn(repo.login(username.trim(), password))
             }
         }
     }
 
     Box(Modifier.fillMaxSize()) {
         Column(
-            modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(24.dp),
+            modifier = Modifier.fillMaxSize().padding(24.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.Center,
         ) {
@@ -116,36 +94,6 @@ fun LoginScreen(repo: OneRepository, tokenStore: TokenStore, onLoggedIn: (Member
                     modifier = Modifier.fillMaxWidth(),
                     singleLine = true,
                 )
-                if (isRegister) {
-                    OutlinedTextField(
-                        value = displayName,
-                        onValueChange = { displayName = it },
-                        label = { Text("你的昵称") },
-                        modifier = Modifier.fillMaxWidth(),
-                        singleLine = true,
-                    )
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        FilterChip(selected = !joinMode, onClick = { joinMode = false }, label = { Text("创建新租户") })
-                        FilterChip(selected = joinMode, onClick = { joinMode = true }, label = { Text("加入现有租户") })
-                    }
-                    if (joinMode) {
-                        OutlinedTextField(
-                            value = joinCode,
-                            onValueChange = { joinCode = it },
-                            label = { Text("加入码（向管理员索取）") },
-                            modifier = Modifier.fillMaxWidth(),
-                            singleLine = true,
-                        )
-                    } else {
-                        OutlinedTextField(
-                            value = tenantName,
-                            onValueChange = { tenantName = it },
-                            label = { Text("租户名称（如：家里 / 门店）") },
-                            modifier = Modifier.fillMaxWidth(),
-                            singleLine = true,
-                        )
-                    }
-                }
                 error?.let {
                     Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
                 }
@@ -154,14 +102,14 @@ fun LoginScreen(repo: OneRepository, tokenStore: TokenStore, onLoggedIn: (Member
                     modifier = Modifier.fillMaxWidth().height(48.dp),
                     enabled = !busy && username.isNotBlank() && password.isNotBlank(),
                 ) {
-                    Text(if (isRegister) "注册" else "登录")
+                    Text("登录")
                 }
-                TextButton(
-                    onClick = { isRegister = !isRegister; error = null },
-                    modifier = Modifier.align(Alignment.CenterHorizontally),
-                ) {
-                    Text(if (isRegister) "已有账号？去登录" else "没有账号？去注册")
-                }
+                Text(
+                    "账号由管理员统一创建，如需开通请联系管理员",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.align(Alignment.CenterHorizontally).padding(top = 8.dp),
+                )
             }
         }
         LoadingOverlay(busy)

@@ -5,9 +5,9 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.ChatBubble
 import androidx.compose.material.icons.outlined.CheckCircle
 import androidx.compose.material.icons.outlined.DateRange
-import androidx.compose.material.icons.outlined.MailOutline
 import androidx.compose.material.icons.outlined.Person
 import androidx.compose.material3.CenterAlignedTopAppBar
 import androidx.compose.material3.CircularProgressIndicator
@@ -30,7 +30,6 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.unit.dp
 import com.lensen.one.data.ApiClient
 import com.lensen.one.data.ConversationView
 import com.lensen.one.data.MemberInfo
@@ -90,7 +89,7 @@ fun App() {
 
 /** 底部四栏：信息 ｜ 日历 ｜ 审核 ｜ 我 */
 private enum class MainTab(val label: String, val icon: androidx.compose.ui.graphics.vector.ImageVector) {
-    CHAT("信息", Icons.Outlined.MailOutline),
+    CHAT("信息", Icons.Outlined.ChatBubble),
     CALENDAR("日历", Icons.Outlined.DateRange),
     REVIEW("审核", Icons.Outlined.CheckCircle),
     ME("我", Icons.Outlined.Person),
@@ -112,7 +111,6 @@ private fun MainScreen(
     onLogout: () -> Unit,
     onMemberUpdated: (MemberInfo) -> Unit,
 ) {
-    val isAdmin = member.role == "ADMIN"
     var tab by remember { mutableStateOf(MainTab.CHAT) }
     var overlay by remember { mutableStateOf<Overlay?>(null) }
     var refreshTick by remember { mutableIntStateOf(0) }
@@ -125,13 +123,16 @@ private fun MainScreen(
     }
 
     Scaffold(
+        // 消息页直接置顶显示页面内容，不显示用户名；其余页顶栏显示用户名
         topBar = {
-            CenterAlignedTopAppBar(
-                title = { Text(member.username) },
-                colors = TopAppBarDefaults.centerAlignedTopAppBarColors(
-                    containerColor = androidx.compose.material3.MaterialTheme.colorScheme.surface,
-                ),
-            )
+            if (tab != MainTab.CHAT) {
+                CenterAlignedTopAppBar(
+                    title = { Text(member.username) },
+                    colors = TopAppBarDefaults.centerAlignedTopAppBarColors(
+                        containerColor = androidx.compose.material3.MaterialTheme.colorScheme.surface,
+                    ),
+                )
+            }
         },
         bottomBar = {
             NavigationBar {

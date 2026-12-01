@@ -32,42 +32,86 @@ class Jobs(
 ) {
     private val log = LoggerFactory.getLogger(Jobs::class.java)
 
-    /** 每分钟扫描到期未提醒的未来账 → 推送 → 标记已提醒（防重复推送） */
+    /** 每分钟扫描两类提醒：① remind_at 提醒时间到点；② 计划时间 occur_at 到点（各推一次，互不影响） */
     @Scheduled(fixedDelay = 60_000, initialDelay = 30_000)
     fun scanDueRecords() {
-        val due = recordMapper.selectList(
+        val now = LocalDateTime.now()
+        // ① 提醒时间到点
+        val dueRemind = recordMapper.selectList(
             QueryWrapper<Record>()
                 .eq("reminded", false)
                 .isNotNull("remind_at")
-                .le("remind_at", LocalDateTime.now())
+                .le("remind_at", now)
         )
-        if (due.isEmpty()) return
-        log.info("扫描到 {} 条到期提醒", due.size)
+        // ② 计划时间到点（账单/待办都提醒一次）
+        val dueOccur = recordMapper.selectList(
+            QueryWrapper<Record>()
+                .eq("reminded_at_occur", false)
+                .isNotNull("occur_at")
+                .le("occur_at", now)
+        )
+        if (dueRemind.isEmpty() && dueOccur.isEmpty()) return
+        log.info("扫描到提醒：提醒时间 {} 条 / 计划时间 {} 条", dueRemind.size, dueOccur.size)
 
-        val personNames = personMapper.selectBatchIds(due.map { it.personId }).associate { it.id!! to it.name }
-        val channelNames = channelMapper.selectBatchIds(due.map { it.channelId }).associate { it.id!! to it.name }
+        val allIds = (dueRemind + dueOccur).map { it.id!! }.distinct()
+        val all = recordMapper.selectBatchIds(allIds).associateBy { it.id!! }
+        val personNames = personMapper.selectBatchIds(all.values.map { it.personId ?: 0 }.filter { it > 0 })
+            .associate { it.id!! to it.name }
+        val channelNames = channelMapper.selectBatchIds(all.values.map { it.channelId ?: 0 }.filter { it > 0 })
+            .associate { it.id!! to it.name }
         val fmt = DateTimeFormatter.ofPattern("MM-dd HH:mm")
 
-        for (record in due) {
-            val member = memberMapper.selectById(record.memberId)
+        for (record in dueRemind) {
+            val r = all[record.id!!] ?: record
+            val member = memberMapper.selectById(r.memberId)
             if (member == null) {
-                // 成员已不存在（理论上级联删除会带走账目），直接标记防止反复扫描
-                record.reminded = true
-                recordMapper.updateById(record)
+                r.reminded = true
+                recordMapper.updateById(r)
                 continue
             }
-            val personName = personNames[record.personId] ?: "-"
-            val channelName = channelNames[record.channelId] ?: "-"
-            val dir = if (record.direction.name == "IN") "收入" else "支出"
-            val title = "ONE 记账提醒"
-            val content = "${personName} 经 ${channelName} 的${dir} ¥${record.amount.toPlainString()} 将于 ${record.occurAt?.format(fmt)} 到期"
-
-            val delivered = pushService.sendToMember(member, title, content)
-            if (delivered) {
-                record.reminded = true
-                recordMapper.updateById(record)
+            val title = "ONE 提醒"
+            val content = describe(r, personNames, channelNames, fmt) + " · 到提醒时间了"
+            if (pushService.sendToMember(member, title, content)) {
+                r.reminded = true
+                recordMapper.updateById(r)
             }
         }
+
+        for (record in dueOccur) {
+            val r = all[record.id!!] ?: record
+            // remind_at 提醒与计划时间提醒若几乎同时到点，只推一次（避免重复打扰）
+            val remindJustFired = r.remindAt != null && !r.reminded &&
+                !r.remindAt!!.isBefore(now.minusMinutes(1))
+            val member = memberMapper.selectById(r.memberId)
+            if (member == null) {
+                r.remindedAtOccur = true
+                recordMapper.updateById(r)
+                continue
+            }
+            if (remindJustFired) {
+                r.remindedAtOccur = true
+                recordMapper.updateById(r)
+                continue
+            }
+            val title = "ONE 到期"
+            val content = describe(r, personNames, channelNames, fmt) + " · 已到计划时间"
+            if (pushService.sendToMember(member, title, content)) {
+                r.remindedAtOccur = true
+                recordMapper.updateById(r)
+            }
+        }
+    }
+
+    private fun describe(
+        record: Record,
+        personNames: Map<Long, String>,
+        channelNames: Map<Long, String>,
+        fmt: DateTimeFormatter,
+    ): String {
+        val person = record.personId?.let { personNames[it] } ?: "-"
+        val channel = record.channelId?.let { channelNames[it] } ?: "-"
+        val what = if (record.type.name == "TODO") "待办「${record.title ?: record.remark ?: ""}」" else "账单"
+        return "$what（$person · $channel · ¥${record.amount.toPlainString()}）计划 ${record.occurAt?.format(fmt)}"
     }
 
     /** 每小时清理：按各租户保留期硬删除过期「账单」（待办 TODO 永久保存，不清理）。

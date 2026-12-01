@@ -83,8 +83,10 @@ data class UploadView(val path: String, val mime: String)
 // ---------- 账目 ----------
 
 data class RecordRequest(
-    /** BILL=转账账单（成员提交=金额+截图；管理员=金额+日期+人物+渠道） TODO=待办（日期+事项，仅自己可见） */
+    /** BILL=转账账单（成员提交=渠道+金额+截图；管理员=金额+日期+人物+渠道） TODO=名称+描述+日期（仅自己可见） */
     val type: String = "BILL",
+    /** TODO 名称 */
+    @field:Size(max = 120) val title: String? = null,
     /** 管理员记账 / 审批补齐时使用；成员提交不填 */
     val personId: Long? = null,
     val channelId: Long? = null,

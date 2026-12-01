@@ -15,19 +15,22 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.ChevronRight
+import androidx.compose.material.icons.outlined.Person
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Checkbox
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.outlined.Person
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -38,9 +41,10 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import com.lensen.one.data.ApkInstaller
+import com.lensen.one.data.AppMeta
 import com.lensen.one.data.MemberBrief
 import com.lensen.one.data.MemberInfo
 import com.lensen.one.data.OneRepository
@@ -184,6 +188,7 @@ fun MeScreen(
     }
 }
 
+/** 设置行：线条箭头，整行可点 */
 @Composable
 fun SettingsRow(text: String, onClick: () -> Unit) {
     Row(
@@ -194,12 +199,20 @@ fun SettingsRow(text: String, onClick: () -> Unit) {
         horizontalArrangement = Arrangement.SpaceBetween,
     ) {
         Text(text, style = MaterialTheme.typography.bodyLarge)
-        Text("›", color = MaterialTheme.colorScheme.onSurfaceVariant)
+        Icon(
+            Icons.Outlined.ChevronRight,
+            contentDescription = null,
+            modifier = Modifier.size(20.dp),
+            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
     }
     HorizontalDivider(modifier = Modifier.padding(horizontal = 20.dp))
 }
 
-/** 管理员设置：用户管理（新增/角色）、审核分配、人物管理、保留期 */
+/**
+ * 设置页：管理员可见 用户管理 / 审核分配 / 人物管理 / 保留期 / 版本更新。
+ * 用户管理与审核分配默认不展示全员，通过搜索或「查看全员」查看。
+ */
 @Composable
 fun SettingsScreen(
     repo: OneRepository,
@@ -219,6 +232,12 @@ fun SettingsScreen(
     var showAddUser by remember { mutableStateOf(false) }
     var reload by remember { mutableIntStateOf(0) }
 
+    // 搜索制：默认不展示全员
+    var userQuery by remember { mutableStateOf("") }
+    var showAllUsers by remember { mutableStateOf(false) }
+    var assignQuery by remember { mutableStateOf("") }
+    var showAllAssign by remember { mutableStateOf(false) }
+
     var newUsername by remember { mutableStateOf("") }
     var newPassword by remember { mutableStateOf("") }
     var newDisplayName by remember { mutableStateOf("") }
@@ -227,18 +246,28 @@ fun SettingsScreen(
     var newPersonName by remember { mutableStateOf("") }
     var newPersonShared by remember { mutableStateOf(true) }
     var selectedMemberIds by remember { mutableStateOf<Set<Long>>(emptySet()) }
+
+    var checkingUpdate by remember { mutableStateOf(false) }
+    var updateDialog by remember { mutableStateOf<String?>(null) }
     val scope = rememberCoroutineScope()
 
     LaunchedEffect(reload) {
         if (!isAdmin) return@LaunchedEffect
         try {
             members = repo.members()
-            val raw = repo.assignments()
-            assignments = raw.filter { it.adminId != null }.associate { it.memberId to it.adminId!! }
+            assignments = repo.assignments().filter { it.adminId != null }.associate { it.memberId to it.adminId!! }
             persons = repo.persons()
             retention = repo.retentionMonths()
         } catch (_: Exception) {
             showMessage("设置加载失败")
+        }
+    }
+
+    fun filtered(query: String, showAll: Boolean): List<MemberBrief> {
+        if (!showAll && query.isBlank()) return emptyList()
+        return members.filter {
+            it.username.contains(query.trim(), ignoreCase = true) ||
+                it.displayName.contains(query.trim(), ignoreCase = true)
         }
     }
 
@@ -254,18 +283,47 @@ fun SettingsScreen(
             item { SettingsSection("用户管理（新增 / 角色调整）") }
             item {
                 Column(Modifier.padding(horizontal = 16.dp)) {
-                    members.forEach { m ->
-                        Row(
-                            modifier = Modifier.fillMaxWidth().padding(vertical = 6.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Text("${m.displayName}（${m.username}）", modifier = Modifier.weight(1f))
-                            Text(
-                                if (m.role == "ADMIN") "管理员" else "成员",
-                                style = MaterialTheme.typography.labelMedium,
-                                color = if (m.role == "ADMIN") MaterialTheme.colorScheme.primary
-                                else MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
+                    Button(onClick = { showAddUser = true }, modifier = Modifier.fillMaxWidth()) {
+                        Text("新增用户（可设为管理员）")
+                    }
+                    Spacer(Modifier.height(8.dp))
+                    OutlinedTextField(
+                        value = userQuery,
+                        onValueChange = { userQuery = it },
+                        label = { Text("搜索成员（用户名 / 昵称）") },
+                        modifier = Modifier.fillMaxWidth(),
+                        singleLine = true,
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        FilterChip(selected = showAllUsers, onClick = { showAllUsers = !showAllUsers }, label = { Text("查看全员") })
+                        val hits = filtered(userQuery, showAllUsers)
+                        Text(
+                            "共 ${hits.size} 人",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.align(Alignment.CenterVertically),
+                        )
+                    }
+                    val hits = filtered(userQuery, showAllUsers)
+                    if (hits.isEmpty()) {
+                        Text(
+                            "输入关键词搜索，或点击「查看全员」",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(vertical = 8.dp),
+                        )
+                    }
+                    hits.forEach { m ->
+                        Row(Modifier.fillMaxWidth().padding(vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+                            Column(Modifier.weight(1f)) {
+                                Text("${m.displayName}（${m.username}）", style = MaterialTheme.typography.bodyMedium)
+                                Text(
+                                    if (m.role == "ADMIN") "管理员" else "成员",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = if (m.role == "ADMIN") MaterialTheme.colorScheme.primary
+                                    else MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
                             TextButton(onClick = {
                                 scope.launch {
                                     safeCall(setBusy, showMessage, onSessionExpired) {
@@ -279,25 +337,42 @@ fun SettingsScreen(
                             }
                         }
                     }
-                    Button(onClick = { showAddUser = true }, modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp)) {
-                        Text("新增用户（可设为管理员）")
-                    }
                 }
             }
 
             item { SettingsSection("审核分配（该成员的提交由谁审核）") }
             item {
                 Column(Modifier.padding(horizontal = 16.dp)) {
-                    members.filter { it.role == "MEMBER" }.forEach { m ->
+                    OutlinedTextField(
+                        value = assignQuery,
+                        onValueChange = { assignQuery = it },
+                        label = { Text("搜索成员") },
+                        modifier = Modifier.fillMaxWidth(),
+                        singleLine = true,
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        FilterChip(selected = showAllAssign, onClick = { showAllAssign = !showAllAssign }, label = { Text("查看全员") })
+                    }
+                    val assignable = members.filter { it.role == "MEMBER" }
+                        .filter {
+                            (assignQuery.isBlank() && showAllAssign) ||
+                                it.username.contains(assignQuery.trim(), ignoreCase = true) ||
+                                it.displayName.contains(assignQuery.trim(), ignoreCase = true)
+                        }
+                    if (assignable.isEmpty()) {
+                        Text(
+                            "输入关键词搜索成员，或点击「查看全员」",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(vertical = 8.dp),
+                        )
+                    }
+                    assignable.forEach { m ->
                         val adminId = assignments[m.id]
                         val adminName = members.firstOrNull { it.id == adminId }?.displayName
-                        Row(
-                            modifier = Modifier.fillMaxWidth().padding(vertical = 6.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
+                        Row(Modifier.fillMaxWidth().padding(vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
                             Text(m.displayName, modifier = Modifier.weight(1f))
                             TextButton(onClick = {
-                                // 循环指派：未指派 → 第一个管理员 → 下一个 → 未指派
                                 val admins = members.filter { it.role == "ADMIN" }
                                 val next = when (adminId) {
                                     null -> admins.firstOrNull()?.id
@@ -314,16 +389,10 @@ fun SettingsScreen(
                                     }
                                 }
                             }) {
-                                Text(adminName ?: "未指派（所有管理员可审）")
+                                Text(adminName ?: "未指派")
                             }
                         }
                     }
-                    Text(
-                        "提示：点击可在管理员间切换 / 取消指派；只影响之后新提交的账单",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.padding(vertical = 4.dp),
-                    )
                 }
             }
 
@@ -415,6 +484,33 @@ fun SettingsScreen(
             }
         }
 
+        item { SettingsSection("版本更新（下载覆盖安装，数据不变）") }
+        item {
+            Row(
+                Modifier.fillMaxWidth().padding(horizontal = 16.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Text("当前版本 v${AppMeta.VERSION_NAME}", style = MaterialTheme.typography.bodyMedium)
+                Button(onClick = {
+                    scope.launch {
+                        safeCall(
+                            setBusy = { checkingUpdate = it },
+                            showMessage = showMessage,
+                            onSessionExpired = onSessionExpired,
+                        ) {
+                            val info = repo.checkUpdate(AppMeta.VERSION_CODE)
+                            if (info.hasUpdate) updateDialog = info.versionName
+                            else showMessage("已是最新版本")
+                        }
+                    }
+                }) {
+                    if (checkingUpdate) CircularProgressIndicator(Modifier.size(16.dp))
+                    else Text("检查更新")
+                }
+            }
+        }
+
         item { SettingsSection("账号") }
         item {
             TextButton(
@@ -465,6 +561,26 @@ fun SettingsScreen(
                 }) { Text("创建") }
             },
             dismissButton = { TextButton(onClick = { showAddUser = false }) { Text("取消") } },
+        )
+    }
+
+    updateDialog?.let { newVersion ->
+        AlertDialog(
+            onDismissRequest = { updateDialog = null },
+            title = { Text("发现新版本 v$newVersion") },
+            text = { Text("将下载安装包并覆盖安装，现有数据不受影响。安装时如系统提示，请允许「安装未知应用」。") },
+            confirmButton = {
+                TextButton(onClick = {
+                    scope.launch {
+                        safeCall(setBusy, showMessage, onSessionExpired) {
+                            val bytes = repo.downloadApk()
+                            ApkInstaller.install(bytes)
+                            showMessage("下载完成，请在系统弹窗中确认安装")
+                        }
+                    }
+                }) { Text("下载并安装") }
+            },
+            dismissButton = { TextButton(onClick = { updateDialog = null }) { Text("取消") } },
         )
     }
 }

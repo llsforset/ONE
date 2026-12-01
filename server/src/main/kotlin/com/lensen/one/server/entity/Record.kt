@@ -24,6 +24,8 @@ class Record {
     @TableField(insertStrategy = FieldStrategy.NEVER, updateStrategy = FieldStrategy.NEVER)
     var tenantId: Long? = null
     var type: RecordType = RecordType.BILL
+    /** 待办名称（TODO 用；账单为空） */
+    var title: String? = null
     /** 提交人/记录人 */
     var memberId: Long = 0
     /** 对方人物：成员提交后为空，审批时管理员补 */
@@ -37,6 +39,8 @@ class Record {
     var occurAt: LocalDateTime? = null
     var remindAt: LocalDateTime? = null
     var reminded: Boolean = false
+    /** 计划时间点的提醒是否已发送（与 remindAt 的提醒相互独立） */
+    var remindedAtOccur: Boolean = false
     var status: RecordStatus? = null
     var approvedBy: Long? = null
     var approvedAt: LocalDateTime? = null

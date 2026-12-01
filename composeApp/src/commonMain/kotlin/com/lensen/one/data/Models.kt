@@ -113,9 +113,10 @@ data class PersonBody(val name: String, val visibleAll: Boolean, val memberIds: 
 @Serializable
 data class CreateRecordBody(
     val type: String,
+    val title: String? = null,
     val personId: Long? = null,
     val channelId: Long? = null,
-    val amount: String,
+    val amount: String? = null,
     val occurAt: String? = null,
     val remindAt: String? = null,
     val imagePath: String? = null,
@@ -162,6 +163,9 @@ data class CreateConversationBody(val peerChatId: String)
 
 @Serializable
 data class SendMessageBody(val conversationId: Long, val content: String)
+
+@Serializable
+data class AppUpdateInfo(val hasUpdate: Boolean, val versionName: String, val url: String)
 
 /** 业务异常：code 对应服务端错误码 */
 class ApiException(val code: Int, override val message: String) : Exception(message)

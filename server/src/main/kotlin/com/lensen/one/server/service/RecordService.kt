@@ -64,8 +64,10 @@ class RecordService(
         when {
             type == RecordType.TODO -> {
                 val occurAt = req.occurAt ?: throw ApiException(ErrorCode.BAD_REQUEST, "待办需填写计划日期")
-                if (req.remark.isNullOrBlank()) throw ApiException(ErrorCode.BAD_REQUEST, "待办需填写事项内容")
+                if (req.title.isNullOrBlank()) throw ApiException(ErrorCode.BAD_REQUEST, "待办需填写名称")
+                record.title = req.title.trim().take(120)
                 record.occurAt = occurAt
+                // 提醒时间可独立设置；不填则默认计划时间
                 record.remindAt = if (occurAt.isAfter(now)) (req.remindAt ?: occurAt) else null
                 record.status = null
             }
@@ -83,8 +85,9 @@ class RecordService(
                 if (record.imagePath.isNullOrBlank()) {
                     throw ApiException(ErrorCode.BAD_REQUEST, "提交账单必须上传转账截图")
                 }
+                // 成员选定渠道（花呗/信用卡）；人物与日期由管理员审批时确定
+                record.channelId = requireChannel(req.channelId).id
                 record.personId = null
-                record.channelId = null
                 record.occurAt = null
                 record.remindAt = null
                 record.status = RecordStatus.PENDING

@@ -37,7 +37,7 @@ class SecurityConfig(
             .cors { it.disable() }
             .sessionManagement { it.sessionCreationPolicy(SessionCreationPolicy.STATELESS) }
             .authorizeHttpRequests {
-                it.requestMatchers("/api/auth/**", "/actuator/health").permitAll()
+                it.requestMatchers("/api/auth/**", "/actuator/health", "/api/app/**").permitAll()
                     .anyRequest().authenticated()
             }
             .exceptionHandling {
