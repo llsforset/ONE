@@ -90,6 +90,8 @@ fun CalendarScreen(
     LaunchedEffect(month, refreshTick) {
         try {
             records = repo.recordsMonth(DateUtil.monthKey(month))
+        } catch (e: com.lensen.one.data.SessionExpiredException) {
+            onSessionExpired()
         } catch (_: Exception) {
             showMessage("加载失败")
         }
@@ -169,7 +171,7 @@ fun CalendarScreen(
         }
 
         Column(
-            modifier = Modifier.align(Alignment.BottomEnd).padding(16.dp).width(118.dp),
+            modifier = Modifier.align(Alignment.BottomEnd).padding(16.dp).width(136.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
             ExtendedFloatingActionButton(

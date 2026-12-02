@@ -69,6 +69,8 @@ fun ChatListScreen(
     LaunchedEffect(refreshTick) {
         try {
             conversations = repo.conversations()
+        } catch (e: com.lensen.one.data.SessionExpiredException) {
+            onSessionExpired()
         } catch (_: Exception) {
             showMessage("加载失败")
         }
