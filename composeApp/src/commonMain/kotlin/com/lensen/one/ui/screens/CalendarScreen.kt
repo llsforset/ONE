@@ -7,7 +7,6 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -44,6 +43,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.lensen.one.data.OneRepository
@@ -55,7 +55,7 @@ import com.lensen.one.ui.TodoCard
 import com.lensen.one.ui.formatMoney
 import kotlinx.datetime.LocalDate
 
-// 事件颜色：未结算账目=红、已结算账目=绿、待办横条=紫底深紫字
+// 事件颜色：未结算账目=红、已结算账目=绿（随深浅主题），待办横条=紫
 @Composable
 private fun colorBillUnsettled() = OnePalette.colors.billUnsettled
 
@@ -65,12 +65,21 @@ private fun colorBillSettled() = OnePalette.colors.billSettled
 @Composable
 private fun colorTodoBar() = Color(0xFFB65CD6)
 
-private fun dateStr(r: RecordView) = r.occurAt?.take(10) ?: ""
+// 事件条排版：日期数字下方起排，每行高 16、行距 2，紧挨堆叠
+private val BAR_TOP = 22.dp
+private val BAR_HEIGHT = 16.dp
+private val BAR_GAP = 2.dp
+private val ROW_HEIGHT = 84.dp // 容纳 3 行
+
+/** 行高随行数加高：3 行以内 84，4 行 96 */
+private fun rowHeightFor(lanes: Int): Dp =
+    maxOf(ROW_HEIGHT, BAR_TOP + BAR_HEIGHT * lanes + BAR_GAP * (lanes - 1) + 4.dp)
 
 /**
  * 日历（苹果日历式）：事件横条直接画在行画布上。
  * - 账单：红（未结算）/ 绿（已结算），显示金额
- * - 待办：紫色横条显示名称；跨天待办在同周连成一条直线
+ * - 待办：紫色横条显示名称；跨天待办连成一条直线
+ * - 事件按天找空位逐行紧挨堆叠，不留空行
  * - 点格子查看下方「详情条目」；右下角双入口：记代办 / 账目审核
  */
 @Composable
@@ -109,6 +118,12 @@ fun CalendarScreen(
         return bills + todos
     }
 
+    val weeks = remember(month) { DateUtil.monthGrid(month).chunked(7) }
+    // 每周各事件落在哪一行；6 行的月份下方空间紧，最多排 3 行，其余月份 4 行，再多的折叠成 +N
+    val maxLanes = if (weeks.size >= 6) 3 else 4
+    val layouts = remember(month, records, maxLanes) { weeks.map { layoutWeek(it, records, maxLanes) } }
+    val lanesNeeded = (layouts.maxOfOrNull { w -> w.maxOfOrNull { it.second } ?: -1 } ?: -1) + 1
+    val rowHeight = rowHeightFor(minOf(lanesNeeded, maxLanes))
 
     Box(Modifier.fillMaxSize()) {
         Column(Modifier.fillMaxSize().padding(horizontal = 16.dp)) {
@@ -136,11 +151,12 @@ fun CalendarScreen(
                 }
             }
 
-            DateUtil.monthGrid(month).chunked(7).forEach { week ->
+            weeks.forEachIndexed { i, week ->
                 WeekRow(
                     week = week,
-                    month = month,
-                    records = records,
+                    placed = layouts[i],
+                    maxLanes = maxLanes,
+                    rowHeight = rowHeight,
                     selected = selected,
                     onSelect = { it?.let { selected = it } },
                 )
@@ -194,26 +210,91 @@ fun CalendarScreen(
     }
 }
 
-/** 周内事件（已裁剪到本周） */
+/** 周内一条事件横条（已裁剪到本周范围内） */
 private class WeekEvent(
     val record: RecordView,
-    val startIdx: Int,
-    val endIdx: Int,
-    val trueStart: Boolean,
-    val trueEnd: Boolean,
-    val isBill: Boolean,
-)
+    val startIdx: Int, // 本周内起始天，0..6
+    val endIdx: Int, // 本周内结束天（含）
+    val trueStart: Boolean, // 真实起点在本周
+    val trueEnd: Boolean, // 真实终点在本周
+) {
+    val isBill = record.type == "BILL"
+    val isSpan = record.endAt != null
+}
+
+/**
+ * 周行排布：每条事件放进它覆盖的日子里第一个空着的行，
+ * 所以任何一天的事件都是从第一行起紧挨着往下排，中间不会留空行。
+ * 默认账单在上、待办紧挨其下；账单多到把跨天条压到最后一行（maxLanes）时，跨天条改放第一行。
+ */
+private fun layoutWeek(
+    week: List<LocalDate?>,
+    records: List<RecordView>,
+    maxLanes: Int,
+): List<Pair<WeekEvent, Int>> {
+    val firstDate = week.firstOrNull { it != null } ?: return emptyList()
+    val lastDate = week.lastOrNull { it != null } ?: return emptyList()
+    val base = firstDate.toEpochDays()
+
+    val bills = mutableListOf<WeekEvent>()
+    val spans = mutableListOf<WeekEvent>()
+    val singles = mutableListOf<WeekEvent>()
+    for (r in records) {
+        val occurDate = r.occurAt?.take(10)?.let { LocalDate.parse(it) } ?: continue
+        val endDate = r.endAt?.take(10)?.let { LocalDate.parse(it) } ?: occurDate
+        if (endDate < firstDate || occurDate > lastDate) continue
+        val ev = WeekEvent(
+            record = r,
+            startIdx = maxOf(0, (occurDate.toEpochDays() - base).toInt()),
+            endIdx = minOf(6, (endDate.toEpochDays() - base).toInt()),
+            trueStart = occurDate >= firstDate,
+            trueEnd = endDate <= lastDate,
+        )
+        when {
+            ev.isBill -> bills.add(ev)
+            ev.isSpan -> spans.add(ev)
+            else -> singles.add(ev)
+        }
+    }
+    val byStart = compareBy<WeekEvent> { it.startIdx }.thenBy { it.endIdx }
+    bills.sortWith(byStart)
+    spans.sortWith(byStart)
+    singles.sortWith(byStart)
+
+    fun pack(order: List<WeekEvent>): Map<WeekEvent, Int> {
+        val taken = mutableListOf<BooleanArray>() // taken[行][天]
+        val laneOf = mutableMapOf<WeekEvent, Int>()
+        for (ev in order) {
+            var lane = 0
+            while (true) {
+                val row = taken.getOrNull(lane) ?: BooleanArray(7).also { taken.add(it) }
+                if ((ev.startIdx..ev.endIdx).none { row[it] }) {
+                    (ev.startIdx..ev.endIdx).forEach { row[it] = true }
+                    break
+                }
+                lane++
+            }
+            laneOf[ev] = lane
+        }
+        return laneOf
+    }
+
+    var placed = pack(bills + spans + singles)
+    if (spans.any { placed.getValue(it) >= maxLanes - 1 }) placed = pack(spans + bills + singles)
+    return placed.entries.map { it.key to it.value }
+}
 
 /** 周行渲染：日期数字层 + 事件横条层（跨天待办连成一条直线） */
 @Composable
 private fun WeekRow(
-    week: List<kotlinx.datetime.LocalDate?>,
-    month: kotlinx.datetime.LocalDate,
-    records: List<RecordView>,
-    selected: kotlinx.datetime.LocalDate,
-    onSelect: (kotlinx.datetime.LocalDate?) -> Unit,
+    week: List<LocalDate?>,
+    placed: List<Pair<WeekEvent, Int>>,
+    maxLanes: Int,
+    rowHeight: Dp,
+    selected: LocalDate,
+    onSelect: (LocalDate?) -> Unit,
 ) {
-    BoxWithConstraints(Modifier.fillMaxWidth().height(84.dp)) {
+    BoxWithConstraints(Modifier.fillMaxWidth().height(rowHeight)) {
         val cellW = maxWidth / 7
 
         // 底层：格子底色（选中/今天）+ 可点选
@@ -257,67 +338,33 @@ private fun WeekRow(
             }
         }
 
-        val firstDate = week.firstOrNull { it != null } ?: return@BoxWithConstraints
-        val lastDate = week.lastOrNull { it != null } ?: return@BoxWithConstraints
-
-        // 事件条：两行固定槽位紧挨堆叠——第一行账单（红/绿），第二行跨天待办（紫连条）
-        val barH = 16.dp
-        val barGap = 2.dp
-        val barTop = 22.dp
-
-        // 第一行：单日账单条（每天最多 1 条，红=未结算 / 绿=已结算，显示金额）
-        for (idx in 0..6) {
-            val date = week.getOrNull(idx) ?: continue
-            val prefix = DateUtil.at(date).take(10)
-            val bill = records.firstOrNull {
-                it.type == "BILL" && it.occurAt?.startsWith(prefix) == true
-            } ?: continue
-            val settled = bill.settlement == "SETTLED"
-            Box(
-                Modifier
-                    .offset(x = cellW * idx + 1.dp, y = barTop)
-                    .width(cellW - 3.dp)
-                    .height(barH)
-                    .background(
-                        if (settled) Color(0xFF2E9E6B) else Color(0xFFE55348),
-                        RoundedCornerShape(4.dp),
-                    )
-                    .clickable { onSelect(date) },
-            ) {
-                Text(
-                    "¥${formatMoney(bill.amount)}",
-                    fontSize = 8.sp,
-                    color = Color.White,
-                    maxLines = 1,
-                    modifier = Modifier.align(Alignment.CenterStart).padding(horizontal = 4.dp),
-                )
-            }
-        }
-
-        // 第二行：跨天待办连条（同周内连成一条直线，起始端带时钟图标）
-        records.filter { it.type == "TODO" && isMultiDay(it) }.forEach { t ->
-            val occurDate = kotlinx.datetime.LocalDate.parse(dateStr(t))
-            val endDate = kotlinx.datetime.LocalDate.parse(t.endAt!!.take(10))
-            if (endDate < firstDate || occurDate > lastDate) return@forEach
-            val sIdx = maxOf(0, occurDate.toEpochDays() - firstDate.toEpochDays())
-            val eIdx = minOf(6, maxOf(0, endDate.toEpochDays() - firstDate.toEpochDays()))
-            val startsHere = occurDate >= firstDate
-            val endsHere = endDate <= lastDate
+        // 事件横条：逐行紧挨堆叠；跨天段方角衔接连成一条直线，起始端带时钟图标
+        placed.forEach { (ev, lane) ->
+            if (lane >= maxLanes) return@forEach
             val shape = when {
-                startsHere && endsHere -> RoundedCornerShape(4.dp)
-                startsHere -> RoundedCornerShape(topStart = 4.dp, bottomStart = 4.dp)
-                endsHere -> RoundedCornerShape(topEnd = 4.dp, bottomEnd = 4.dp)
+                ev.trueStart && ev.trueEnd -> RoundedCornerShape(4.dp)
+                ev.trueStart -> RoundedCornerShape(topStart = 4.dp, bottomStart = 4.dp)
+                ev.trueEnd -> RoundedCornerShape(topEnd = 4.dp, bottomEnd = 4.dp)
                 else -> RoundedCornerShape(0.dp)
             }
+            val barColor = if (ev.isBill) {
+                if (ev.record.settlement == "SETTLED") colorBillSettled().copy(alpha = 0.88f)
+                else colorBillUnsettled().copy(alpha = 0.88f)
+            } else {
+                colorTodoBar().copy(alpha = 0.85f)
+            }
             Box(
                 Modifier
-                    .offset(x = cellW * sIdx + 1.dp, y = barTop + barH + barGap)
-                    .width(cellW * (eIdx - sIdx + 1) - 2.dp)
-                    .height(barH)
-                    .background(Color(0xFFB65CD6), shape)
-                    .clickable { onSelect(week.getOrNull(sIdx)) },
+                    .offset(
+                        x = cellW * ev.startIdx + 1.dp,
+                        y = BAR_TOP + (BAR_HEIGHT + BAR_GAP) * lane,
+                    )
+                    .width(cellW * (ev.endIdx - ev.startIdx + 1) - 2.dp)
+                    .height(BAR_HEIGHT)
+                    .background(barColor, shape)
+                    .clickable { onSelect(week.getOrNull(ev.startIdx)) },
             ) {
-                if (startsHere) {
+                if (ev.trueStart) {
                     Row(
                         modifier = Modifier
                             .fillMaxHeight()
@@ -325,15 +372,18 @@ private fun WeekRow(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(3.dp),
                     ) {
-                        Icon(
-                            Icons.Outlined.Schedule,
-                            contentDescription = null,
-                            modifier = Modifier.size(10.dp),
-                            tint = Color.White,
-                        )
+                        if (!ev.isBill) {
+                            Icon(
+                                Icons.Outlined.Schedule,
+                                contentDescription = null,
+                                modifier = Modifier.size(10.dp),
+                                tint = Color.White,
+                            )
+                        }
                         Text(
-                            t.title ?: "待办",
+                            text = if (ev.isBill) "¥${formatMoney(ev.record.amount)}" else (ev.record.title ?: "待办"),
                             fontSize = 8.sp,
+                            lineHeight = 10.sp,
                             color = Color.White,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
@@ -342,10 +392,20 @@ private fun WeekRow(
                 }
             }
         }
+
+        // 超出可显示行数时的数量提示
+        val hidden = placed.count { it.second >= maxLanes }
+        if (hidden > 0) {
+            Text(
+                "+$hidden",
+                fontSize = 9.sp,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier
+                    .align(Alignment.BottomEnd)
+                    .padding(end = 4.dp, bottom = 2.dp)
+                    .background(MaterialTheme.colorScheme.surface, CircleShape)
+                    .padding(horizontal = 4.dp),
+            )
+        }
     }
 }
-
-
-
-private fun isMultiDay(r: RecordView): Boolean = r.endAt != null
-
