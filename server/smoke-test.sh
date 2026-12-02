@@ -52,11 +52,11 @@ check "成员加入" "$(echo "$RS" | jget "d['code']")" 0
 NB=$(api POST /api/records "$TOKEN_S" "{\"type\":\"BILL\",\"amount\":\"500.00\"}")
 check "无截图提交=400" "$(echo "$NB" | jget "d['code']")" 40000
 IMG=$(up "$TOKEN_S" "$TMP.png" image/png | jget "d['data']['path']")
-SB=$(api POST /api/records "$TOKEN_S" "{\"type\":\"BILL\",\"amount\":\"500.00\",\"imagePath\":\"$IMG\"}")
+SB=$(api POST /api/records "$TOKEN_S" "{\"type\":\"BILL\",\"channelId\":$HUA,\"amount\":\"500.00\",\"imagePath\":\"$IMG\"}")
 check "成员只填金额+截图提交=0" "$(echo "$SB" | jget "d['code']")" 0
 SBID=$(echo "$SB" | jget "d['data']['id']")
 check "状态=PENDING" "$(echo "$SB" | jget "d['data']['status']")" "PENDING"
-check "成员视角渠道已隐藏" "$(echo "$SB" | jget "d['data']['channelName']")" ""
+check "成员视角渠道=花呗(自选可见)" "$(echo "$SB" | jget "d['data']['channelName']")" "花呗"
 check "成员视角人物为空" "$(echo "$SB" | jget "d['data']['personName']")" "-"
 check "PENDING无日期(不进日历)" "$(echo "$SB" | jget "d['data']['occurAt']")" "None"
 
@@ -72,7 +72,7 @@ echo "=== 4. 审核分配：指派后只有对应管理员可见 ==="
 AS=$(api PUT "/api/review-assignments/$STAFF_ID" "$TOKEN_A" "{\"adminId\":$ADMIN_ID}")
 check "指派小张→管家A" "$(echo "$AS" | jget "d['code']")" 0
 IMG2=$(up "$TOKEN_S" "$TMP.png" image/png | jget "d['data']['path']")
-SB2=$(api POST /api/records "$TOKEN_S" "{\"type\":\"BILL\",\"amount\":\"800.00\",\"imagePath\":\"$IMG2\"}")
+SB2=$(api POST /api/records "$TOKEN_S" "{\"type\":\"BILL\",\"channelId\":$HUA,\"amount\":\"800.00\",\"imagePath\":\"$IMG2\"}")
 SB2ID=$(echo "$SB2" | jget "d['data']['id']")
 check "指派后A可见" "$(api GET "/api/records?pending=true" "$TOKEN_A" "" | jlen)" "2"
 check "指派后admin2不可见小张的新单" "$(api GET "/api/records?pending=true" "$TOKEN_A2" "" | jlen)" "0"
@@ -85,20 +85,20 @@ check "审批后人物已补" "$(echo "$AP" | jget "d['data']['personName']")" "
 check "进入12月日历(管理员)" "$(api GET "/api/records?month=2026-12" "$TOKEN_A" "" | jlen)" "1"
 MEMBER_VIEW=$(api GET "/api/records/$SB2ID" "$TOKEN_S" "")
 check "成员看得到人物" "$(echo "$MEMBER_VIEW" | jget "d['data']['personName']")" "张三"
-check "成员看不到渠道(已审批)" "$(echo "$MEMBER_VIEW" | jget "d['data']['channelName']")" ""
+check "成员看得到自己选的渠道" "$(echo "$MEMBER_VIEW" | jget "d['data']['channelName']")" "花呗"
 check "已审核列表(管理员A)" "$(api GET "/api/records?reviewed=true" "$TOKEN_A" "" | jlen)" "1"
 check "已审核列表对admin2同样可见" "$(api GET "/api/records?reviewed=true" "$TOKEN_A2" "" | jlen)" "1"
 
 echo "=== 6. 驳回 → 原因可见 → 重新提交 ==="
 IMG3=$(up "$TOKEN_S" "$TMP.png" image/png | jget "d['data']['path']")
-SB3=$(api POST /api/records "$TOKEN_S" "{\"type\":\"BILL\",\"amount\":\"900.00\",\"imagePath\":\"$IMG3\"}")
+SB3=$(api POST /api/records "$TOKEN_S" "{\"type\":\"BILL\",\"channelId\":$HUA,\"amount\":\"900.00\",\"imagePath\":\"$IMG3\"}")
 SB3ID=$(echo "$SB3" | jget "d['data']['id']")
 check "驳回" "$(api POST "/api/records/$SB3ID/reject" "$TOKEN_A" "{\"reason\":\"金额对不上\"}" | jget "d['code']")" 0
 check "成员看到驳回原因" "$(api GET "/api/records?mine=true" "$TOKEN_S" "" | python3 -c "import json,sys; d=json.load(sys.stdin); print(any(x['status']=='REJECTED' and x['rejectReason']=='金额对不上' for x in d['data']))")" "True"
 
 echo "=== 7. 待办隐私（只有自己可见） ==="
-TD=$(api POST /api/records "$TOKEN_S" "{\"type\":\"TODO\",\"amount\":\"1.00\",\"occurAt\":\"2027-02-10 09:00:00\",\"remark\":\"催张三结账\"}")
-check "成员建待办=0" "$(echo "$TD" | jget "d['code']")" 0
+TD=$(api POST /api/records "$TOKEN_S" "{\"type\":\"TODO\",\"title\":\"催张三结账\",\"occurAt\":\"2027-02-10 09:00:00\",\"remark\":\"花呗 1200 元\"}")
+check "成员建待办(无金额+名称)=0" "$(echo "$TD" | jget "d['code']")" 0
 check "自己的未来列表含待办" "$(api GET "/api/records?future=true" "$TOKEN_S" "" | python3 -c "import json,sys; d=json.load(sys.stdin); print(sum(1 for x in d['data'] if x['type']=='TODO'))")" "1"
 check "管理员看不到他人待办" "$(api GET "/api/records?future=true" "$TOKEN_A" "" | python3 -c "import json,sys; d=json.load(sys.stdin); print(sum(1 for x in d['data'] if x['type']=='TODO'))")" "0"
 check "待办无事项被拒" "$(api POST /api/records "$TOKEN_S" "{\"type\":\"TODO\",\"occurAt\":\"2027-02-10 09:00:00\"}" | jget "d['code']")" 40000
@@ -108,7 +108,7 @@ AB=$(api POST /api/records "$TOKEN_A" "{\"type\":\"BILL\",\"personId\":$PID,\"ch
 check "管理员记账=APPROVED" "$(echo "$AB" | jget "d['data']['status']")" "APPROVED"
 
 echo "=== 9. 参数校验 ==="
-check "金额3位小数被拒" "$(api POST /api/records "$TOKEN_S" "{\"type\":\"BILL\",\"amount\":\"123.456\",\"imagePath\":\"$IMG\"}" | jget "d['code']")" 40000
+check "金额3位小数被拒" "$(api POST /api/records "$TOKEN_S" "{\"type\":\"BILL\",\"channelId\":$HUA,\"amount\":\"123.456\",\"imagePath\":\"$IMG\"}" | jget "d['code']")" 40000
 check "成员查待审核=403" "$(api GET "/api/records?pending=true" "$TOKEN_S" "" | jget "d['code']")" 40301
 check "重复用户名=409" "$(api POST /api/members "$TOKEN_A" "{\"username\":\"admin2$SUF\",\"password\":\"ONEpw12345678\",\"displayName\":\"x\",\"role\":\"MEMBER\"}" | jget "d['code']")" 40901
 

@@ -319,8 +319,7 @@ class RecordService(
 
     private fun toViews(records: List<Record>, now: LocalDateTime): List<RecordView> {
         if (records.isEmpty()) return emptyList()
-        // 隐私规则：渠道由管理员审批时选定，普通成员（含提交人自己）不可见
-        val viewerIsAdmin = SecurityUtils.isAdmin()
+        // 渠道成员自己选定，可见；人物由管理员审批时补
         val personIds = records.mapNotNull { it.personId }
         val channelIds = records.mapNotNull { it.channelId }
         val personNames = if (personIds.isEmpty()) emptyMap() else
@@ -339,8 +338,8 @@ class RecordService(
                 settlement = r.settlement?.name,
                 personId = r.personId,
                 personName = r.personId?.let { personNames[it] } ?: "-",
-                channelId = if (viewerIsAdmin) r.channelId else null,
-                channelName = if (viewerIsAdmin) (r.channelId?.let { channelNames[it] } ?: "-") else "",
+                channelId = r.channelId,
+                channelName = r.channelId?.let { channelNames[it] } ?: "-",
                 amount = r.amount,
                 occurAt = r.occurAt,
                 endAt = r.endAt,
