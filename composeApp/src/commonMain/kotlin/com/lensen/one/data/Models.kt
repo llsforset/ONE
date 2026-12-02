@@ -117,7 +117,8 @@ data class PersonBody(val name: String, val visibleAll: Boolean, val memberIds: 
 data class CreateRecordBody(
     val type: String,
     val title: String? = null,
-    val personId: Long? = null,
+    /** 管理员直接添加账单时关联的账号；不填=提交审核 */
+    val relatedMemberId: Long? = null,
     val channelId: Long? = null,
     val amount: String? = null,
     val occurAt: String? = null,
@@ -130,7 +131,8 @@ data class CreateRecordBody(
 @Serializable
 data class ApproveBody(
     val occurAt: String,
-    val personId: Long,
+    /** 不填则沿用提交时绑定的账号 */
+    val personId: Long? = null,
     val channelId: Long,
     val amount: String? = null,
     val remindAt: String? = null,

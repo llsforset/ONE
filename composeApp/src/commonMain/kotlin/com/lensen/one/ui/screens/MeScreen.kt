@@ -49,6 +49,7 @@ import com.lensen.one.data.MemberBrief
 import com.lensen.one.data.MemberInfo
 import com.lensen.one.data.OneRepository
 import com.lensen.one.ui.EmptyHint
+import com.lensen.one.ui.loadOr
 import com.lensen.one.ui.safeCall
 import kotlinx.coroutines.launch
 
@@ -255,13 +256,11 @@ fun SettingsScreen(
 
     LaunchedEffect(reload) {
         if (!isAdmin) return@LaunchedEffect
-        try {
+        loadOr({ onLogout() }, showMessage, "settings") {
             members = repo.members()
             assignments = repo.assignments().filter { it.adminId != null }.associate { it.memberId to it.adminId!! }
             persons = repo.persons()
             retention = repo.retentionMonths()
-        } catch (_: Exception) {
-            showMessage("加载失败")
         }
     }
 

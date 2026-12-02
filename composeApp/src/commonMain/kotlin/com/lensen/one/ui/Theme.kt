@@ -46,6 +46,8 @@ data class OneColors(
     // 记账 FAB（绿容器 / 绿文字）
     val billFabContainer: Color,
     val billFabContent: Color,
+    // 日历事件条透明度：深色底上可以更透；浅色底要保证白字可读
+    val eventBarAlpha: Float,
 )
 
 private val LightOneColors = OneColors(
@@ -57,6 +59,7 @@ private val LightOneColors = OneColors(
     todoFabContent = Color(0xFF8E24AA),
     billFabContainer = Color(0xFFD9F2E8),
     billFabContent = Color(0xFF1B7A5E),
+    eventBarAlpha = 0.84f,
 )
 
 private val DarkOneColors = OneColors(
@@ -68,6 +71,7 @@ private val DarkOneColors = OneColors(
     todoFabContent = Color(0xFFCE93D8),
     billFabContainer = Color(0xFF1F3D33),
     billFabContent = Color(0xFF7ADBC8),
+    eventBarAlpha = 0.62f,
 )
 
 val LocalOneColors = staticCompositionLocalOf { LightOneColors }

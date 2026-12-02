@@ -23,8 +23,13 @@ actual class TokenStore actual constructor() {
             .apply()
     }
 
+    /** 只清会话；深色模式等本机偏好保留 */
     actual fun clear() {
-        prefs.edit().clear().apply()
+        prefs.edit()
+            .remove(KEY_ACCESS)
+            .remove(KEY_REFRESH)
+            .remove(KEY_BASE_URL)
+            .apply()
     }
 
     actual fun readDarkTheme(): Boolean? {

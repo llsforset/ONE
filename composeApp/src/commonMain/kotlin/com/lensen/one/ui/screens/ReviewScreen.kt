@@ -4,11 +4,11 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Button
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
@@ -24,24 +24,30 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.lensen.one.data.MemberInfo
 import com.lensen.one.data.OneRepository
+import com.lensen.one.data.PresetView
 import com.lensen.one.data.RecordView
-import androidx.compose.foundation.layout.fillMaxWidth
+import com.lensen.one.ui.DateField
 import com.lensen.one.ui.DateUtil
 import com.lensen.one.ui.DropdownField
 import com.lensen.one.ui.EmptyHint
 import com.lensen.one.ui.RecordCard
+import com.lensen.one.ui.TimeField
 import com.lensen.one.ui.formatMoney
+import com.lensen.one.ui.loadOr
 import com.lensen.one.ui.safeCall
 import kotlinx.coroutines.launch
+import kotlinx.datetime.LocalDate
 
 /**
  * 审核：成员看自己的提交项；管理员分「待审核 / 已审核」。
  * 待审核可见性由审核分配决定；审核完成后所有管理员可见。
+ * 审批时管理员敲定日期（可修正渠道、金额）；这笔账的归属就是提交人的账号，不需要再选。
  */
 @Composable
 fun ReviewScreen(
@@ -58,13 +64,12 @@ fun ReviewScreen(
     var pending by remember { mutableStateOf<List<RecordView>>(emptyList()) }
     var reviewed by remember { mutableStateOf<List<RecordView>>(emptyList()) }
     var mine by remember { mutableStateOf<List<RecordView>>(emptyList()) }
-    var persons by remember { mutableStateOf<List<com.lensen.one.data.PresetView>>(emptyList()) }
-    var channels by remember { mutableStateOf<List<com.lensen.one.data.PresetView>>(emptyList()) }
+    var channels by remember { mutableStateOf<List<PresetView>>(emptyList()) }
     var approveTarget by remember { mutableStateOf<RecordView?>(null) }
-    var approveDate by remember { mutableStateOf("") }
-    var approveTime by remember { mutableStateOf("09:00") }
+    var approveDate by remember { mutableStateOf(DateUtil.today()) }
+    var approveHour by remember { mutableIntStateOf(9) }
+    var approveMinute by remember { mutableIntStateOf(0) }
     var approveAmount by remember { mutableStateOf("") }
-    var approvePerson by remember { mutableStateOf<Long?>(null) }
     var approveChannel by remember { mutableStateOf<Long?>(null) }
     var rejectTarget by remember { mutableStateOf<RecordView?>(null) }
     var rejectReason by remember { mutableStateOf("") }
@@ -73,17 +78,17 @@ fun ReviewScreen(
     val scope = rememberCoroutineScope()
 
     LaunchedEffect(adminTab, refreshTick) {
-        try {
+        loadOr(onSessionExpired, showMessage, "review") {
             if (isAdmin) {
-                if (adminTab == 0) pending = repo.recordsPending() else reviewed = repo.recordsReviewed()
-                if (pending.isNotEmpty()) pending = repo.recordsPending()
-                if (persons.isEmpty()) persons = repo.persons()
-                if (channels.isEmpty()) channels = repo.channels()
+                if (adminTab == 0) {
+                    pending = repo.recordsPending()
+                    channels = repo.channels()
+                } else {
+                    reviewed = repo.recordsReviewed()
+                }
             } else {
                 mine = repo.recordsMine()
             }
-        } catch (_: Exception) {
-            showMessage("加载失败")
         }
     }
 
@@ -114,14 +119,14 @@ fun ReviewScreen(
                     RecordCard(
                         record = record,
                         trailing = if (adminTab == 0) ({
-                            Column(horizontalAlignment = androidx.compose.ui.Alignment.End) {
+                            Column(horizontalAlignment = Alignment.End) {
                                 TextButton(onClick = {
                                     approveTarget = record
-                                    approveDate = DateUtil.at(DateUtil.today()).take(10)
-                                    approveTime = "09:00"
+                                    approveDate = DateUtil.today()
+                                    approveHour = 9
+                                    approveMinute = 0
                                     approveAmount = formatMoney(record.amount)
-                                    approvePerson = null
-                                    approveChannel = null
+                                    approveChannel = record.channelId
                                 }) { Text("通过") }
                                 TextButton(onClick = { rejectTarget = record; rejectReason = "" }) {
                                     Text("驳回", color = MaterialTheme.colorScheme.error)
@@ -154,22 +159,20 @@ fun ReviewScreen(
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(
-                        "提交人：${target.submittedByName} · ¥${formatMoney(target.amount)}",
+                        "${target.personName} · ¥${formatMoney(target.amount)}",
                         style = MaterialTheme.typography.bodyMedium,
                     )
-                    DropdownField("这笔钱跟谁（人物）", persons, approvePerson) { approvePerson = it.id }
-                    DropdownField("渠道", channels, approveChannel) { approveChannel = it.id }
-                    OutlinedTextField(
-                        value = approveDate,
-                        onValueChange = { approveDate = it },
-                        label = { Text("发生日期 yyyy-MM-dd（必填）") },
-                        singleLine = true,
-                    )
-                    OutlinedTextField(
-                        value = approveTime,
-                        onValueChange = { approveTime = it },
-                        label = { Text("时间 HH:mm") },
-                        singleLine = true,
+                    DropdownField("渠道", channels.map { it.id to it.name }, approveChannel) { approveChannel = it }
+                    DateField("发生日期", approveDate, { approveDate = it }, Modifier.fillMaxWidth())
+                    TimeField(
+                        label = "时间",
+                        hour = approveHour,
+                        minute = approveMinute,
+                        onChange = { hour, minute ->
+                            approveHour = hour
+                            approveMinute = minute
+                        },
+                        modifier = Modifier.fillMaxWidth(),
                     )
                     OutlinedTextField(
                         value = approveAmount,
@@ -183,12 +186,9 @@ fun ReviewScreen(
                 TextButton(onClick = {
                     scope.launch {
                         safeCall(setBusy, showMessage, onSessionExpired) {
-                            if (!Regex("^\\d{4}-\\d{2}-\\d{2}$").matches(approveDate.trim()))
-                                throw IllegalStateException("日期格式应为 yyyy-MM-dd")
-                            val pid = approvePerson ?: throw IllegalStateException("请选择人物")
                             val cid = approveChannel ?: throw IllegalStateException("请选择渠道")
-                            repo.approve(target.id, "${approveDate.trim()} ${approveTime.trim()}:00", pid, cid, approveAmount.trim().takeIf { it.isNotBlank() })
-                            showMessage("已通过并录入 ${approveDate.trim()}")
+                            repo.approve(target.id, DateUtil.at(approveDate, approveHour, approveMinute), cid, approveAmount.trim().takeIf { it.isNotBlank() })
+                            showMessage("已通过并录入 $approveDate")
                             approveTarget = null
                             onChanged()
                         }
@@ -268,7 +268,3 @@ fun ReviewScreen(
         )
     }
 }
-
-@Composable
-private fun SettlementScope() {}
-

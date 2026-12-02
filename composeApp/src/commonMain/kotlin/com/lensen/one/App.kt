@@ -2,15 +2,20 @@ package com.lensen.one
 
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.ChatBubble
 import androidx.compose.material.icons.outlined.CheckCircle
 import androidx.compose.material.icons.outlined.DateRange
 import androidx.compose.material.icons.outlined.Person
+import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.Scaffold
@@ -27,6 +32,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.unit.dp
 import com.lensen.one.data.ApiClient
 import com.lensen.one.data.ConversationView
 import com.lensen.one.data.MemberInfo
@@ -53,8 +59,10 @@ fun App() {
         val repo = remember { OneRepository(ApiClient(tokenStore)) }
         var member by remember { mutableStateOf<MemberInfo?>(null) }
         var booting by remember { mutableStateOf(true) }
+        var offline by remember { mutableStateOf(false) }
+        var bootTick by remember { mutableIntStateOf(0) }
 
-        LaunchedEffect(Unit) {
+        LaunchedEffect(bootTick) {
             val stored = tokenStore.read()
             if (stored == null) {
                 booting = false
@@ -63,7 +71,10 @@ fun App() {
             try {
                 repo.setBaseUrl(stored.baseUrl)
                 member = repo.me()
+                offline = false
             } catch (_: Exception) {
+                // 会话确实失效时 ApiClient 已清空本地会话 → 登录页；只是网络不可用则保留会话，提示重试
+                offline = tokenStore.read() != null
             } finally {
                 booting = false
             }
@@ -71,8 +82,7 @@ fun App() {
 
         when {
             booting -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { CircularProgressIndicator() }
-            member == null -> LoginScreen(repo, tokenStore, onLoggedIn = { member = it })
-            else -> MainScreen(
+            member != null -> MainScreen(
                 repo = repo,
                 member = member!!,
                 darkMode = darkMode,
@@ -82,10 +92,28 @@ fun App() {
                 },
                 onLogout = {
                     tokenStore.clear()
+                    repo.clearCache()
                     member = null
                 },
                 onMemberUpdated = { member = it },
             )
+            offline -> Column(
+                modifier = Modifier.fillMaxSize().padding(32.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.Center,
+            ) {
+                Text(
+                    "网络不可用，请检查网络连接",
+                    style = MaterialTheme.typography.bodyLarge,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                Spacer(Modifier.height(16.dp))
+                Button(onClick = {
+                    booting = true
+                    bootTick++
+                }) { Text("重试") }
+            }
+            else -> LoginScreen(repo, tokenStore, onLoggedIn = { member = it })
         }
     }
 }

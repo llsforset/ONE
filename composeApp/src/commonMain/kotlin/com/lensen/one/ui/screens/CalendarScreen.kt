@@ -26,6 +26,7 @@ import androidx.compose.material.icons.outlined.ChevronRight
 import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.Schedule
 import androidx.compose.material3.ExtendedFloatingActionButton
+import androidx.compose.material3.FloatingActionButtonDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -53,6 +54,7 @@ import com.lensen.one.ui.OnePalette
 import com.lensen.one.ui.RecordCard
 import com.lensen.one.ui.TodoCard
 import com.lensen.one.ui.formatMoney
+import com.lensen.one.ui.loadOr
 import kotlinx.datetime.LocalDate
 
 // 事件颜色：未结算账目=红、已结算账目=绿（随深浅主题），待办横条=紫
@@ -64,6 +66,17 @@ private fun colorBillSettled() = OnePalette.colors.billSettled
 
 @Composable
 private fun colorTodoBar() = Color(0xFFB65CD6)
+
+// 右下角按钮的透明度：半透明、不带阴影（阴影会透过半透明按钮发灰）
+private const val FAB_ALPHA = 0.75f
+
+@Composable
+private fun fabElevation() = FloatingActionButtonDefaults.elevation(
+    defaultElevation = 0.dp,
+    pressedElevation = 0.dp,
+    focusedElevation = 0.dp,
+    hoveredElevation = 0.dp,
+)
 
 // 事件条排版：日期数字下方起排，每行高 16、行距 2，紧挨堆叠
 private val BAR_TOP = 22.dp
@@ -97,12 +110,8 @@ fun CalendarScreen(
     var records by remember { mutableStateOf<List<RecordView>>(emptyList()) }
 
     LaunchedEffect(month, refreshTick) {
-        try {
+        loadOr(onSessionExpired, showMessage, "calendar") {
             records = repo.recordsMonth(DateUtil.monthKey(month))
-        } catch (e: com.lensen.one.data.SessionExpiredException) {
-            onSessionExpired()
-        } catch (_: Exception) {
-            showMessage("加载失败")
         }
     }
 
@@ -193,16 +202,18 @@ fun CalendarScreen(
             ExtendedFloatingActionButton(
                 onClick = onAddTodo,
                 modifier = Modifier.fillMaxWidth(),
-                containerColor = OnePalette.colors.todoFabContainer,
+                containerColor = OnePalette.colors.todoFabContainer.copy(alpha = FAB_ALPHA),
                 contentColor = OnePalette.colors.todoFabContent,
+                elevation = fabElevation(),
                 icon = { Icon(Icons.Outlined.Edit, contentDescription = null) },
                 text = { Text("记代办") },
             )
             ExtendedFloatingActionButton(
                 onClick = onAddBill,
                 modifier = Modifier.fillMaxWidth(),
-                containerColor = OnePalette.colors.billFabContainer,
+                containerColor = OnePalette.colors.billFabContainer.copy(alpha = FAB_ALPHA),
                 contentColor = OnePalette.colors.billFabContent,
+                elevation = fabElevation(),
                 icon = { Icon(Icons.Outlined.Add, contentDescription = null) },
                 text = { Text("账目审核") },
             )
@@ -348,10 +359,10 @@ private fun WeekRow(
                 else -> RoundedCornerShape(0.dp)
             }
             val barColor = if (ev.isBill) {
-                if (ev.record.settlement == "SETTLED") colorBillSettled().copy(alpha = 0.88f)
-                else colorBillUnsettled().copy(alpha = 0.88f)
+                (if (ev.record.settlement == "SETTLED") colorBillSettled() else colorBillUnsettled())
+                    .copy(alpha = OnePalette.colors.eventBarAlpha)
             } else {
-                colorTodoBar().copy(alpha = 0.85f)
+                colorTodoBar().copy(alpha = OnePalette.colors.eventBarAlpha)
             }
             Box(
                 Modifier

@@ -63,8 +63,10 @@ kotlin {
         val androidMain by getting {
             dependencies {
                 implementation(libs.androidx.activity.compose)
-                // CIO 引擎：纯 Kotlin 实现，不依赖 okhttp 5.x（其要求 compileSdk 37）
-                implementation(libs.ktor.client.cio)
+                // OkHttp 引擎：连接池自带「服务端已关闭的空闲连接」检测与自动重连。
+                // Ktor 默认依赖 OkHttp 5.x（要求 compileSdk 37），这里锁定 4.12
+                implementation(libs.ktor.client.okhttp)
+                implementation("com.squareup.okhttp3:okhttp") { version { strictly("4.12.0") } }
             }
         }
 

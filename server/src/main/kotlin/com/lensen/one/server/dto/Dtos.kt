@@ -83,19 +83,19 @@ data class UploadView(val path: String, val mime: String)
 // ---------- 账目 ----------
 
 data class RecordRequest(
-    /** BILL=转账账单（成员提交=渠道+金额+截图；管理员=金额+日期+人物+渠道） TODO=名称+描述+日期（仅自己可见） */
+    /** BILL=账单（渠道+金额+截图，提交审核，人物自动取提交人账号；管理员可带 relatedMemberId+occurAt 直接添加） TODO=名称+描述+日期（仅自己可见） */
     val type: String = "BILL",
     /** TODO 名称 */
     @field:Size(max = 120) val title: String? = null,
-    /** 管理员记账 / 审批补齐时使用；成员提交不填 */
-    val personId: Long? = null,
     val channelId: Long? = null,
+    /** 管理员直接添加时关联的账号；不填=提交审核 */
+    val relatedMemberId: Long? = null,
     /** 账单必填；待办可不填（按 0 存档） */
     @field:Digits(integer = 10, fraction = 2, message = "金额最多 10 位整数、2 位小数")
     @field:DecimalMin(value = "0.01", message = "金额必须大于 0")
     @field:DecimalMax(value = "99999999.99", message = "金额超出范围")
     val amount: BigDecimal? = null,
-    /** 发生/计划时间：成员提交账单时留空（审批时管理员补）；管理员记账与 TODO 必填 */
+    /** 发生/计划时间：提交审核的账单由管理员审批时补；直接添加与 TODO 必填 */
     val occurAt: LocalDateTime? = null,
     /** TODO 跨天结束时间（选填，与计划日期连成一片） */
     @field:Future(message = "结束时间必须是未来时间")
@@ -103,16 +103,17 @@ data class RecordRequest(
     /** 未来账的提醒时间；不填则默认为发生时间 */
     @field:Future(message = "提醒时间必须是未来时间")
     val remindAt: LocalDateTime? = null,
-    /** 转账截图（成员提交账单必填） */
+    /** 转账截图（账单必填） */
     val imagePath: String? = null,
     /** TODO 的事项内容（账单不再使用备注） */
     @field:Size(max = 255) val remark: String? = null,
 )
 
 data class ApproveRequest(
-    /** 审批时由管理员敲定日期与人物/渠道 */
+    /** 审批时由管理员敲定日期，可修正渠道与金额；人物沿用提交时绑定的账号 */
     @field:NotNull val occurAt: LocalDateTime,
-    @field:NotNull val personId: Long,
+    /** 不填则沿用提交时绑定的账号 */
+    val personId: Long? = null,
     @field:NotNull val channelId: Long,
     @field:Digits(integer = 10, fraction = 2, message = "金额最多 10 位整数、2 位小数")
     @field:DecimalMin(value = "0.01", message = "金额必须大于 0")

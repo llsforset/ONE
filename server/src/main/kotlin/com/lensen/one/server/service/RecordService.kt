@@ -6,6 +6,7 @@ import com.lensen.one.server.common.ErrorCode
 import com.lensen.one.server.dto.ApproveRequest
 import com.lensen.one.server.dto.RecordRequest
 import com.lensen.one.server.dto.RecordView
+import com.lensen.one.server.entity.Person
 import com.lensen.one.server.entity.Record
 import com.lensen.one.server.entity.RecordStatus
 import com.lensen.one.server.entity.RecordType
@@ -19,6 +20,7 @@ import com.lensen.one.server.mapper.RecordMapper
 import com.lensen.one.server.mapper.ReviewAssignmentMapper
 import com.lensen.one.server.security.SecurityUtils
 import com.lensen.one.server.push.PushService
+import org.springframework.dao.DuplicateKeyException
 import org.springframework.stereotype.Service
 import org.springframework.transaction.annotation.Transactional
 import java.time.DateTimeException
@@ -37,12 +39,13 @@ class RecordService(
     private val pushService: PushService,
 ) {
     /**
-     * V1.1 规则：
-     * - BILL + 普通成员：金额 + 截图（人物/渠道/日期都不填），PENDING，待管理员审批
-     * - BILL + 管理员：金额 + 日期 + 人物 + 渠道（花呗/信用卡），直接 APPROVED
-     * - TODO：日期 + 事项描述，仅自己可见，永久保存
+     * 账单（成员与管理员同一套）：渠道 + 金额 + 截图必填，提交审核；人物自动取提交人的账号
+     * 管理员「直接添加」：带 relatedMemberId（关联账号）+ 发生日期，直接 APPROVED
+     * TODO：名称 + 描述 + 日期，仅自己可见，永久保存
      */
+    @Transactional
     fun create(req: RecordRequest): RecordView {
+        val relatedMemberId = req.relatedMemberId
         val type = parseType(req.type)
         val now = LocalDateTime.now()
         // 金额：账单必填；待办可空（按 0 存档）
@@ -74,9 +77,14 @@ class RecordService(
                 record.remindAt = if (occurAt.isAfter(now)) (req.remindAt ?: occurAt) else null
                 record.status = null
             }
-            SecurityUtils.isAdmin() -> {
-                val occurAt = req.occurAt ?: throw ApiException(ErrorCode.BAD_REQUEST, "管理员记账需填写发生日期")
-                record.personId = requirePerson(req.personId).id
+            relatedMemberId != null -> {
+                // 直接添加：仅管理员；需关联账号、发生日期与截图
+                requireAdmin()
+                if (record.imagePath.isNullOrBlank()) {
+                    throw ApiException(ErrorCode.BAD_REQUEST, "账单必须上传转账截图")
+                }
+                val occurAt = req.occurAt ?: throw ApiException(ErrorCode.BAD_REQUEST, "直接添加需填写发生日期")
+                record.personId = accountPerson(relatedMemberId).id
                 record.channelId = requireChannel(req.channelId).id
                 record.occurAt = occurAt
                 record.remindAt = if (occurAt.isAfter(now)) (req.remindAt ?: occurAt) else null
@@ -86,11 +94,11 @@ class RecordService(
             }
             else -> {
                 if (record.imagePath.isNullOrBlank()) {
-                    throw ApiException(ErrorCode.BAD_REQUEST, "提交账单必须上传转账截图")
+                    throw ApiException(ErrorCode.BAD_REQUEST, "账单必须上传转账截图")
                 }
-                // 成员选定渠道（花呗/信用卡）；人物与日期由管理员审批时确定
+                // 渠道由提交人选定；人物自动绑定提交人的账号；日期由管理员审批时确定
                 record.channelId = requireChannel(req.channelId).id
-                record.personId = null
+                record.personId = accountPerson(SecurityUtils.memberId()).id
                 record.occurAt = null
                 record.remindAt = null
                 record.status = RecordStatus.PENDING
@@ -105,7 +113,7 @@ class RecordService(
         return toView(record, now)
     }
 
-    /** 审批通过：管理员敲定日期 + 人物 + 渠道（可修正金额），生效进日历 */
+    /** 审批通过：管理员敲定日期（可修正渠道、金额）；人物沿用提交时绑定的账号，生效进日历 */
     @Transactional
     fun approve(id: Long, req: ApproveRequest): RecordView {
         requireAdmin()
@@ -114,7 +122,14 @@ class RecordService(
         if (record.status != RecordStatus.PENDING) throw ApiException(ErrorCode.BAD_REQUEST, "该账单不在待审批状态")
 
         val now = LocalDateTime.now()
-        record.personId = requirePerson(req.personId).id
+        // 人物：沿用提交时绑定的账号；早期没有人物的提交按提交人账号补上；显式指定时以指定为准
+        val person = when {
+            req.personId != null -> requirePerson(req.personId)
+            record.personId != null ->
+                personMapper.selectById(record.personId) ?: throw ApiException(ErrorCode.BAD_REQUEST, "人物不存在")
+            else -> accountPerson(record.memberId)
+        }
+        record.personId = person.id
         record.channelId = requireChannel(req.channelId).id
         record.occurAt = req.occurAt
         req.amount?.let { record.amount = it }
@@ -278,10 +293,39 @@ class RecordService(
             throw ApiException(ErrorCode.BAD_REQUEST, "type 仅支持 BILL / TODO")
         }
 
-    /** 管理员可指定任意租户内人物；成员提交不走人物 */
+    /** 管理员显式指定人物时使用（仅限本租户，跨租户 ID 查不到） */
     private fun requirePerson(personId: Long?) =
         personMapper.selectById(personId ?: throw ApiException(ErrorCode.BAD_REQUEST, "请选择人物"))
             ?: throw ApiException(ErrorCode.BAD_REQUEST, "人物不存在")
+
+    /**
+     * 账号对应的「人物」：每个账号在本租户内只对应一条，首次使用时自动建立。
+     * member 表不受租户插件过滤，这里显式校验账号属于当前租户。
+     */
+    private fun accountPerson(memberId: Long): Person {
+        val member = memberMapper.selectById(memberId)
+            ?.takeIf { it.tenantId == SecurityUtils.principal().tenantId }
+            ?: throw ApiException(ErrorCode.BAD_REQUEST, "关联的账号不存在")
+        personMapper.selectOne(QueryWrapper<Person>().eq("member_id", memberId))?.let { return it }
+
+        val created = Person().apply {
+            name = member.displayName
+            visibleAll = true
+            createdBy = SecurityUtils.memberId()
+            this.memberId = memberId
+        }
+        return try {
+            personMapper.insert(created)
+            created
+        } catch (_: DuplicateKeyException) {
+            // 并发下已被建出：直接复用
+            personMapper.selectOne(QueryWrapper<Person>().eq("member_id", memberId))?.let { return it }
+            // 昵称与手工人物重名：加用户名区分
+            created.name = "${member.displayName}（${member.username}）"
+            personMapper.insert(created)
+            created
+        }
+    }
 
     private fun requireChannel(channelId: Long?) =
         channelMapper.selectById(channelId ?: throw ApiException(ErrorCode.BAD_REQUEST, "请选择渠道"))
@@ -301,11 +345,12 @@ class RecordService(
         val targets = assignment?.adminId
             ?.let { adminId -> admins.filter { it.id == adminId }.ifEmpty { admins } }
             ?: admins
+        val submitterName = memberMapper.selectById(record.memberId)?.displayName ?: "#${record.memberId}"
         targets.forEach { admin ->
             pushService.sendToMember(
                 admin,
                 "ONE 审核提醒",
-                "有新的账单提交待您审核（提交人 #${record.memberId}）",
+                "有新的账单提交待您审核（提交人：$submitterName）",
             )
         }
     }
@@ -319,16 +364,22 @@ class RecordService(
 
     private fun toViews(records: List<Record>, now: LocalDateTime): List<RecordView> {
         if (records.isEmpty()) return emptyList()
-        // 渠道成员自己选定，可见；人物由管理员审批时补
-        val personIds = records.mapNotNull { it.personId }
-        val channelIds = records.mapNotNull { it.channelId }
-        val personNames = if (personIds.isEmpty()) emptyMap() else
-            personMapper.selectBatchIds(personIds).associate { it.id!! to it.name }
+        // 渠道由提交人选定，对成员可见
+        val personIds = records.mapNotNull { it.personId }.distinct()
+        val channelIds = records.mapNotNull { it.channelId }.distinct()
+        val persons = if (personIds.isEmpty()) emptyList() else personMapper.selectBatchIds(personIds)
+        val personById = persons.associateBy { it.id!! }
         val channelNames = if (channelIds.isEmpty()) emptyMap() else
             channelMapper.selectBatchIds(channelIds).associate { it.id!! to it.name }
-        val memberIds = records.flatMap { listOf(it.memberId, it.approvedBy) }.filterNotNull()
-        val memberNames = memberMapper.selectBatchIds(memberIds)
+        // 账号关联的人物取账号当前昵称，手工预设取预设名
+        val memberIds = (records.flatMap { listOf(it.memberId, it.approvedBy) } + persons.mapNotNull { it.memberId })
+            .filterNotNull().distinct()
+        val memberNames = if (memberIds.isEmpty()) emptyMap() else memberMapper.selectBatchIds(memberIds)
             .associate { it.id!! to it.displayName }
+        fun personName(personId: Long?): String {
+            val person = personId?.let { personById[it] } ?: return "-"
+            return person.memberId?.let { memberNames[it] } ?: person.name
+        }
         return records.map { r ->
             RecordView(
                 id = r.id!!,
@@ -337,7 +388,7 @@ class RecordService(
                 status = r.status?.name,
                 settlement = r.settlement?.name,
                 personId = r.personId,
-                personName = r.personId?.let { personNames[it] } ?: "-",
+                personName = personName(r.personId),
                 channelId = r.channelId,
                 channelName = r.channelId?.let { channelNames[it] } ?: "-",
                 amount = r.amount,

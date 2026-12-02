@@ -81,20 +81,21 @@ class OneRepository(private val api: ApiClient) {
     suspend fun recordsMine(): List<RecordView> =
         api.get<List<RecordView>>("/api/records?mine=true").data.orEmpty()
 
-    /** 记账：成员（personId/channelId 为空、无日期）提交待审批；管理员直接生效 */
-    suspend fun createBill(
-        personId: Long?,
-        channelId: Long?,
-        amount: String,
-        occurAt: String?,
-        imagePath: String?,
-    ): RecordView =
+    /** 提交账单审核：渠道 + 金额 + 截图；这笔账自动归属提交人账号，日期由管理员审核时确定 */
+    suspend fun submitBill(channelId: Long, amount: String, imagePath: String): RecordView =
+        api.post<RecordView, CreateRecordBody>(
+            "/api/records",
+            CreateRecordBody(type = "BILL", channelId = channelId, amount = amount, imagePath = imagePath),
+        ).data ?: throw ApiException(50000, "创建结果为空")
+
+    /** 管理员直接添加账单：指定关联账号与发生日期，无需审核直接生效 */
+    suspend fun addBillDirect(relatedMemberId: Long, channelId: Long, amount: String, occurAt: String, imagePath: String): RecordView =
         api.post<RecordView, CreateRecordBody>(
             "/api/records",
             CreateRecordBody(
                 type = "BILL",
-                personId = personId,
                 channelId = channelId,
+                relatedMemberId = relatedMemberId,
                 amount = amount,
                 occurAt = occurAt,
                 imagePath = imagePath,
@@ -117,10 +118,11 @@ class OneRepository(private val api: ApiClient) {
             ),
         ).data ?: throw ApiException(50000, "创建结果为空")
 
-    suspend fun approve(id: Long, occurAt: String, personId: Long, channelId: Long, amount: String?): RecordView =
+    /** 审批通过：管理员敲定日期（可修正渠道、金额）；人物沿用提交时绑定的账号 */
+    suspend fun approve(id: Long, occurAt: String, channelId: Long, amount: String?): RecordView =
         api.post<RecordView, ApproveBody>(
             "/api/records/$id/approve",
-            ApproveBody(occurAt = occurAt, personId = personId, channelId = channelId, amount = amount?.takeIf { it.isNotBlank() }),
+            ApproveBody(occurAt = occurAt, channelId = channelId, amount = amount?.takeIf { it.isNotBlank() }),
         ).data ?: throw ApiException(50000, "审批结果为空")
 
     suspend fun reject(id: Long, reason: String): RecordView =
@@ -161,22 +163,36 @@ class OneRepository(private val api: ApiClient) {
 
     suspend fun setRetentionMonths(months: Int) = api.put<Unit, RetentionBody>("/api/retention", RetentionBody(months))
 
-    // ---------- 聊天 ----------
+    // ---------- 聊天（本地缓存 + 联网刷新） ----------
 
-    suspend fun conversations(): List<ConversationView> =
+    private val chatCache = ChatCache(LocalCache())
+
+    /** 上次联网拿到的会话列表，切回消息页时先显示它 */
+    fun cachedConversations(memberId: Long): List<ConversationView> = chatCache.conversations(memberId)
+
+    suspend fun conversations(memberId: Long): List<ConversationView> =
         api.get<List<ConversationView>>("/api/chat/conversations").data.orEmpty()
+            .also { chatCache.saveConversations(memberId, it) }
+
+    fun cachedMessages(memberId: Long, conversationId: Long): List<MessageView> =
+        chatCache.messages(memberId, conversationId)
+
+    /** sinceId=0 为全量拉取（覆盖缓存），否则为增量（追加进缓存） */
+    suspend fun messages(memberId: Long, conversationId: Long, sinceId: Long): List<MessageView> =
+        api.get<List<MessageView>>("/api/chat/messages?conversationId=$conversationId&sinceId=$sinceId").data.orEmpty()
+            .also { chatCache.saveMessages(memberId, conversationId, it, replace = sinceId == 0L) }
 
     suspend fun createConversation(peerChatId: String): ConversationView =
         api.post<ConversationView, CreateConversationBody>("/api/chat/conversations", CreateConversationBody(peerChatId))
             .data ?: throw ApiException(50000, "创建会话失败")
 
-    suspend fun messages(conversationId: Long, sinceId: Long): List<MessageView> =
-        api.get<List<MessageView>>("/api/chat/messages?conversationId=$conversationId&sinceId=$sinceId").data.orEmpty()
-
     suspend fun sendMessage(conversationId: Long, content: String): MessageView =
         api.post<MessageView, SendMessageBody>(
             "/api/chat/messages", SendMessageBody(conversationId, content.trim()),
         ).data ?: throw ApiException(50000, "发送失败")
+
+    /** 退出登录时清空本地缓存 */
+    fun clearCache() = chatCache.clear()
 
     // ---------- 版本更新 ----------
 
