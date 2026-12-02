@@ -25,6 +25,7 @@ import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.ChevronLeft
 import androidx.compose.material.icons.outlined.ChevronRight
 import androidx.compose.material.icons.outlined.Edit
+import androidx.compose.material.icons.outlined.Schedule
 import androidx.compose.material3.ExtendedFloatingActionButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -56,16 +57,13 @@ import kotlinx.datetime.LocalDate
 
 // 事件颜色：未结算账目=红、已结算账目=绿、待办横条=紫底深紫字
 @Composable
-private fun colorBillUnsettled() = Color(0xFFE55348)
+private fun colorBillUnsettled() = OnePalette.colors.billUnsettled
 
 @Composable
-private fun colorBillSettled() = Color(0xFF2E9E6B)
+private fun colorBillSettled() = OnePalette.colors.billSettled
 
 @Composable
 private fun colorTodoBar() = Color(0xFFB65CD6)
-
-@Composable
-private fun colorTodoBarText() = Color(0xFF6A1B9A)
 
 private fun dateStr(r: RecordView) = r.occurAt?.take(10) ?: ""
 
@@ -285,11 +283,11 @@ private fun WeekRow(
         // 账单优先，其后按起始日
         events.sortWith(compareBy({ !it.isBill }, { it.startIdx }, { it.endIdx }))
 
-        // 事件横条：竖排槽位（最多 3 条）；跨天段方角衔接连成直线
+        // 事件横条：竖排紧挨堆叠（最多 3 条）；跨天段方角衔接连成一条直线，起始端带时钟图标
         val barH = 16.dp
         events.take(3).forEachIndexed { slot, ev ->
-            val x = cellW * ev.startIdx + 2.dp
-            val w = cellW * (ev.endIdx - ev.startIdx + 1) - 4.dp
+            val x = cellW * ev.startIdx + 1.dp
+            val w = cellW * (ev.endIdx - ev.startIdx + 1) - 2.dp
             val shape = when {
                 ev.trueStart && ev.trueEnd -> RoundedCornerShape(4.dp)
                 ev.trueStart -> RoundedCornerShape(topStart = 4.dp, bottomStart = 4.dp)
@@ -298,16 +296,12 @@ private fun WeekRow(
             }
             val isBill = ev.record.type == "BILL"
             val barColor = if (isBill) {
-                if (ev.record.settlement == "SETTLED") colorBillSettled() else colorBillUnsettled()
+                if (ev.record.settlement == "SETTLED") colorBillSettled().copy(alpha = 0.88f)
+                else colorBillUnsettled().copy(alpha = 0.88f)
             } else {
-                colorTodoBar()
+                colorTodoBar().copy(alpha = 0.85f)
             }
-            val textColor = if (isBill) Color.White else colorTodoBarText()
-            val barText = if (isBill) {
-                "¥${formatMoney(ev.record.amount)}"
-            } else {
-                ev.record.title ?: "待办"
-            }
+            val isSpanStart = ev.trueStart && !ev.isBill
             Box(
                 Modifier
                     .offset(x = x, y = 22.dp + barH * slot + 2.dp * slot)
@@ -316,17 +310,30 @@ private fun WeekRow(
                     .background(barColor, shape)
                     .clickable { onSelect(week.getOrNull(ev.startIdx)) },
             ) {
-                Text(
-                    text = barText,
-                    fontSize = 8.sp,
-                    lineHeight = 10.sp,
-                    color = textColor,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
+                Row(
                     modifier = Modifier
-                        .padding(horizontal = 4.dp, vertical = 2.dp)
-                        .align(Alignment.CenterStart),
-                )
+                        .fillMaxHeight()
+                        .padding(horizontal = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(3.dp),
+                ) {
+                    if (isSpanStart) {
+                        Icon(
+                            Icons.Outlined.Schedule,
+                            contentDescription = null,
+                            modifier = Modifier.size(10.dp),
+                            tint = Color.White,
+                        )
+                    }
+                    Text(
+                        text = if (isBill) "¥${formatMoney(ev.record.amount)}" else (ev.record.title ?: "待办"),
+                        fontSize = 8.sp,
+                        lineHeight = 10.sp,
+                        color = Color.White,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
             }
         }
 
