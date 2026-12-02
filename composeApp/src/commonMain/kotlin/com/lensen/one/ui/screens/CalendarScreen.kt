@@ -260,98 +260,92 @@ private fun WeekRow(
         val firstDate = week.firstOrNull { it != null } ?: return@BoxWithConstraints
         val lastDate = week.lastOrNull { it != null } ?: return@BoxWithConstraints
 
-        // 收集与本周有交集的事件（账单单日条 + 待办可跨天连条）
-        val events = mutableListOf<WeekEvent>()
-        for (r in records) {
-            val occur = r.occurAt?.take(10) ?: continue
-            val occurDate = kotlinx.datetime.LocalDate.parse(occur)
-            val endDate = r.endAt?.take(10)?.let { kotlinx.datetime.LocalDate.parse(it) } ?: occurDate
-            if (endDate < firstDate || occurDate > lastDate) continue
-
-            fun diff(d: kotlinx.datetime.LocalDate): Int = (d.toEpochDays() - firstDate.toEpochDays()).toInt()
-            val sIdx = maxOf(0, diff(occurDate))
-            val eIdx = minOf(6, maxOf(0, diff(endDate)))
-            events.add(
-                WeekEvent(
-                    record = r,
-                    startIdx = sIdx,
-                    endIdx = eIdx,
-                    trueStart = occurDate >= firstDate,
-                    trueEnd = endDate <= lastDate,
-                    isBill = r.type == "BILL",
-                ),
-            )
-        }
-        // 账单优先，其后按起始日
-        events.sortWith(compareBy({ !it.isBill }, { it.startIdx }, { it.endIdx }))
-
-        // 事件横条：竖排紧挨堆叠（最多 3 条）；跨天段方角衔接连成一条直线，起始端带时钟图标
+        // 事件条：两行固定槽位紧挨堆叠——第一行账单（红/绿），第二行跨天待办（紫连条）
         val barH = 16.dp
-        events.take(3).forEachIndexed { slot, ev ->
-            val x = cellW * ev.startIdx + 1.dp
-            val w = cellW * (ev.endIdx - ev.startIdx + 1) - 2.dp
-            val shape = when {
-                ev.trueStart && ev.trueEnd -> RoundedCornerShape(4.dp)
-                ev.trueStart -> RoundedCornerShape(topStart = 4.dp, bottomStart = 4.dp)
-                ev.trueEnd -> RoundedCornerShape(topEnd = 4.dp, bottomEnd = 4.dp)
-                else -> RoundedCornerShape(0.dp)
-            }
-            val isBill = ev.record.type == "BILL"
-            val barColor = if (isBill) {
-                if (ev.record.settlement == "SETTLED") colorBillSettled().copy(alpha = 0.88f)
-                else colorBillUnsettled().copy(alpha = 0.88f)
-            } else {
-                colorTodoBar().copy(alpha = 0.85f)
-            }
-            val isSpanStart = ev.trueStart && !ev.isBill
+        val barGap = 2.dp
+        val barTop = 22.dp
+
+        // 第一行：单日账单条（每天最多 1 条，红=未结算 / 绿=已结算，显示金额）
+        for (idx in 0..6) {
+            val date = week.getOrNull(idx) ?: continue
+            val prefix = DateUtil.at(date).take(10)
+            val bill = records.firstOrNull {
+                it.type == "BILL" && it.occurAt?.startsWith(prefix) == true
+            } ?: continue
+            val settled = bill.settlement == "SETTLED"
             Box(
                 Modifier
-                    .offset(x = x, y = 22.dp + barH * slot + 2.dp * slot)
-                    .width(w)
+                    .offset(x = cellW * idx + 1.dp, y = barTop)
+                    .width(cellW - 3.dp)
                     .height(barH)
-                    .background(barColor, shape)
-                    .clickable { onSelect(week.getOrNull(ev.startIdx)) },
+                    .background(
+                        if (settled) Color(0xFF2E9E6B) else Color(0xFFE55348),
+                        RoundedCornerShape(4.dp),
+                    )
+                    .clickable { onSelect(date) },
             ) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxHeight()
-                        .padding(horizontal = 4.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(3.dp),
-                ) {
-                    if (isSpanStart) {
+                Text(
+                    "¥${formatMoney(bill.amount)}",
+                    fontSize = 8.sp,
+                    color = Color.White,
+                    maxLines = 1,
+                    modifier = Modifier.align(Alignment.CenterStart).padding(horizontal = 4.dp),
+                )
+            }
+        }
+
+        // 第二行：跨天待办连条（同周内连成一条直线，起始端带时钟图标）
+        records.filter { it.type == "TODO" && isMultiDay(it) }.forEach { t ->
+            val occurDate = kotlinx.datetime.LocalDate.parse(dateStr(t))
+            val endDate = kotlinx.datetime.LocalDate.parse(t.endAt!!.take(10))
+            if (endDate < firstDate || occurDate > lastDate) return@forEach
+            val sIdx = maxOf(0, occurDate.toEpochDays() - firstDate.toEpochDays())
+            val eIdx = minOf(6, maxOf(0, endDate.toEpochDays() - firstDate.toEpochDays()))
+            val startsHere = occurDate >= firstDate
+            val endsHere = endDate <= lastDate
+            val shape = when {
+                startsHere && endsHere -> RoundedCornerShape(4.dp)
+                startsHere -> RoundedCornerShape(topStart = 4.dp, bottomStart = 4.dp)
+                endsHere -> RoundedCornerShape(topEnd = 4.dp, bottomEnd = 4.dp)
+                else -> RoundedCornerShape(0.dp)
+            }
+            Box(
+                Modifier
+                    .offset(x = cellW * sIdx + 1.dp, y = barTop + barH + barGap)
+                    .width(cellW * (eIdx - sIdx + 1) - 2.dp)
+                    .height(barH)
+                    .background(Color(0xFFB65CD6), shape)
+                    .clickable { onSelect(week.getOrNull(sIdx)) },
+            ) {
+                if (startsHere) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxHeight()
+                            .padding(horizontal = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(3.dp),
+                    ) {
                         Icon(
                             Icons.Outlined.Schedule,
                             contentDescription = null,
                             modifier = Modifier.size(10.dp),
                             tint = Color.White,
                         )
+                        Text(
+                            t.title ?: "待办",
+                            fontSize = 8.sp,
+                            color = Color.White,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
                     }
-                    Text(
-                        text = if (isBill) "¥${formatMoney(ev.record.amount)}" else (ev.record.title ?: "待办"),
-                        fontSize = 8.sp,
-                        lineHeight = 10.sp,
-                        color = Color.White,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
                 }
             }
-        }
-
-        // 超 3 条时的数量提示
-        if (events.size > 3) {
-            Text(
-                "+${events.size - 3}",
-                fontSize = 9.sp,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier
-                    .align(Alignment.BottomEnd)
-                    .padding(end = 8.dp, bottom = 2.dp),
-            )
         }
     }
 }
 
-private fun kotlinx.datetime.LocalDate.dayOfMonthDiff(other: kotlinx.datetime.LocalDate): Int =
-    (this.toEpochDays() - other.toEpochDays()).toInt()
+
+
+private fun isMultiDay(r: RecordView): Boolean = r.endAt != null
+
