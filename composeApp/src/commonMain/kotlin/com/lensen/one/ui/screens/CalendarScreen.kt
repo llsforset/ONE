@@ -1,12 +1,13 @@
 package com.lensen.one.ui.screens
 
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -52,16 +53,20 @@ import com.lensen.one.ui.formatMoney
 private val ColorRed = Color(0xFFE53935)
 private val ColorGreen = Color(0xFF43A047)
 private val ColorPurple = Color(0xFF8E24AA)
+private val ColorPurpleLight = ColorPurple.copy(alpha = 0.16f)
 
-private fun eventColor(r: RecordView): Color = when {
-    r.type == "TODO" -> ColorPurple
-    r.settlement == "SETTLED" -> ColorGreen
-    else -> ColorRed
-}
+private fun billColor(r: RecordView): Color =
+    if (r.settlement == "SETTLED") ColorGreen else ColorRed
+
+private fun dateStr(r: RecordView) = r.occurAt?.take(10) ?: ""
+
+private fun isMultiDay(r: RecordView): Boolean = r.endAt != null
 
 /**
- * 日历（苹果日历式）：格子里直接显示当日事件条（账单显示金额，待办显示名称）；
- * 账单优先排列；点格子查看下方详情条目。右下角双入口：记账（绿）/ 记代办（紫）。
+ * 日历（苹果日历式）：
+ * - 格子放大；事件条直接画在格子里：账单=红（未结算）/绿（已结算）显示金额，待办=紫色显示名称
+ * - 跨天待办在同周内连成一条；点格子查看下方「详情条目」
+ * - 右下角双入口：记账（绿）/ 记代办（紫），等宽
  */
 @Composable
 fun CalendarScreen(
@@ -85,13 +90,19 @@ fun CalendarScreen(
         }
     }
 
-    fun dayRecords(date: kotlinx.datetime.LocalDate): List<RecordView> {
+    fun coversDay(r: RecordView, prefix: String): Boolean {
+        val start = r.occurAt?.take(10) ?: return false
+        val end = r.endAt?.take(10)
+        return start == prefix || (end != null && prefix > start && prefix <= end)
+    }
+    fun recordsOn(date: kotlinx.datetime.LocalDate): List<RecordView> {
         val prefix = DateUtil.at(date).take(10)
-        // 账单排在待办前面（账单优先）
         val bills = records.filter { it.occurAt?.startsWith(prefix) == true && it.type == "BILL" }
-        val todos = records.filter { it.occurAt?.startsWith(prefix) == true && it.type == "TODO" }
+        // 待办覆盖判定：开始日命中，或跨天区间包含该日
+        val todos = records.filter { it.type == "TODO" && coversDay(it, prefix) }
         return bills + todos
     }
+
 
     Box(Modifier.fillMaxSize()) {
         Column(Modifier.fillMaxSize().padding(horizontal = 16.dp)) {
@@ -119,19 +130,25 @@ fun CalendarScreen(
                 }
             }
 
-            // 苹果日历式：格子里直接显示当日事件
+            // 苹果式周行：日期数字 + 格内事件条；跨天待办在同周连成一片
             DateUtil.monthGrid(month).chunked(7).forEach { week ->
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                Row(Modifier.fillMaxWidth().height(76.dp)) {
                     repeat(7) { idx ->
                         val date = week.getOrNull(idx)
-                        Box(Modifier.size(46.dp), contentAlignment = Alignment.Center) {
+                        Box(
+                            Modifier.weight(1f).fillMaxHeight().padding(1.dp),
+                            contentAlignment = Alignment.TopCenter,
+                        ) {
                             if (date != null) {
                                 val isToday = date == DateUtil.today()
                                 val isSelected = date == selected
-                                val dayRecords = dayRecords(date)
+                                val dayRecords = recordsOn(date)
+                                val bills = dayRecords.filter { it.type == "BILL" }
+                                val spanned = dayRecords.filter { it.type == "TODO" }
+
                                 Column(
                                     modifier = Modifier
-                                        .fillMaxWidth()
+                                        .fillMaxSize()
                                         .background(
                                             when {
                                                 isSelected -> MaterialTheme.colorScheme.primaryContainer
@@ -141,7 +158,7 @@ fun CalendarScreen(
                                             RoundedCornerShape(8.dp),
                                         )
                                         .clickable { selected = date }
-                                        .padding(vertical = 3.dp),
+                                        .padding(vertical = 3.dp, horizontal = 2.dp),
                                     horizontalAlignment = Alignment.CenterHorizontally,
                                 ) {
                                     Text(
@@ -150,29 +167,27 @@ fun CalendarScreen(
                                         fontWeight = if (isToday) FontWeight.Bold else FontWeight.Normal,
                                         color = if (isToday) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
                                     )
-                                    // 格子内事件条：最多 2 条，账单优先
-                                    dayRecords.take(2).forEach { r ->
-                                        Box(
-                                            Modifier
-                                                .padding(horizontal = 3.dp, vertical = 1.dp)
-                                                .fillMaxWidth()
-                                                .background(eventColor(r).copy(alpha = 0.16f), RoundedCornerShape(3.dp)),
-                                        ) {
-                                            Text(
-                                                text = if (r.type == "TODO") (r.title ?: "待办").take(4)
-                                                else formatMoney(r.amount),
-                                                fontSize = 8.sp,
-                                                lineHeight = 10.sp,
-                                                color = eventColor(r),
-                                                maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis,
-                                                modifier = Modifier.padding(horizontal = 3.dp),
-                                            )
-                                        }
+                                    // 单日账单条（红=未结算 / 绿=已结算，显示金额）
+                                    bills.take(1).forEach { b ->
+                                        EventBar(
+                                            color = billColor(b),
+                                            text = formatMoney(b.amount),
+                                            roundStart = true,
+                                            roundEnd = true,
+                                        )
                                     }
-                                    if (dayRecords.size > 2) {
+                                    // 跨天待办连条：起始日显示名称，延续段为空条
+                                    spanned.forEach { t ->
+                                        EventBar(
+                                            color = ColorPurpleLight,
+                                            text = if (dateStr(t) == DateUtil.at(date).take(10)) (t.title ?: "待办") else "",
+                                            roundStart = dateStr(t) == DateUtil.at(date).take(10),
+                                            roundEnd = !continuesAfter(date, t, week),
+                                        )
+                                    }
+                                    if (bills.size > 1 || spanned.size > 1) {
                                         Text(
-                                            "+${dayRecords.size - 2}",
+                                            "+${bills.size + spanned.size - 1}",
                                             fontSize = 8.sp,
                                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                                         )
@@ -184,9 +199,9 @@ fun CalendarScreen(
                 }
             }
 
-            // 详情条目：选中日期的详细列表
+            // 详情条目：选中日期的详细列表（账单卡片 / 待办卡片分开渲染）
             val selPrefix = DateUtil.at(selected).take(10)
-            val dayList = records.filter { it.occurAt?.startsWith(selPrefix) == true }
+            val dayList = recordsOn(selected)
             Text(
                 "${selected.monthNumber} 月 ${selected.dayOfMonth} 日 · 详情条目",
                 style = MaterialTheme.typography.titleSmall,
@@ -209,7 +224,6 @@ fun CalendarScreen(
             }
         }
 
-        // 右下角双入口：等宽、颜色区分（记账=墨绿 / 记代办=紫）
         Column(
             modifier = Modifier.align(Alignment.BottomEnd).padding(16.dp).width(118.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp),
@@ -230,6 +244,48 @@ fun CalendarScreen(
                 icon = { Icon(Icons.Outlined.Add, contentDescription = null) },
                 text = { Text("记账") },
             )
+        }
+    }
+}
+
+/** 该待办是否延续到本周之后（用于圆角判断） */
+private fun continuesAfter(date: kotlinx.datetime.LocalDate, r: RecordView, week: List<kotlinx.datetime.LocalDate?>): Boolean {
+    val endStr = r.endAt?.take(10) ?: return false
+    val last = week.lastOrNull { it != null } ?: return false
+    return endStr > DateUtil.at(last).take(10)
+}
+
+/** 格子内事件条：圆角参数控制跨天连条的视觉衔接 */
+@Composable
+private fun EventBar(
+    color: Color,
+    text: String,
+    roundStart: Boolean,
+    roundEnd: Boolean,
+) {
+    val shape = when {
+        roundStart && roundEnd -> RoundedCornerShape(4.dp)
+        roundStart -> RoundedCornerShape(topStart = 4.dp, bottomStart = 4.dp)
+        roundEnd -> RoundedCornerShape(topEnd = 4.dp, bottomEnd = 4.dp)
+        else -> RoundedCornerShape(0.dp)
+    }
+    Box(
+        Modifier
+            .fillMaxWidth()
+            .background(color.copy(alpha = 0.16f), shape),
+    ) {
+        if (text.isNotBlank()) {
+            Text(
+                text,
+                fontSize = 8.sp,
+                lineHeight = 10.sp,
+                color = color,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.padding(horizontal = 3.dp),
+            )
+        } else {
+            Spacer(Modifier.height(10.dp))
         }
     }
 }

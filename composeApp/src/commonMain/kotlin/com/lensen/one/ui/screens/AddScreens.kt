@@ -229,6 +229,7 @@ fun AddTodoScreen(
     var description by remember { mutableStateOf("") }
     var dateText by remember { mutableStateOf(DateUtil.at(DateUtil.today()).take(10)) }
     var timeText by remember { mutableStateOf("09:00") }
+    var endDateText by remember { mutableStateOf("") }
     var remindOn by remember { mutableStateOf(true) }
     var remindDateText by remember { mutableStateOf(DateUtil.at(DateUtil.today()).take(10)) }
     var remindTimeText by remember { mutableStateOf("09:00") }
@@ -245,8 +246,11 @@ fun AddTodoScreen(
                         throw IllegalStateException("提醒日期格式应为 yyyy-MM-dd")
                 }
                 val occurAt = "${dateText.trim()} ${timeText.trim()}:00"
+                val endAt = endDateText.trim().takeIf { it.isNotBlank() }
+                if (endAt != null && endAt < dateText.trim())
+                    throw IllegalStateException("结束日期不能早于计划日期")
                 val remindAt = if (remindOn) "${remindDateText.trim()} ${remindTimeText.trim()}:00" else null
-                repo.createTodo(title.trim(), description.trim().takeIf { it.isNotBlank() }, occurAt, remindAt)
+                repo.createTodo(title.trim(), description.trim().takeIf { it.isNotBlank() }, occurAt, endAt, remindAt)
                 onDone("待办已保存，到点会提醒你")
             }
         }
@@ -301,6 +305,13 @@ fun AddTodoScreen(
                         singleLine = true,
                     )
                 }
+                OutlinedTextField(
+                    value = endDateText,
+                    onValueChange = { endDateText = it },
+                    label = { Text("结束日期 yyyy-MM-dd（跨天选填，日历上连成一片）") },
+                    modifier = Modifier.fillMaxWidth(),
+                    singleLine = true,
+                )
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     FilterChip(selected = remindOn, onClick = { remindOn = !remindOn }, label = { Text("单独设置提醒时间") })
                     Text(

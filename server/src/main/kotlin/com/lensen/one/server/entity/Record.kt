@@ -40,6 +40,8 @@ class Record {
     var amount: BigDecimal = BigDecimal.ZERO
     /** 发生/计划时间：PENDING 审批中为空，由管理员审批时补 */
     var occurAt: LocalDateTime? = null
+    /** 待办跨天结束时间（null=单日） */
+    var endAt: LocalDateTime? = null
     var remindAt: LocalDateTime? = null
     var reminded: Boolean = false
     /** 计划时间点的提醒是否已发送（与 remindAt 的提醒相互独立） */

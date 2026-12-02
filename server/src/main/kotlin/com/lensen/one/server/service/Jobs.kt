@@ -54,11 +54,14 @@ class Jobs(
         log.info("扫描到提醒：提醒时间 {} 条 / 计划时间 {} 条", dueRemind.size, dueOccur.size)
 
         val allIds = (dueRemind + dueOccur).map { it.id!! }.distinct()
+        if (allIds.isEmpty()) return
         val all = recordMapper.selectBatchIds(allIds).associateBy { it.id!! }
-        val personNames = personMapper.selectBatchIds(all.values.map { it.personId ?: 0 }.filter { it > 0 })
-            .associate { it.id!! to it.name }
-        val channelNames = channelMapper.selectBatchIds(all.values.map { it.channelId ?: 0 }.filter { it > 0 })
-            .associate { it.id!! to it.name }
+        val personIds = all.values.map { it.personId }.filterNotNull().filter { it > 0 }.distinct()
+        val personNames = if (personIds.isEmpty()) emptyMap()
+            else personMapper.selectBatchIds(personIds).associate { it.id!! to it.name }
+        val channelIds = all.values.map { it.channelId }.filterNotNull().filter { it > 0 }.distinct()
+        val channelNames = if (channelIds.isEmpty()) emptyMap()
+            else channelMapper.selectBatchIds(channelIds).associate { it.id!! to it.name }
         val fmt = DateTimeFormatter.ofPattern("MM-dd HH:mm")
 
         for (record in dueRemind) {

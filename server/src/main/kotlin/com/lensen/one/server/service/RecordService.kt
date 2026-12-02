@@ -68,6 +68,8 @@ class RecordService(
                 if (req.title.isNullOrBlank()) throw ApiException(ErrorCode.BAD_REQUEST, "待办需填写名称")
                 record.title = req.title.trim().take(120)
                 record.occurAt = occurAt
+                // 跨天：结束时间不早于计划时间
+                record.endAt = req.endAt?.takeIf { it.isAfter(occurAt) }
                 // 提醒时间可独立设置；不填则默认计划时间
                 record.remindAt = if (occurAt.isAfter(now)) (req.remindAt ?: occurAt) else null
                 record.status = null
@@ -209,12 +211,16 @@ class RecordService(
                 .ge("occur_at", start)
                 .lt("occur_at", end)
         )
+        // 待办：跨天待办只要与本月有交集就返回（occur_at < 月末 AND (end_at 为空时 occur_at >= 月初 OR end_at >= 月初)）
         val todos = recordMapper.selectList(
             QueryWrapper<Record>()
                 .eq("type", RecordType.TODO.name)
                 .eq("member_id", me)
-                .ge("occur_at", start)
                 .lt("occur_at", end)
+                .and { w ->
+                    w.and { q -> q.isNull("end_at").ge("occur_at", start) }
+                        .or { q -> q.ge("end_at", start) }
+                }
         )
         return toViews((bills + todos).sortedWith(compareBy({ it.occurAt }, { it.id })), now())
     }
@@ -233,7 +239,10 @@ class RecordService(
             QueryWrapper<Record>()
                 .eq("type", RecordType.TODO.name)
                 .eq("member_id", me)
-                .gt("occur_at", now)
+                .and { w ->
+                    w.gt("end_at", now)
+                        .or { q -> q.isNull("end_at").gt("occur_at", now) }
+                }
         )
         return toViews((bills + todos).sortedWith(compareBy({ it.occurAt }, { it.id })), now)
     }

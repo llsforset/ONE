@@ -102,12 +102,18 @@ class OneRepository(private val api: ApiClient) {
         ).data ?: throw ApiException(50000, "创建结果为空")
 
     /** 记待办：名称 + 描述 + 计划日期 + 提醒时间，仅自己可见 */
-    suspend fun createTodo(title: String, remark: String?, occurAt: String, remindAt: String?): RecordView =
+    suspend fun createTodo(
+        title: String,
+        remark: String?,
+        occurAt: String,
+        endAt: String?,
+        remindAt: String?,
+    ): RecordView =
         api.post<RecordView, CreateRecordBody>(
             "/api/records",
             CreateRecordBody(
                 type = "TODO", title = title, amount = "0",
-                occurAt = occurAt, remindAt = remindAt, remark = remark,
+                occurAt = occurAt, endAt = endAt, remindAt = remindAt, remark = remark,
             ),
         ).data ?: throw ApiException(50000, "创建结果为空")
 

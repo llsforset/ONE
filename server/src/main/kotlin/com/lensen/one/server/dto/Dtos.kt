@@ -97,6 +97,9 @@ data class RecordRequest(
     val amount: BigDecimal? = null,
     /** 发生/计划时间：成员提交账单时留空（审批时管理员补）；管理员记账与 TODO 必填 */
     val occurAt: LocalDateTime? = null,
+    /** TODO 跨天结束时间（选填，与计划日期连成一片） */
+    @field:Future(message = "结束时间必须是未来时间")
+    val endAt: LocalDateTime? = null,
     /** 未来账的提醒时间；不填则默认为发生时间 */
     @field:Future(message = "提醒时间必须是未来时间")
     val remindAt: LocalDateTime? = null,
@@ -136,6 +139,7 @@ data class RecordView(
     val channelName: String,
     val amount: BigDecimal,
     val occurAt: LocalDateTime?,
+    val endAt: LocalDateTime? = null,
     val remindAt: LocalDateTime?,
     val isFuture: Boolean,
     val remark: String?,
