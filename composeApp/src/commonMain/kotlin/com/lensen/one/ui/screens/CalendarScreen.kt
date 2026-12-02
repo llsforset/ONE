@@ -81,7 +81,7 @@ fun CalendarScreen(
         try {
             records = repo.recordsMonth(DateUtil.monthKey(month))
         } catch (_: Exception) {
-            showMessage("加载月账目失败")
+            showMessage("加载失败")
         }
     }
 

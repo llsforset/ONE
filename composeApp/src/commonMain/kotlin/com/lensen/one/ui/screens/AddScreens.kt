@@ -110,7 +110,7 @@ fun AddBillScreen(
                 if (persons.isNotEmpty()) personId = persons.first().id
             }
         } catch (_: Exception) {
-            showMessage("预设加载失败")
+            showMessage("加载失败")
         }
     }
 

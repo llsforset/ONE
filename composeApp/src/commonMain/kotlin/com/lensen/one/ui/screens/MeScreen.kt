@@ -259,7 +259,7 @@ fun SettingsScreen(
             persons = repo.persons()
             retention = repo.retentionMonths()
         } catch (_: Exception) {
-            showMessage("设置加载失败")
+            showMessage("加载失败")
         }
     }
 

@@ -70,7 +70,7 @@ fun ChatListScreen(
         try {
             conversations = repo.conversations()
         } catch (_: Exception) {
-            showMessage("会话加载失败")
+            showMessage("加载失败")
         }
     }
 
