@@ -20,6 +20,8 @@ import io.ktor.http.contentType
 import io.ktor.serialization.kotlinx.json.json
 import io.ktor.util.reflect.TypeInfo
 import io.ktor.util.reflect.typeInfo
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.encodeToString
 
@@ -38,6 +40,9 @@ class ApiClient(val tokenStore: TokenStore) {
 
     @PublishedApi
     internal val json = Json { ignoreUnknownKeys = true; explicitNulls = false }
+
+    /** 并发 401 时只允许一个协程刷新令牌 */
+    private val refreshMutex = Mutex()
 
     private val client = HttpClient {
         install(ContentNegotiation) { json(json) }
@@ -68,12 +73,15 @@ class ApiClient(val tokenStore: TokenStore) {
         while (true) {
             val response = execute(httpMethod, path, bodyText)
             if (response.status.value == 401 && !retried) {
-                if (tryRefresh()) {
-                    retried = true
-                    continue
+                // 单飞刷新：并发 401 时只有一个协程真正刷新，其余等锁后直接复用新令牌重试
+                refreshMutex.withLock {
+                    if (!tryRefresh()) {
+                        tokenStore.clear()
+                        throw SessionExpiredException()
+                    }
                 }
-                tokenStore.clear()
-                throw SessionExpiredException()
+                retried = true
+                continue
             }
             val envelope = try {
                 response.body<ApiEnvelope<T>>(typeInfo = responseType)
@@ -108,12 +116,14 @@ class ApiClient(val tokenStore: TokenStore) {
                 }
             }
             if (response.status.value == 401 && !retried) {
-                if (tryRefresh()) {
-                    retried = true
-                    continue
+                refreshMutex.withLock {
+                    if (!tryRefresh()) {
+                        tokenStore.clear()
+                        throw SessionExpiredException()
+                    }
                 }
-                tokenStore.clear()
-                throw SessionExpiredException()
+                retried = true
+                continue
             }
             if (response.status.value != 200) throw ApiException(response.status.value, "下载失败")
             return response.body()
@@ -144,12 +154,14 @@ class ApiClient(val tokenStore: TokenStore) {
         while (true) {
             val response = doUpload()
             if (response.status.value == 401 && !retried) {
-                if (tryRefresh()) {
-                    retried = true
-                    continue
+                refreshMutex.withLock {
+                    if (!tryRefresh()) {
+                        tokenStore.clear()
+                        throw SessionExpiredException()
+                    }
                 }
-                tokenStore.clear()
-                throw SessionExpiredException()
+                retried = true
+                continue
             }
             val envelope = try {
                 response.body<ApiEnvelope<UploadView>>()

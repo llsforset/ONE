@@ -133,7 +133,10 @@ private fun MainScreen(
                 MainTab.entries.forEach { t ->
                     NavigationBarItem(
                         selected = tab == t,
-                        onClick = { tab = t },
+                        onClick = {
+                            overlay = null   // 切换时关闭任何覆盖页（设置/聊天详情/表单）
+                            tab = t
+                        },
                         icon = { Icon(t.icon, contentDescription = t.label) },
                         label = { Text(t.label) },
                     )
