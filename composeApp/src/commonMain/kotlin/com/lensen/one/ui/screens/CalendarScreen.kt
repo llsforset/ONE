@@ -46,17 +46,18 @@ import com.lensen.one.data.OneRepository
 import com.lensen.one.data.RecordView
 import com.lensen.one.ui.DateUtil
 import com.lensen.one.ui.RecordCard
+import com.lensen.one.ui.OnePalette
+import com.lensen.one.ui.OneColors
 import com.lensen.one.ui.TodoCard
 import com.lensen.one.ui.formatMoney
 
 // 事件颜色：未结算账目=红、已结算账目=绿、待办=紫
-private val ColorRed = Color(0xFFE53935)
-private val ColorGreen = Color(0xFF43A047)
-private val ColorPurple = Color(0xFF8E24AA)
-private val ColorPurpleLight = ColorPurple.copy(alpha = 0.16f)
+@Composable
+private fun oneColors(): com.lensen.one.ui.OneColors = OnePalette.colors
 
+@Composable
 private fun billColor(r: RecordView): Color =
-    if (r.settlement == "SETTLED") ColorGreen else ColorRed
+    if (r.settlement == "SETTLED") oneColors().billSettled else oneColors().billUnsettled
 
 private fun dateStr(r: RecordView) = r.occurAt?.take(10) ?: ""
 
@@ -178,11 +179,13 @@ fun CalendarScreen(
                                     }
                                     // 跨天待办连条：起始日显示名称，延续段为空条
                                     spanned.forEach { t ->
+                                        val isStart = dateStr(t) == DateUtil.at(date).take(10)
+                                        val isEnd = !continuesAfter(date, t, week)
                                         EventBar(
-                                            color = ColorPurpleLight,
-                                            text = if (dateStr(t) == DateUtil.at(date).take(10)) (t.title ?: "待办") else "",
-                                            roundStart = dateStr(t) == DateUtil.at(date).take(10),
-                                            roundEnd = !continuesAfter(date, t, week),
+                                            color = Color(0xFFEFD9F7),
+                                            text = t.title ?: "待办",
+                                            roundStart = isStart,
+                                            roundEnd = isEnd,
                                         )
                                     }
                                     if (bills.size > 1 || spanned.size > 1) {
@@ -210,7 +213,7 @@ fun CalendarScreen(
             )
             if (dayList.isEmpty()) {
                 Text(
-                    "这一天没有账目与待办",
+                    "当日无详情条目",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.padding(vertical = 12.dp),
@@ -231,16 +234,16 @@ fun CalendarScreen(
             ExtendedFloatingActionButton(
                 onClick = onAddTodo,
                 modifier = Modifier.fillMaxWidth(),
-                containerColor = Color(0xFFEFE4F7),
-                contentColor = ColorPurple,
+                containerColor = oneColors().todoFabContainer,
+                contentColor = oneColors().todo,
                 icon = { Icon(Icons.Outlined.Edit, contentDescription = null) },
                 text = { Text("记代办") },
             )
             ExtendedFloatingActionButton(
                 onClick = onAddBill,
                 modifier = Modifier.fillMaxWidth(),
-                containerColor = ColorGreen.copy(alpha = 0.18f),
-                contentColor = ColorGreen,
+                containerColor = oneColors().billFabContainer,
+                contentColor = oneColors().billFabContent,
                 icon = { Icon(Icons.Outlined.Add, contentDescription = null) },
                 text = { Text("记账") },
             )

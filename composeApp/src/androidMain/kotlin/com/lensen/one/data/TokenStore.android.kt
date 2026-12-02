@@ -27,10 +27,20 @@ actual class TokenStore actual constructor() {
         prefs.edit().clear().apply()
     }
 
+    actual fun readDarkTheme(): Boolean? {
+        if (!prefs.contains(KEY_DARK)) return null
+        return prefs.getBoolean(KEY_DARK, false)
+    }
+
+    actual fun writeDarkTheme(value: Boolean) {
+        prefs.edit().putBoolean(KEY_DARK, value).apply()
+    }
+
     companion object {
         private const val KEY_ACCESS = "access"
         private const val KEY_REFRESH = "refresh"
         private const val KEY_BASE_URL = "baseUrl"
+        private const val KEY_DARK = "darkTheme"
 
         /** Android Application 上下文，由 MainActivity 注入 */
         @Volatile

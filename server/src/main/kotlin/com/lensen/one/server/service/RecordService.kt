@@ -343,6 +343,7 @@ class RecordService(
                 channelName = if (viewerIsAdmin) (r.channelId?.let { channelNames[it] } ?: "-") else "",
                 amount = r.amount,
                 occurAt = r.occurAt,
+                endAt = r.endAt,
                 remindAt = r.remindAt,
                 isFuture = r.occurAt?.isAfter(now) == true,
                 remark = r.remark,

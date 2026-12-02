@@ -102,8 +102,8 @@ fun TagText(text: String, color: Color = MaterialTheme.colorScheme.primary) {
 fun StatusBadge(status: String?) {
     val (text, color) = when (status) {
         "PENDING" -> "待审核" to Color(0xFFEF6C00)
-        "APPROVED" -> "已通过" to Color(0xFF2E7D32)
-        "REJECTED" -> "已驳回" to Color(0xFFB3261E)
+        "APPROVED" -> "已审核" to OnePalette.colors.billSettled
+        "REJECTED" -> "已驳回" to MaterialTheme.colorScheme.error
         else -> return
     }
     Surface(color = color.copy(alpha = 0.12f), shape = RoundedCornerShape(6.dp)) {
@@ -119,7 +119,8 @@ fun StatusBadge(status: String?) {
 /** 类型徽章：账单 / 待办 */
 @Composable
 fun TypeBadge(type: String) {
-    val (text, color) = if (type == "TODO") "待办" to Color(0xFF6A1B9A) else "账单" to Color(0xFF006A60)
+    val one = OnePalette.colors
+    val (text, color) = if (type == "TODO") "待办" to one.todo else "账单" to one.billUnsettled
     Surface(color = color.copy(alpha = 0.12f), shape = RoundedCornerShape(6.dp)) {
         Text(
             text,
@@ -129,8 +130,6 @@ fun TypeBadge(type: String) {
         )
     }
 }
-
-private val ColorPurple = Color(0xFF8E24AA)
 
 fun formatMoney(v: Double): String {
     val cents = (v * 100).toInt()
@@ -147,7 +146,7 @@ fun RecordCard(record: RecordView, trailing: (@Composable () -> Unit)? = null) {
             Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     TypeBadge(record.type)
-                    if (record.channelName.isNotBlank()) TagText(record.channelName, Color(0xFF00695C))
+                    if (record.channelName.isNotBlank()) TagText(record.channelName, MaterialTheme.colorScheme.primary)
                 }
                 Text(
                     text = record.personName,
@@ -190,7 +189,7 @@ fun TodoCard(record: RecordView, trailing: (@Composable () -> Unit)? = null) {
             Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     TypeBadge(record.type)
-                    if (record.isFuture) TagText("未到计划时间", Color(0xFF8E24AA))
+                    if (record.isFuture) TagText("进行中/未来", OnePalette.colors.todo)
                 }
                 Text(
                     text = record.title ?: "待办",
@@ -208,7 +207,7 @@ fun TodoCard(record: RecordView, trailing: (@Composable () -> Unit)? = null) {
             }
             Column(horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 if (record.remindAt != null) {
-                    Text("已设提醒", style = MaterialTheme.typography.labelSmall, color = ColorPurple)
+                    Text("已设提醒", style = MaterialTheme.typography.labelSmall, color = OnePalette.colors.todo)
                 }
                 trailing?.invoke()
             }
@@ -220,8 +219,8 @@ fun TodoCard(record: RecordView, trailing: (@Composable () -> Unit)? = null) {
 @Composable
 fun SettlementBadge(settlement: String?) {
     val (text, color) = when (settlement) {
-        "SETTLED" -> "已结算" to Color(0xFF2E7D32)
-        "UNSETTLED" -> "未结算" to Color(0xFFE53935)
+        "SETTLED" -> "已结算" to OnePalette.colors.billSettled
+        "UNSETTLED" -> "未结算" to OnePalette.colors.billUnsettled
         else -> return
     }
     Surface(color = color.copy(alpha = 0.12f), shape = RoundedCornerShape(6.dp)) {

@@ -11,4 +11,7 @@ expect class TokenStore() {
     fun read(): StoredSession?
     fun write(session: StoredSession)
     fun clear()
+    /** 深色模式偏好：null=未设置 */
+    fun readDarkTheme(): Boolean?
+    fun writeDarkTheme(value: Boolean)
 }

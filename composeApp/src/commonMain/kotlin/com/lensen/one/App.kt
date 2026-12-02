@@ -47,8 +47,9 @@ import kotlinx.coroutines.launch
 
 @Composable
 fun App() {
-    OneTheme {
-        val tokenStore = remember { TokenStore() }
+    val tokenStore = remember { TokenStore() }
+    var darkMode by remember { mutableStateOf(tokenStore.readDarkTheme() ?: false) }
+    OneTheme(darkTheme = darkMode) {
         val repo = remember { OneRepository(ApiClient(tokenStore)) }
         var member by remember { mutableStateOf<MemberInfo?>(null) }
         var booting by remember { mutableStateOf(true) }
@@ -74,6 +75,11 @@ fun App() {
             else -> MainScreen(
                 repo = repo,
                 member = member!!,
+                darkMode = darkMode,
+                onThemeChanged = { v ->
+                    darkMode = v
+                    tokenStore.writeDarkTheme(v)
+                },
                 onLogout = {
                     tokenStore.clear()
                     member = null
@@ -104,6 +110,8 @@ private sealed interface Overlay {
 private fun MainScreen(
     repo: OneRepository,
     member: MemberInfo,
+    darkMode: Boolean,
+    onThemeChanged: (Boolean) -> Unit,
     onLogout: () -> Unit,
     onMemberUpdated: (MemberInfo) -> Unit,
 ) {
@@ -214,12 +222,14 @@ private fun MainScreen(
                 Overlay.Settings -> SettingsScreen(
                     repo = repo,
                     member = member,
+                    darkMode = darkMode,
                     onClose = { overlay = null },
                     setBusy = { busy = it },
                     showMessage = { showMessage(it) },
                     onSessionExpired = onLogout,
                     onLogout = onLogout,
                     onChanged = { refreshTick++ },
+                    onThemeChanged = onThemeChanged,
                 )
             }
 

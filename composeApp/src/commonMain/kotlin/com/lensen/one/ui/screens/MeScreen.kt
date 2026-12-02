@@ -217,12 +217,14 @@ fun SettingsRow(text: String, onClick: () -> Unit) {
 fun SettingsScreen(
     repo: OneRepository,
     member: MemberInfo,
+    darkMode: Boolean,
     onClose: () -> Unit,
     setBusy: (Boolean) -> Unit,
     showMessage: (String) -> Unit,
     onSessionExpired: () -> Unit,
     onLogout: () -> Unit,
     onChanged: () -> Unit,
+    onThemeChanged: (Boolean) -> Unit = {},
 ) {
     val isAdmin = member.role == "ADMIN"
     var members by remember { mutableStateOf<List<MemberBrief>>(emptyList()) }
@@ -279,6 +281,19 @@ fun SettingsScreen(
                     Text("设置", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
                 }
             }
+
+        item { SettingsSection("通用") }
+        item {
+            Row(
+                Modifier.fillMaxWidth().padding(horizontal = 16.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Text("深色模式", style = MaterialTheme.typography.bodyLarge)
+                Switch(checked = darkMode, onCheckedChange = { onThemeChanged(it) })
+            }
+            HorizontalDivider(modifier = Modifier.padding(horizontal = 16.dp))
+        }
 
         if (isAdmin) {
             item { SettingsSection("用户管理（新增 / 角色调整）") }
