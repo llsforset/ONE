@@ -36,6 +36,8 @@ data class OneColors(
     val billUnsettled: Color,
     // 已结算账单（绿）
     val billSettled: Color,
+    // 账单还款日（琥珀）
+    val billRepay: Color,
     // 待办（紫）
     val todo: Color,
     // 事件条文字（同底色上保证对比度）
@@ -53,6 +55,7 @@ data class OneColors(
 private val LightOneColors = OneColors(
     billUnsettled = Color(0xFFE53935),
     billSettled = Color(0xFF43A047),
+    billRepay = Color(0xFFEF8F00),
     todo = Color(0xFF8E24AA),
     eventText = Color(0xFF1C1B1F),
     todoFabContainer = Color(0xFFEFE4F7),
@@ -65,6 +68,7 @@ private val LightOneColors = OneColors(
 private val DarkOneColors = OneColors(
     billUnsettled = Color(0xFFEF5350),
     billSettled = Color(0xFF66BB6A),
+    billRepay = Color(0xFFFFB74D),
     todo = Color(0xFFCE93D8),
     eventText = Color(0xFFE3E2E6),
     todoFabContainer = Color(0xFF3C2A46),

@@ -81,48 +81,68 @@ class OneRepository(private val api: ApiClient) {
     suspend fun recordsMine(): List<RecordView> =
         api.get<List<RecordView>>("/api/records?mine=true").data.orEmpty()
 
-    /** 提交账单审核：渠道 + 金额 + 截图；这笔账自动归属提交人账号，日期由管理员审核时确定 */
-    suspend fun submitBill(channelId: Long, amount: String, imagePath: String): RecordView =
+    /** 提交账单审核：渠道 + 金额 + 转账日期（截图选填）；这笔账自动归属提交人账号，还款时间由管理员审批时填写 */
+    suspend fun submitBill(channelId: Long, amount: String, occurAt: String, imagePath: String?): RecordView =
         api.post<RecordView, CreateRecordBody>(
             "/api/records",
-            CreateRecordBody(type = "BILL", channelId = channelId, amount = amount, imagePath = imagePath),
+            CreateRecordBody(
+                type = "BILL", channelId = channelId, amount = amount, occurAt = occurAt,
+                imagePath = imagePath?.takeIf { it.isNotBlank() },
+            ),
         ).data ?: throw ApiException(50000, "创建结果为空")
 
-    /** 管理员直接添加账单：指定关联账号与发生日期，无需审核直接生效 */
-    suspend fun addBillDirect(relatedMemberId: Long, channelId: Long, amount: String, occurAt: String, imagePath: String): RecordView =
+    /** 管理员直接添加账单：关联人（已有账号或手写姓名）+ 渠道 + 金额 + 转账时间 + 还款时间，无需审核直接生效 */
+    suspend fun addBillDirect(
+        relatedMemberId: Long?,
+        personName: String?,
+        channelId: Long,
+        amount: String,
+        occurAt: String,
+        repayAt: String,
+        imagePath: String?,
+    ): RecordView =
         api.post<RecordView, CreateRecordBody>(
             "/api/records",
             CreateRecordBody(
                 type = "BILL",
                 channelId = channelId,
                 relatedMemberId = relatedMemberId,
+                personName = personName?.trim()?.takeIf { it.isNotEmpty() && relatedMemberId == null },
                 amount = amount,
                 occurAt = occurAt,
-                imagePath = imagePath,
+                repayAt = repayAt,
+                imagePath = imagePath?.takeIf { it.isNotBlank() },
             ),
         ).data ?: throw ApiException(50000, "创建结果为空")
 
-    /** 记待办：名称 + 描述 + 计划日期 + 提醒时间，仅自己可见 */
+    /** 记待办：名称 + 描述 + 开始/结束日期 + 提醒时间 + 备注，仅自己可见 */
     suspend fun createTodo(
         title: String,
         remark: String?,
         occurAt: String,
         endAt: String?,
         remindAt: String?,
+        note: String?,
     ): RecordView =
         api.post<RecordView, CreateRecordBody>(
             "/api/records",
             CreateRecordBody(
-                type = "TODO", title = title, amount = "0",
+                type = "TODO", title = title,
                 occurAt = occurAt, endAt = endAt, remindAt = remindAt, remark = remark,
+                note = note?.trim()?.takeIf { it.isNotEmpty() },
             ),
         ).data ?: throw ApiException(50000, "创建结果为空")
 
-    /** 审批通过：管理员敲定日期（可修正渠道、金额）；人物沿用提交时绑定的账号 */
-    suspend fun approve(id: Long, occurAt: String, channelId: Long, amount: String?): RecordView =
+    /** 审批通过：管理员填写还款时间，可修正转账时间、渠道、金额；关联人沿用提交时绑定的账号 */
+    suspend fun approve(id: Long, occurAt: String?, repayAt: String, channelId: Long, amount: String?): RecordView =
         api.post<RecordView, ApproveBody>(
             "/api/records/$id/approve",
-            ApproveBody(occurAt = occurAt, channelId = channelId, amount = amount?.takeIf { it.isNotBlank() }),
+            ApproveBody(
+                occurAt = occurAt?.takeIf { it.isNotBlank() },
+                repayAt = repayAt,
+                channelId = channelId,
+                amount = amount?.takeIf { it.isNotBlank() },
+            ),
         ).data ?: throw ApiException(50000, "审批结果为空")
 
     suspend fun reject(id: Long, reason: String): RecordView =

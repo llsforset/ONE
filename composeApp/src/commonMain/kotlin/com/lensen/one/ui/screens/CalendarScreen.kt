@@ -57,12 +57,15 @@ import com.lensen.one.ui.formatMoney
 import com.lensen.one.ui.loadOr
 import kotlinx.datetime.LocalDate
 
-// 事件颜色：未结算账目=红、已结算账目=绿（随深浅主题），待办横条=紫
+// 事件颜色：未结算账目=红、已结算账目=绿、还款日=琥珀（随深浅主题），待办横条=紫
 @Composable
 private fun colorBillUnsettled() = OnePalette.colors.billUnsettled
 
 @Composable
 private fun colorBillSettled() = OnePalette.colors.billSettled
+
+@Composable
+private fun colorBillRepay() = OnePalette.colors.billRepay
 
 @Composable
 private fun colorTodoBar() = Color(0xFFB65CD6)
@@ -90,7 +93,7 @@ private fun rowHeightFor(lanes: Int): Dp =
 
 /**
  * 日历（苹果日历式）：事件横条直接画在行画布上。
- * - 账单：红（未结算）/ 绿（已结算），显示金额
+ * - 账单：转账日一条（红=未结算 / 绿=已结算，显示金额），还款日再一条（琥珀，显示「还款」）
  * - 待办：紫色横条显示名称；跨天待办连成一条直线
  * - 事件按天找空位逐行紧挨堆叠，不留空行
  * - 点格子查看下方「详情条目」；右下角双入口：记代办 / 账目审核
@@ -120,11 +123,20 @@ fun CalendarScreen(
         val end = r.endAt?.take(10)
         return start == prefix || (end != null && prefix > start && prefix <= end)
     }
-    fun recordsOn(date: kotlinx.datetime.LocalDate): List<RecordView> {
+    fun recordsOn(date: LocalDate): List<DayItem> {
         val prefix = DateUtil.at(date).take(10)
-        val bills = records.filter { it.occurAt?.startsWith(prefix) == true && it.type == "BILL" }
-        val todos = records.filter { it.type == "TODO" && coversDay(it, prefix) }
-        return bills + todos
+        val items = mutableListOf<DayItem>()
+        records.forEach { r ->
+            if (r.type == "BILL") {
+                if (r.occurAt?.startsWith(prefix) == true) items.add(DayItem(r, repay = false))
+                if (r.repayAt?.startsWith(prefix) == true) items.add(DayItem(r, repay = true))
+            } else if (coversDay(r, prefix)) {
+                items.add(DayItem(r, repay = false))
+            }
+        }
+        // 按当天时间先后排列
+        fun timeOf(item: DayItem) = (if (item.repay) item.record.repayAt else item.record.occurAt) ?: ""
+        return items.sortedWith(compareBy<DayItem> { timeOf(it) }.thenBy { it.record.id })
     }
 
     val weeks = remember(month) { DateUtil.monthGrid(month).chunked(7) }
@@ -188,8 +200,8 @@ fun CalendarScreen(
                 )
             } else {
                 LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    items(dayList, key = { it.id }) {
-                        if (it.type == "TODO") TodoCard(it) else RecordCard(it)
+                    items(dayList, key = { it.key }) {
+                        if (it.record.type == "TODO") TodoCard(it.record) else RecordCard(it.record, repayment = it.repay)
                     }
                 }
             }
@@ -221,6 +233,11 @@ fun CalendarScreen(
     }
 }
 
+/** 「详情条目」里的一行：同一笔账单在转账日与还款日各一条，key 不能重复 */
+private class DayItem(val record: RecordView, val repay: Boolean) {
+    val key = "${record.id}-${if (repay) "repay" else "occur"}"
+}
+
 /** 周内一条事件横条（已裁剪到本周范围内） */
 private class WeekEvent(
     val record: RecordView,
@@ -228,6 +245,8 @@ private class WeekEvent(
     val endIdx: Int, // 本周内结束天（含）
     val trueStart: Boolean, // 真实起点在本周
     val trueEnd: Boolean, // 真实终点在本周
+    /** 账单还款日的那一条 */
+    val repay: Boolean = false,
 ) {
     val isBill = record.type == "BILL"
     val isSpan = record.endAt != null
@@ -236,21 +255,35 @@ private class WeekEvent(
 /**
  * 周行排布：每条事件放进它覆盖的日子里第一个空着的行，
  * 所以任何一天的事件都是从第一行起紧挨着往下排，中间不会留空行。
- * 默认账单在上、待办紧挨其下；账单多到把跨天条压到最后一行（maxLanes）时，跨天条改放第一行。
+ * 账单在转账日与还款日各占一条；默认账单在上、待办紧挨其下；
+ * 账单多到把跨天条压到最后一行（maxLanes）时，跨天条改放第一行。
  */
 private fun layoutWeek(
     week: List<LocalDate?>,
     records: List<RecordView>,
     maxLanes: Int,
 ): List<Pair<WeekEvent, Int>> {
-    val firstDate = week.firstOrNull { it != null } ?: return emptyList()
-    val lastDate = week.lastOrNull { it != null } ?: return emptyList()
-    val base = firstDate.toEpochDays()
+    // 月初那一周前面是上月的空位：列基准必须是周一，否则整周事件左移一格
+    val leadNulls = week.indexOfFirst { it != null }.takeIf { it >= 0 } ?: return emptyList()
+    val firstDate = week[leadNulls]!!
+    val lastDate = week.filterNotNull().last()
+    val base = firstDate.toEpochDays() - leadNulls
 
     val bills = mutableListOf<WeekEvent>()
     val spans = mutableListOf<WeekEvent>()
     val singles = mutableListOf<WeekEvent>()
     for (r in records) {
+        if (r.type == "BILL") {
+            val occurDate = r.occurAt?.take(10)?.let { LocalDate.parse(it) } ?: continue
+            val repayDate = r.repayAt?.take(10)?.let { LocalDate.parse(it) }
+            val dates = listOf(occurDate to false) + (repayDate?.let { listOf(it to true) } ?: emptyList())
+            for ((date, repay) in dates) {
+                if (date < firstDate || date > lastDate) continue
+                val idx = (date.toEpochDays() - base).toInt()
+                bills.add(WeekEvent(r, idx, idx, true, true, repay))
+            }
+            continue
+        }
         val occurDate = r.occurAt?.take(10)?.let { LocalDate.parse(it) } ?: continue
         val endDate = r.endAt?.take(10)?.let { LocalDate.parse(it) } ?: occurDate
         if (endDate < firstDate || occurDate > lastDate) continue
@@ -262,12 +295,15 @@ private fun layoutWeek(
             trueEnd = endDate <= lastDate,
         )
         when {
-            ev.isBill -> bills.add(ev)
             ev.isSpan -> spans.add(ev)
             else -> singles.add(ev)
         }
     }
-    val byStart = compareBy<WeekEvent> { it.startIdx }.thenBy { it.endIdx }
+    val byStart = compareBy<WeekEvent> { it.startIdx }
+        .thenBy { it.endIdx }
+        // 同一天：转账条排在还款条之前，各自再按时间先后
+        .thenBy { it.repay }
+        .thenBy { if (it.repay) it.record.repayAt ?: "" else it.record.occurAt ?: "" }
     bills.sortWith(byStart)
     spans.sortWith(byStart)
     singles.sortWith(byStart)
@@ -359,8 +395,12 @@ private fun WeekRow(
                 else -> RoundedCornerShape(0.dp)
             }
             val barColor = if (ev.isBill) {
-                (if (ev.record.settlement == "SETTLED") colorBillSettled() else colorBillUnsettled())
-                    .copy(alpha = OnePalette.colors.eventBarAlpha)
+                val base = when {
+                    ev.record.settlement == "SETTLED" -> colorBillSettled()
+                    ev.repay -> colorBillRepay()
+                    else -> colorBillUnsettled()
+                }
+                base.copy(alpha = OnePalette.colors.eventBarAlpha)
             } else {
                 colorTodoBar().copy(alpha = OnePalette.colors.eventBarAlpha)
             }
@@ -392,7 +432,11 @@ private fun WeekRow(
                             )
                         }
                         Text(
-                            text = if (ev.isBill) "¥${formatMoney(ev.record.amount)}" else (ev.record.title ?: "待办"),
+                            text = when {
+                                !ev.isBill -> ev.record.title ?: "待办"
+                                ev.repay -> "还款"
+                                else -> "¥${formatMoney(ev.record.amount)}"
+                            },
                             fontSize = 8.sp,
                             lineHeight = 10.sp,
                             color = Color.White,
@@ -404,19 +448,23 @@ private fun WeekRow(
             }
         }
 
-        // 超出可显示行数时的数量提示
-        val hidden = placed.count { it.second >= maxLanes }
-        if (hidden > 0) {
-            Text(
-                "+$hidden",
-                fontSize = 9.sp,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier
-                    .align(Alignment.BottomEnd)
-                    .padding(end = 4.dp, bottom = 2.dp)
-                    .background(MaterialTheme.colorScheme.surface, CircleShape)
-                    .padding(horizontal = 4.dp),
-            )
-        }
+        // 超出可显示行数的事件：在所属格子右上角显示数量
+        placed.filter { it.second >= maxLanes }
+            .groupBy { it.first.startIdx }
+            .forEach { (idx, hidden) ->
+                Box(
+                    modifier = Modifier.offset(x = cellW * idx, y = 1.dp).width(cellW).padding(end = 4.dp),
+                    contentAlignment = Alignment.TopEnd,
+                ) {
+                    Text(
+                        "+${hidden.size}",
+                        fontSize = 9.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier
+                            .background(MaterialTheme.colorScheme.surface, CircleShape)
+                            .padding(horizontal = 4.dp),
+                    )
+                }
+            }
     }
 }

@@ -12,14 +12,17 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material3.Button
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.ExposedDropdownMenuAnchorType
+import androidx.compose.material3.ExposedDropdownMenuBox
+import androidx.compose.material3.ExposedDropdownMenuDefaults
 import androidx.compose.material3.FilterChip
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -65,16 +68,39 @@ private fun FormHeader(title: String, onClose: () -> Unit) {
     }
 }
 
+/** 日期快捷项（相对今天），点选后写入日期 */
 @Composable
-private fun DateQuickChips(onPick: (LocalDate) -> Unit) {
+private fun DateQuickChips(
+    options: List<Pair<String, Int>> = listOf("今天" to 0, "明天" to 1, "后天" to 2, "一周后" to 7),
+    onPick: (LocalDate) -> Unit,
+) {
     Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-        listOf("今天" to 0, "明天" to 1, "后天" to 2, "一周后" to 7).forEach { (label, offset) ->
+        options.forEach { (label, offset) ->
             FilterChip(
                 selected = false,
                 onClick = { onPick(DateUtil.today().plus(offset, DateTimeUnit.DAY)) },
                 label = { Text(label) },
             )
         }
+    }
+}
+
+/** 账单的转账时间通常就是最近几天 */
+private val BillDateChips = listOf("今天" to 0, "昨天" to -1, "前天" to -2)
+
+/** 日期 + 时间两个选择框并排 */
+@Composable
+private fun DateTimeRow(
+    date: LocalDate?,
+    hour: Int,
+    minute: Int,
+    onDate: (LocalDate) -> Unit,
+    onTime: (Int, Int) -> Unit,
+    placeholder: String = "请选择",
+) {
+    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        DateField("日期", date, onDate, Modifier.weight(1f), placeholder)
+        TimeField(label = "时间", hour = hour, minute = minute, onChange = onTime, modifier = Modifier.weight(1f))
     }
 }
 
@@ -89,9 +115,10 @@ private fun formatSize(bytes: Int): String = when {
 }
 
 /**
- * 账目：
- * - 提交审核（所有人）：渠道 + 金额 + 转账截图（必填）；这笔账自动归属提交人的账号，日期由管理员审核时确定
- * - 直接添加（仅管理员）：在「提交审核」下方，需指定关联账号与发生日期，无需审核直接生效
+ * 账目，按角色分成两个视图：
+ * - 普通用户：渠道 + 金额 + 转账日期（默认当前时刻）+ 转账截图（选填）→ 提交审核；
+ *   这笔账自动归属提交人的账号，还款时间由管理员审批时填写
+ * - 管理员：关联人（选已有账号或直接手写）+ 渠道 + 金额 + 转账时间 + 还款时间 + 转账截图（选填）→ 直接添加
  */
 @Composable
 fun AddBillScreen(
@@ -111,10 +138,17 @@ fun AddBillScreen(
     var imageBytes by remember { mutableStateOf<ByteArray?>(null) }
     var imageName by remember { mutableStateOf<String?>(null) }
     var imageMime by remember { mutableStateOf<String?>(null) }
-    var relatedMemberId by remember { mutableStateOf<Long?>(null) }
+    // 转账时间：默认当前时刻
     var occurDate by remember { mutableStateOf(DateUtil.today()) }
     var occurHour by remember { mutableIntStateOf(currentHour()) }
     var occurMinute by remember { mutableIntStateOf(currentMinute()) }
+    // 管理员专用：关联人 + 还款时间
+    var personText by remember { mutableStateOf("") }
+    var relatedMemberId by remember { mutableStateOf<Long?>(null) }
+    var personExpanded by remember { mutableStateOf(false) }
+    var repayDate by remember { mutableStateOf<LocalDate?>(null) }
+    var repayHour by remember { mutableIntStateOf(12) }
+    var repayMinute by remember { mutableIntStateOf(0) }
     val scope = rememberCoroutineScope()
 
     val pickImage = rememberImagePicker { bytes, mime, name ->
@@ -133,20 +167,29 @@ fun AddBillScreen(
     val amount = amountText.trim()
     val amountValid = Regex("^\\d{1,10}(\\.\\d{1,2})?$").matches(amount) && (amount.toDoubleOrNull() ?: 0.0) > 0
 
-    /** direct=false 提交审核；direct=true（管理员）直接添加 */
-    fun submit(direct: Boolean) {
+    fun submit() {
         scope.launch {
             safeCall(setBusy, showMessage, onSessionExpired) {
                 if (!amountValid) throw IllegalStateException("金额需为大于 0 的数字，最多两位小数")
                 val cid = channelId ?: throw IllegalStateException("请选择渠道")
-                val bytes = imageBytes ?: throw IllegalStateException("请上传转账截图")
-                val upload = repo.uploadImage(bytes, imageName ?: "shot.png", imageMime ?: "image/png")
-                if (direct) {
-                    val related = relatedMemberId ?: throw IllegalStateException("请选择关联账号")
-                    repo.addBillDirect(related, cid, amount, DateUtil.at(occurDate, occurHour, occurMinute), upload.path)
+                val occurAt = DateUtil.at(occurDate, occurHour, occurMinute)
+                // 截图选填
+                val imagePath = imageBytes?.let {
+                    repo.uploadImage(it, imageName ?: "shot.png", imageMime ?: "image/png").path
+                }
+                if (isAdmin) {
+                    val name = personText.trim()
+                    if (relatedMemberId == null && name.isEmpty()) throw IllegalStateException("请选择或填写关联人")
+                    val repayAt = DateUtil.at(
+                        repayDate ?: throw IllegalStateException("请选择还款时间"),
+                        repayHour,
+                        repayMinute,
+                    )
+                    if (repayAt < occurAt) throw IllegalStateException("还款时间不能早于转账时间")
+                    repo.addBillDirect(relatedMemberId, name, cid, amount, occurAt, repayAt, imagePath)
                     onDone("已添加")
                 } else {
-                    repo.submitBill(cid, amount, upload.path)
+                    repo.submitBill(cid, amount, occurAt, imagePath)
                     onDone("已提交审核，通过后记入日历")
                 }
             }
@@ -160,6 +203,26 @@ fun AddBillScreen(
                 modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState()).imePadding().padding(16.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
+                if (isAdmin) {
+                    PersonCombo(
+                        accounts = accounts,
+                        text = personText,
+                        selectedId = relatedMemberId,
+                        expanded = personExpanded,
+                        onTextChange = {
+                            personText = it
+                            relatedMemberId = null
+                            personExpanded = true
+                        },
+                        onExpandedChange = { personExpanded = it },
+                        onSelect = {
+                            personText = it.displayName
+                            relatedMemberId = it.id
+                            personExpanded = false
+                        },
+                    )
+                }
+
                 DropdownField("渠道", channels.map { it.id to it.name }, channelId) { channelId = it }
 
                 OutlinedTextField(
@@ -174,6 +237,33 @@ fun AddBillScreen(
                     },
                 )
 
+                Text(if (isAdmin) "转账时间" else "转账日期", style = MaterialTheme.typography.labelLarge)
+                DateQuickChips(BillDateChips) { occurDate = it }
+                DateTimeRow(
+                    date = occurDate,
+                    hour = occurHour,
+                    minute = occurMinute,
+                    onDate = { occurDate = it },
+                    onTime = { hour, minute ->
+                        occurHour = hour
+                        occurMinute = minute
+                    },
+                )
+
+                if (isAdmin) {
+                    Text("还款时间", style = MaterialTheme.typography.labelLarge)
+                    DateTimeRow(
+                        date = repayDate,
+                        hour = repayHour,
+                        minute = repayMinute,
+                        onDate = { repayDate = it },
+                        onTime = { hour, minute ->
+                            repayHour = hour
+                            repayMinute = minute
+                        },
+                    )
+                }
+
                 Text("转账截图", style = MaterialTheme.typography.labelLarge)
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     OutlinedButton(onClick = { pickImage() }) {
@@ -182,45 +272,15 @@ fun AddBillScreen(
                         Text(if (imageBytes == null) "选择截图" else "重新选择")
                     }
                     Text(
-                        text = imageBytes?.let { "已选择 · ${formatSize(it.size)}" } ?: "必填",
+                        text = imageBytes?.let { "已选择 · ${formatSize(it.size)}" } ?: "选填",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         maxLines = 1,
                     )
                 }
 
-                Button(onClick = { submit(direct = false) }, modifier = Modifier.fillMaxWidth().height(48.dp)) {
-                    Text("提交审核")
-                }
-
-                if (isAdmin) {
-                    Spacer(Modifier.height(4.dp))
-                    HorizontalDivider()
-                    Text("直接添加", style = MaterialTheme.typography.labelLarge)
-                    DropdownField(
-                        label = "关联账号",
-                        options = accounts.map { it.id to "${it.displayName}（${it.username}）" },
-                        selectedId = relatedMemberId,
-                        onSelect = { relatedMemberId = it },
-                    )
-                    Text("发生日期", style = MaterialTheme.typography.labelLarge)
-                    DateQuickChips { occurDate = it }
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        DateField("日期", occurDate, { occurDate = it }, Modifier.weight(1f))
-                        TimeField(
-                            label = "时间",
-                            hour = occurHour,
-                            minute = occurMinute,
-                            onChange = { hour, minute ->
-                                occurHour = hour
-                                occurMinute = minute
-                            },
-                            modifier = Modifier.weight(1f),
-                        )
-                    }
-                    OutlinedButton(onClick = { submit(direct = true) }, modifier = Modifier.fillMaxWidth().height(48.dp)) {
-                        Text("直接添加")
-                    }
+                Button(onClick = { submit() }, modifier = Modifier.fillMaxWidth().height(48.dp)) {
+                    Text(if (isAdmin) "直接添加" else "提交审核")
                 }
                 Spacer(Modifier.height(24.dp))
             }
@@ -228,8 +288,62 @@ fun AddBillScreen(
     }
 }
 
+/** 关联人：可选已有账号，也可直接手写姓名；输入时按昵称/用户名过滤 */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun PersonCombo(
+    accounts: List<MemberBrief>,
+    text: String,
+    selectedId: Long?,
+    expanded: Boolean,
+    onTextChange: (String) -> Unit,
+    onExpandedChange: (Boolean) -> Unit,
+    onSelect: (MemberBrief) -> Unit,
+) {
+    val keyword = text.trim()
+    val matches = accounts.filter {
+        keyword.isEmpty() || it.displayName.contains(keyword, ignoreCase = true) || it.username.contains(keyword, ignoreCase = true)
+    }
+    // 没有匹配的账号时不弹菜单，输入的姓名会作为手写关联人
+    val menuExpanded = expanded && matches.isNotEmpty()
+    ExposedDropdownMenuBox(
+        expanded = menuExpanded,
+        onExpandedChange = onExpandedChange,
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        OutlinedTextField(
+            value = text,
+            onValueChange = onTextChange,
+            label = { Text("关联人") },
+            placeholder = { Text("选择账号，或直接输入姓名") },
+            singleLine = true,
+            trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(expanded = menuExpanded) },
+            colors = ExposedDropdownMenuDefaults.outlinedTextFieldColors(),
+            modifier = Modifier
+                .menuAnchor(ExposedDropdownMenuAnchorType.PrimaryEditable)
+                .fillMaxWidth(),
+        )
+        ExposedDropdownMenu(
+            expanded = menuExpanded,
+            onDismissRequest = { onExpandedChange(false) },
+        ) {
+            matches.forEach { m ->
+                DropdownMenuItem(
+                    text = {
+                        Column {
+                            Text(m.displayName)
+                            Text(m.username, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                    },
+                    onClick = { onSelect(m) },
+                )
+            }
+        }
+    }
+}
+
 /**
- * 记代办：名称 + 描述 + 开始日期 + 结束日期（选填，跨天时日历上连成一片）+ 提醒时间。
+ * 记代办：名称 + 描述 + 开始日期 + 结束日期（选填，跨天时日历上连成一片）+ 备注（选填）+ 提醒时间。
  * 仅自己可见，永久保存。
  */
 @Composable
@@ -243,17 +357,32 @@ fun AddTodoScreen(
 ) {
     var title by remember { mutableStateOf("") }
     var description by remember { mutableStateOf("") }
+    // 开始时间默认当前时刻（写死 09:00 的话过了早上九点就存不了）
     var startDate by remember { mutableStateOf(DateUtil.today()) }
-    var startHour by remember { mutableIntStateOf(9) }
-    var startMinute by remember { mutableIntStateOf(0) }
+    var startHour by remember { mutableIntStateOf(currentHour()) }
+    var startMinute by remember { mutableIntStateOf(currentMinute()) }
     var endDate by remember { mutableStateOf<LocalDate?>(null) }
     var endHour by remember { mutableIntStateOf(18) }
     var endMinute by remember { mutableIntStateOf(0) }
+    var note by remember { mutableStateOf("") }
     var remindOn by remember { mutableStateOf(true) }
+    // 提醒时间默认跟随开始时间，单独改过之后才固定
     var remindDate by remember { mutableStateOf(DateUtil.today()) }
-    var remindHour by remember { mutableIntStateOf(9) }
-    var remindMinute by remember { mutableIntStateOf(0) }
+    var remindHour by remember { mutableIntStateOf(currentHour()) }
+    var remindMinute by remember { mutableIntStateOf(currentMinute()) }
+    var remindCustomized by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
+
+    fun setStart(date: LocalDate = startDate, hour: Int = startHour, minute: Int = startMinute) {
+        startDate = date
+        startHour = hour
+        startMinute = minute
+        if (!remindCustomized) {
+            remindDate = date
+            remindHour = hour
+            remindMinute = minute
+        }
+    }
 
     fun submit() {
         scope.launch {
@@ -262,8 +391,19 @@ fun AddTodoScreen(
                 val occurAt = DateUtil.at(startDate, startHour, startMinute)
                 val endAt = endDate?.let { DateUtil.at(it, endHour, endMinute) }
                 if (endAt != null && endAt <= occurAt) throw IllegalStateException("结束时间需晚于开始时间")
-                val remindAt = if (remindOn) DateUtil.at(remindDate, remindHour, remindMinute) else null
-                repo.createTodo(title.trim(), description.trim().takeIf { it.isNotBlank() }, occurAt, endAt, remindAt)
+                // 提醒时间必须在未来：整件待办都已经过去就不再提醒，否则提示改时间
+                val now = DateUtil.nowDateTimeString()
+                val picked = if (remindOn) DateUtil.at(remindDate, remindHour, remindMinute) else null
+                val remindAt = when {
+                    picked == null -> null
+                    picked > now -> picked
+                    occurAt <= now -> null
+                    else -> throw IllegalStateException("提醒时间需晚于当前时间")
+                }
+                repo.createTodo(
+                    title.trim(), description.trim().takeIf { it.isNotBlank() },
+                    occurAt, endAt, remindAt, note.trim().takeIf { it.isNotBlank() },
+                )
                 onDone("待办已保存，到点会提醒你")
             }
         }
@@ -276,17 +416,6 @@ fun AddTodoScreen(
                 modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState()).imePadding().padding(16.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
-                Surface(
-                    color = MaterialTheme.colorScheme.surfaceVariant,
-                    shape = RoundedCornerShape(8.dp),
-                    modifier = Modifier.fillMaxWidth(),
-                ) {
-                    Text(
-                        "待办只有自己可见，永久保存，不受 3 个月清理影响",
-                        style = MaterialTheme.typography.bodySmall,
-                        modifier = Modifier.padding(10.dp),
-                    )
-                }
                 OutlinedTextField(
                     value = title,
                     onValueChange = { title = it },
@@ -302,20 +431,14 @@ fun AddTodoScreen(
                 )
 
                 Text("开始日期", style = MaterialTheme.typography.labelLarge)
-                DateQuickChips { startDate = it }
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    DateField("日期", startDate, { startDate = it }, Modifier.weight(1f))
-                    TimeField(
-                        label = "时间",
-                        hour = startHour,
-                        minute = startMinute,
-                        onChange = { hour, minute ->
-                            startHour = hour
-                            startMinute = minute
-                        },
-                        modifier = Modifier.weight(1f),
-                    )
-                }
+                DateQuickChips { setStart(date = it) }
+                DateTimeRow(
+                    date = startDate,
+                    hour = startHour,
+                    minute = startMinute,
+                    onDate = { setStart(date = it) },
+                    onTime = { hour, minute -> setStart(hour = hour, minute = minute) },
+                )
 
                 Text("结束日期", style = MaterialTheme.typography.labelLarge)
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -330,31 +453,39 @@ fun AddTodoScreen(
                         FilterChip(selected = true, onClick = { endDate = null }, label = { Text("清除") })
                     }
                 }
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    DateField("日期", endDate, { endDate = it }, Modifier.weight(1f), placeholder = "选填")
-                    TimeField(
-                        label = "时间",
-                        hour = endHour,
-                        minute = endMinute,
-                        onChange = { hour, minute ->
-                            endHour = hour
-                            endMinute = minute
-                        },
-                        modifier = Modifier.weight(1f),
-                    )
-                }
+                DateTimeRow(
+                    date = endDate,
+                    hour = endHour,
+                    minute = endMinute,
+                    onDate = { endDate = it },
+                    onTime = { hour, minute ->
+                        endHour = hour
+                        endMinute = minute
+                    },
+                    placeholder = "选填",
+                )
+                OutlinedTextField(
+                    value = note,
+                    onValueChange = { note = it.take(255) },
+                    label = { Text("备注（选填）") },
+                    modifier = Modifier.fillMaxWidth(),
+                )
 
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    FilterChip(selected = remindOn, onClick = { remindOn = !remindOn }, label = { Text("单独设置提醒时间") })
-                    Text(
-                        if (remindOn) "到提醒时间和开始时间会分别提醒" else "仅在开始时间提醒",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
+                FilterChip(
+                    selected = remindOn,
+                    onClick = {
+                        remindOn = !remindOn
+                        // 重新打开时回到跟随开始时间
+                        remindCustomized = false
+                        remindDate = startDate
+                        remindHour = startHour
+                        remindMinute = startMinute
+                    },
+                    label = { Text("单独设置提醒时间") },
+                )
                 if (remindOn) {
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        DateField("提醒日期", remindDate, { remindDate = it }, Modifier.weight(1f))
+                        DateField("提醒日期", remindDate, { remindDate = it; remindCustomized = true }, Modifier.weight(1f))
                         TimeField(
                             label = "提醒时间",
                             hour = remindHour,
@@ -362,6 +493,7 @@ fun AddTodoScreen(
                             onChange = { hour, minute ->
                                 remindHour = hour
                                 remindMinute = minute
+                                remindCustomized = true
                             },
                             modifier = Modifier.weight(1f),
                         )

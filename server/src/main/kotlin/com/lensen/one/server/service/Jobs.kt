@@ -2,6 +2,7 @@ package com.lensen.one.server.service
 
 import com.baomidou.mybatisplus.core.conditions.query.QueryWrapper
 import com.lensen.one.server.entity.Record
+import com.lensen.one.server.entity.Settlement
 import com.lensen.one.server.mapper.ChannelMapper
 import com.lensen.one.server.mapper.MemberMapper
 import com.lensen.one.server.mapper.MessageMapper
@@ -32,7 +33,8 @@ class Jobs(
 ) {
     private val log = LoggerFactory.getLogger(Jobs::class.java)
 
-    /** 每分钟扫描两类提醒：① remind_at 提醒时间到点；② 计划时间 occur_at 到点（各推一次，互不影响） */
+    /** 每分钟扫描三类提醒：① remind_at 提醒时间到点；② 计划时间 occur_at 到点；③ 账单还款时间到点（各推一次，互不影响）。
+     *  只提醒已生效的记录：待审核/被驳回的账单虽然带转账时间，但不提醒。 */
     @Scheduled(fixedDelay = 60_000, initialDelay = 30_000)
     fun scanDueRecords() {
         val now = LocalDateTime.now()
@@ -42,6 +44,7 @@ class Jobs(
                 .eq("reminded", false)
                 .isNotNull("remind_at")
                 .le("remind_at", now)
+                .and { w -> w.eq("type", "TODO").or().eq("status", "APPROVED") }
         )
         // ② 计划时间到点（账单/待办都提醒一次）
         val dueOccur = recordMapper.selectList(
@@ -49,11 +52,23 @@ class Jobs(
                 .eq("reminded_at_occur", false)
                 .isNotNull("occur_at")
                 .le("occur_at", now)
+                .and { w -> w.eq("type", "TODO").or().eq("status", "APPROVED") }
         )
-        if (dueRemind.isEmpty() && dueOccur.isEmpty()) return
-        log.info("扫描到提醒：提醒时间 {} 条 / 计划时间 {} 条", dueRemind.size, dueOccur.size)
+        // ③ 账单还款时间到点
+        val dueRepay = recordMapper.selectList(
+            QueryWrapper<Record>()
+                .eq("reminded_repay", false)
+                .eq("status", "APPROVED")
+                .isNotNull("repay_at")
+                .le("repay_at", now)
+        )
+        if (dueRemind.isEmpty() && dueOccur.isEmpty() && dueRepay.isEmpty()) return
+        log.info(
+            "扫描到提醒：提醒时间 {} 条 / 计划时间 {} 条 / 还款时间 {} 条",
+            dueRemind.size, dueOccur.size, dueRepay.size,
+        )
 
-        val allIds = (dueRemind + dueOccur).map { it.id!! }.distinct()
+        val allIds = (dueRemind + dueOccur + dueRepay).map { it.id!! }.distinct()
         if (allIds.isEmpty()) return
         val all = recordMapper.selectBatchIds(allIds).associateBy { it.id!! }
         val personIds = all.values.map { it.personId }.filterNotNull().filter { it > 0 }.distinct()
@@ -103,6 +118,23 @@ class Jobs(
                 recordMapper.updateById(r)
             }
         }
+
+        for (record in dueRepay) {
+            val r = all[record.id!!] ?: record
+            val member = memberMapper.selectById(r.memberId)
+            // 提交人已不存在，或账单已结算：到还款时间不再提醒
+            if (member == null || r.settlement == Settlement.SETTLED) {
+                r.remindedRepay = true
+                recordMapper.updateById(r)
+                continue
+            }
+            val title = "ONE 还款提醒"
+            val content = describe(r, personNames, channelNames, fmt) + " · 已到还款时间"
+            if (pushService.sendToMember(member, title, content)) {
+                r.remindedRepay = true
+                recordMapper.updateById(r)
+            }
+        }
     }
 
     private fun describe(
@@ -113,8 +145,11 @@ class Jobs(
     ): String {
         val person = record.personId?.let { personNames[it] } ?: "-"
         val channel = record.channelId?.let { channelNames[it] } ?: "-"
-        val what = if (record.type.name == "TODO") "待办「${record.title ?: record.remark ?: ""}」" else "账单"
-        return "$what（$person · $channel · ¥${record.amount.toPlainString()}）计划 ${record.occurAt?.format(fmt)}"
+        val isTodo = record.type.name == "TODO"
+        val what = if (isTodo) "待办「${record.title ?: record.remark ?: ""}」" else "账单"
+        val whenLabel = if (isTodo) "计划" else "转账"
+        val repay = record.repayAt?.let { "，还款 ${it.format(fmt)}" } ?: ""
+        return "$what（$person · $channel · ¥${record.amount.toPlainString()}）$whenLabel ${record.occurAt?.format(fmt)}$repay"
     }
 
     /** 每小时清理：按各租户保留期硬删除过期「账单」（待办 TODO 永久保存，不清理）。

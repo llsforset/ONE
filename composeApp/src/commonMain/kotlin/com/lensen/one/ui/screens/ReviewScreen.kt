@@ -6,6 +6,8 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material3.AlertDialog
@@ -47,7 +49,7 @@ import kotlinx.datetime.LocalDate
 /**
  * 审核：成员看自己的提交项；管理员分「待审核 / 已审核」。
  * 待审核可见性由审核分配决定；审核完成后所有管理员可见。
- * 审批时管理员敲定日期（可修正渠道、金额）；这笔账的归属就是提交人的账号，不需要再选。
+ * 审批时管理员确认转账时间并填写还款时间（可修正渠道、金额）；这笔账的归属就是提交人的账号，不需要再选。
  */
 @Composable
 fun ReviewScreen(
@@ -69,10 +71,16 @@ fun ReviewScreen(
     var approveDate by remember { mutableStateOf(DateUtil.today()) }
     var approveHour by remember { mutableIntStateOf(9) }
     var approveMinute by remember { mutableIntStateOf(0) }
+    var repayDate by remember { mutableStateOf<LocalDate?>(null) }
+    var repayHour by remember { mutableIntStateOf(12) }
+    var repayMinute by remember { mutableIntStateOf(0) }
     var approveAmount by remember { mutableStateOf("") }
     var approveChannel by remember { mutableStateOf<Long?>(null) }
     var rejectTarget by remember { mutableStateOf<RecordView?>(null) }
     var rejectReason by remember { mutableStateOf("") }
+    var rejectError by remember { mutableStateOf(false) }
+    // 审批弹窗内的校验提示
+    var approveError by remember { mutableStateOf<String?>(null) }
     var settleTarget by remember { mutableStateOf<RecordView?>(null) }
     var settleTo by remember { mutableStateOf(true) }
     val scope = rememberCoroutineScope()
@@ -122,13 +130,21 @@ fun ReviewScreen(
                             Column(horizontalAlignment = Alignment.End) {
                                 TextButton(onClick = {
                                     approveTarget = record
-                                    approveDate = DateUtil.today()
-                                    approveHour = 9
-                                    approveMinute = 0
+                                    // 转账时间默认沿用提交人填写的值；还款时间由管理员填写
+                                    val now = DateUtil.nowDateTimeString()
+                                    approveDate = record.occurAt
+                                        ?.let { runCatching { LocalDate.parse(it.take(10)) }.getOrNull() }
+                                        ?: DateUtil.today()
+                                    approveHour = record.occurAt?.substring(11, 13)?.toIntOrNull() ?: now.substring(11, 13).toInt()
+                                    approveMinute = record.occurAt?.substring(14, 16)?.toIntOrNull() ?: now.substring(14, 16).toInt()
                                     approveAmount = formatMoney(record.amount)
                                     approveChannel = record.channelId
+                                    repayDate = null
+                                    repayHour = 12
+                                    repayMinute = 0
+                                    approveError = null
                                 }) { Text("通过") }
-                                TextButton(onClick = { rejectTarget = record; rejectReason = "" }) {
+                                TextButton(onClick = { rejectTarget = record; rejectReason = ""; rejectError = false }) {
                                     Text("驳回", color = MaterialTheme.colorScheme.error)
                                 }
                             }
@@ -157,13 +173,24 @@ fun ReviewScreen(
             onDismissRequest = { approveTarget = null },
             title = { Text("审批通过") },
             text = {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Column(
+                    modifier = Modifier.verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
                     Text(
                         "${target.personName} · ¥${formatMoney(target.amount)}",
                         style = MaterialTheme.typography.bodyMedium,
                     )
-                    DropdownField("渠道", channels.map { it.id to it.name }, approveChannel) { approveChannel = it }
-                    DateField("发生日期", approveDate, { approveDate = it }, Modifier.fillMaxWidth())
+                    // 校验提示直接显示在弹窗里（底部提示条会被弹窗盖住）
+                    approveError?.let {
+                        Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
+                    }
+                    DropdownField("渠道", channels.map { it.id to it.name }, approveChannel) {
+                        approveChannel = it
+                        approveError = null
+                    }
+                    Text("转账时间", style = MaterialTheme.typography.labelLarge)
+                    DateField("日期", approveDate, { approveDate = it; approveError = null }, Modifier.fillMaxWidth())
                     TimeField(
                         label = "时间",
                         hour = approveHour,
@@ -171,12 +198,29 @@ fun ReviewScreen(
                         onChange = { hour, minute ->
                             approveHour = hour
                             approveMinute = minute
+                            approveError = null
+                        },
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    Text("还款时间", style = MaterialTheme.typography.labelLarge)
+                    DateField(
+                        "日期", repayDate, { repayDate = it; approveError = null },
+                        Modifier.fillMaxWidth(), placeholder = "请选择",
+                    )
+                    TimeField(
+                        label = "时间",
+                        hour = repayHour,
+                        minute = repayMinute,
+                        onChange = { hour, minute ->
+                            repayHour = hour
+                            repayMinute = minute
+                            approveError = null
                         },
                         modifier = Modifier.fillMaxWidth(),
                     )
                     OutlinedTextField(
                         value = approveAmount,
-                        onValueChange = { approveAmount = it },
+                        onValueChange = { approveAmount = it; approveError = null },
                         label = { Text("金额（可修正）") },
                         singleLine = true,
                     )
@@ -184,13 +228,27 @@ fun ReviewScreen(
             },
             confirmButton = {
                 TextButton(onClick = {
-                    scope.launch {
-                        safeCall(setBusy, showMessage, onSessionExpired) {
-                            val cid = approveChannel ?: throw IllegalStateException("请选择渠道")
-                            repo.approve(target.id, DateUtil.at(approveDate, approveHour, approveMinute), cid, approveAmount.trim().takeIf { it.isNotBlank() })
-                            showMessage("已通过并录入 $approveDate")
-                            approveTarget = null
-                            onChanged()
+                    val amountText = approveAmount.trim()
+                    val occurAt = DateUtil.at(approveDate, approveHour, approveMinute)
+                    val picked = repayDate?.let { DateUtil.at(it, repayHour, repayMinute) }
+                    approveError = when {
+                        approveChannel == null -> "请选择渠道"
+                        amountText.isNotEmpty() && !Regex("^\\d{1,10}(\\.\\d{1,2})?$").matches(amountText) ->
+                            "金额需为大于 0 的数字，最多两位小数"
+                        picked == null -> "请选择还款时间"
+                        picked < occurAt -> "还款时间不能早于转账时间"
+                        else -> null
+                    }
+                    val cid = approveChannel
+                    val repayAt = picked
+                    if (approveError == null && cid != null && repayAt != null) {
+                        scope.launch {
+                            safeCall(setBusy, showMessage, onSessionExpired) {
+                                repo.approve(target.id, occurAt, repayAt, cid, amountText.takeIf { it.isNotEmpty() })
+                                showMessage("已通过并录入")
+                                approveTarget = null
+                                onChanged()
+                            }
                         }
                     }
                 }) { Text("确认通过") }
@@ -206,16 +264,21 @@ fun ReviewScreen(
             text = {
                 OutlinedTextField(
                     value = rejectReason,
-                    onValueChange = { rejectReason = it },
+                    onValueChange = { rejectReason = it; rejectError = false },
                     label = { Text("驳回原因（提交人可见）") },
                     modifier = Modifier.fillMaxWidth(),
+                    isError = rejectError,
+                    supportingText = { if (rejectError) Text("请填写驳回原因") },
                 )
             },
             confirmButton = {
                 TextButton(onClick = {
+                    if (rejectReason.isBlank()) {
+                        rejectError = true
+                        return@TextButton
+                    }
                     scope.launch {
                         safeCall(setBusy, showMessage, onSessionExpired) {
-                            if (rejectReason.isBlank()) throw IllegalStateException("请填写驳回原因")
                             repo.reject(target.id, rejectReason.trim())
                             showMessage("已驳回")
                             rejectTarget = null

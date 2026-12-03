@@ -385,14 +385,16 @@ fun formatMoney(v: Double): String {
     return "$yuan.${rem.toString().padStart(2, '0')}"
 }
 
-/** 账单卡片：标签=账单+渠道；右侧=结算徽章（已审核左边）+ 审批状态 + 金额 */
+/** 账单卡片：标签=账单+渠道；右侧=结算徽章（已审核左边）+ 审批状态 + 金额。
+ *  转账日与还款日各显示一张：repayment=true 为还款日的那张（标签「还款」）。 */
 @Composable
-fun RecordCard(record: RecordView, trailing: (@Composable () -> Unit)? = null) {
+fun RecordCard(record: RecordView, trailing: (@Composable () -> Unit)? = null, repayment: Boolean = false) {
     Surface(shape = RoundedCornerShape(12.dp), tonalElevation = 1.dp, modifier = Modifier.fillMaxWidth()) {
         Row(modifier = Modifier.padding(12.dp), verticalAlignment = Alignment.Top) {
             Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     TypeBadge(record.type)
+                    if (repayment) TagText("还款", OnePalette.colors.billRepay)
                     if (record.channelName.isNotBlank() && record.channelName != "-") TagText(record.channelName, MaterialTheme.colorScheme.primary)
                 }
                 Text(
@@ -400,11 +402,31 @@ fun RecordCard(record: RecordView, trailing: (@Composable () -> Unit)? = null) {
                     style = MaterialTheme.typography.bodyLarge,
                     fontWeight = FontWeight.Medium,
                 )
-                Text(
-                    text = record.occurAt?.take(16) ?: "日期待审核确定",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
+                if (repayment) {
+                    Text(
+                        text = "还款 ${record.repayAt?.take(16) ?: ""}",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    Text(
+                        text = "转账 ${record.occurAt?.take(16) ?: ""}",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                } else {
+                    Text(
+                        text = record.occurAt?.take(16) ?: "日期待审核确定",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    record.repayAt?.let {
+                        Text(
+                            text = "还款 ${it.take(16)}",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = OnePalette.colors.billRepay,
+                        )
+                    }
+                }
                 record.rejectReason?.let {
                     Text("驳回原因：$it", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
                 }
@@ -445,6 +467,9 @@ fun TodoCard(record: RecordView, trailing: (@Composable () -> Unit)? = null) {
                 )
                 record.remark?.let {
                     Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+                record.note?.let {
+                    Text("备注：$it", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
                 Text(
                     text = record.occurAt?.take(16) ?: "",

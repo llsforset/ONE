@@ -38,14 +38,18 @@ class Record {
     var direction: Direction = Direction.OUT
     /** 两位小数金额 */
     var amount: BigDecimal = BigDecimal.ZERO
-    /** 发生/计划时间：PENDING 审批中为空，由管理员审批时补 */
+    /** 发生/转账时间：提交时填写，不填默认当前时刻 */
     var occurAt: LocalDateTime? = null
+    /** 账单还款时间：管理员在审批或直接添加时填写；日历上还款日也显示事件 */
+    var repayAt: LocalDateTime? = null
     /** 待办跨天结束时间（null=单日） */
     var endAt: LocalDateTime? = null
     var remindAt: LocalDateTime? = null
     var reminded: Boolean = false
     /** 计划时间点的提醒是否已发送（与 remindAt 的提醒相互独立） */
     var remindedAtOccur: Boolean = false
+    /** 还款时间点的提醒是否已发送（仅账单） */
+    var remindedRepay: Boolean = false
     var status: RecordStatus? = null
     var settlement: Settlement? = null
     var approvedBy: Long? = null
@@ -54,5 +58,7 @@ class Record {
     var imagePath: String? = null
     var imageMime: String? = null
     var remark: String? = null
+    /** 备注（待办的补充说明） */
+    var note: String? = null
     var createdAt: LocalDateTime? = null
 }

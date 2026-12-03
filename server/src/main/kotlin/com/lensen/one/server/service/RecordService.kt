@@ -39,20 +39,25 @@ class RecordService(
     private val pushService: PushService,
 ) {
     /**
-     * 账单（成员与管理员同一套）：渠道 + 金额 + 截图必填，提交审核；人物自动取提交人的账号
-     * 管理员「直接添加」：带 relatedMemberId（关联账号）+ 发生日期，直接 APPROVED
-     * TODO：名称 + 描述 + 日期，仅自己可见，永久保存
+     * 账单：
+     * - 提交审核（普通用户）：渠道 + 金额 + 转账时间（不填默认当前时刻），截图选填；
+     *   这笔账自动归属提交人的账号，还款时间由管理员审批时填写
+     * - 直接添加（管理员）：关联人（已有账号或手写姓名）+ 渠道 + 金额 + 转账时间 + 还款时间，直接 APPROVED
+     * - TODO：名称 + 描述 + 日期，仅自己可见，永久保存
      */
     @Transactional
     fun create(req: RecordRequest): RecordView {
         val relatedMemberId = req.relatedMemberId
+        val personName = req.personName?.trim().orEmpty()
         val type = parseType(req.type)
         val now = LocalDateTime.now()
-        // 金额：账单必填；待办可空（按 0 存档）
+        // 金额：账单必填且大于 0；待办不填（按 0 存档，早期 App 会传 0）
         val amount = if (type == RecordType.TODO) {
-            req.amount ?: java.math.BigDecimal.ZERO
+            req.amount?.takeIf { it.signum() > 0 } ?: java.math.BigDecimal.ZERO
         } else {
-            req.amount ?: throw ApiException(ErrorCode.BAD_REQUEST, "请填写金额")
+            val given = req.amount ?: throw ApiException(ErrorCode.BAD_REQUEST, "请填写金额")
+            if (given.signum() <= 0) throw ApiException(ErrorCode.BAD_REQUEST, "金额必须大于 0")
+            given
         }
 
         val record = Record().apply {
@@ -63,6 +68,7 @@ class RecordService(
             imagePath = req.imagePath?.takeIf { it.isNotBlank() }
             imageMime = imagePath?.let { fileStorageService.mimeOf(it) }
             remark = req.remark?.takeIf { it.isNotBlank() }
+            if (type == RecordType.TODO) note = req.note?.trim()?.takeIf { it.isNotEmpty() }
         }
 
         when {
@@ -77,30 +83,30 @@ class RecordService(
                 record.remindAt = if (occurAt.isAfter(now)) (req.remindAt ?: occurAt) else null
                 record.status = null
             }
-            relatedMemberId != null -> {
-                // 直接添加：仅管理员；需关联账号、发生日期与截图
+            relatedMemberId != null || personName.isNotEmpty() -> {
+                // 直接添加：仅管理员；关联人、渠道、转账时间、还款时间必填
                 requireAdmin()
-                if (record.imagePath.isNullOrBlank()) {
-                    throw ApiException(ErrorCode.BAD_REQUEST, "账单必须上传转账截图")
-                }
-                val occurAt = req.occurAt ?: throw ApiException(ErrorCode.BAD_REQUEST, "直接添加需填写发生日期")
-                record.personId = accountPerson(relatedMemberId).id
+                val occurAt = req.occurAt ?: throw ApiException(ErrorCode.BAD_REQUEST, "请填写转账时间")
+                val repayAt = req.repayAt ?: throw ApiException(ErrorCode.BAD_REQUEST, "请填写还款时间")
+                if (repayAt.isBefore(occurAt)) throw ApiException(ErrorCode.BAD_REQUEST, "还款时间不能早于转账时间")
+                record.personId = (if (relatedMemberId != null) accountPerson(relatedMemberId) else manualPerson(personName)).id
                 record.channelId = requireChannel(req.channelId).id
                 record.occurAt = occurAt
+                record.repayAt = repayAt
                 record.remindAt = if (occurAt.isAfter(now)) (req.remindAt ?: occurAt) else null
                 record.status = RecordStatus.APPROVED
+                record.settlement = Settlement.UNSETTLED
                 record.approvedBy = SecurityUtils.memberId()
                 record.approvedAt = now
             }
             else -> {
-                if (record.imagePath.isNullOrBlank()) {
-                    throw ApiException(ErrorCode.BAD_REQUEST, "账单必须上传转账截图")
-                }
-                // 渠道由提交人选定；人物自动绑定提交人的账号；日期由管理员审批时确定
+                // 提交审核：渠道由提交人选定；人物自动绑定提交人的账号；转账时间不填默认当前时刻；
+                // 还款时间不由提交人填写（带了也忽略），由管理员审批时填
+                val occurAt = req.occurAt ?: now
                 record.channelId = requireChannel(req.channelId).id
                 record.personId = accountPerson(SecurityUtils.memberId()).id
-                record.occurAt = null
-                record.remindAt = null
+                record.occurAt = occurAt
+                record.remindAt = if (occurAt.isAfter(now)) (req.remindAt ?: occurAt) else null
                 record.status = RecordStatus.PENDING
             }
         }
@@ -113,7 +119,7 @@ class RecordService(
         return toView(record, now)
     }
 
-    /** 审批通过：管理员敲定日期（可修正渠道、金额）；人物沿用提交时绑定的账号，生效进日历 */
+    /** 审批通过：管理员填写还款时间（必填），可修正转账时间、渠道、金额；人物沿用提交时绑定的账号 */
     @Transactional
     fun approve(id: Long, req: ApproveRequest): RecordView {
         requireAdmin()
@@ -129,9 +135,13 @@ class RecordService(
                 personMapper.selectById(record.personId) ?: throw ApiException(ErrorCode.BAD_REQUEST, "人物不存在")
             else -> accountPerson(record.memberId)
         }
+        // 转账时间：沿用提交时的值，没有则取当前时刻
+        val occurAt = req.occurAt ?: record.occurAt ?: now
+        if (req.repayAt.isBefore(occurAt)) throw ApiException(ErrorCode.BAD_REQUEST, "还款时间不能早于转账时间")
         record.personId = person.id
         record.channelId = requireChannel(req.channelId).id
-        record.occurAt = req.occurAt
+        record.occurAt = occurAt
+        record.repayAt = req.repayAt
         req.amount?.let { record.amount = it }
         record.status = RecordStatus.APPROVED
         record.settlement = Settlement.UNSETTLED
@@ -139,7 +149,9 @@ class RecordService(
         record.approvedAt = now
         record.rejectReason = null
         record.reminded = false
-        record.remindAt = if (req.occurAt.isAfter(now)) (req.remindAt ?: req.occurAt) else null
+        record.remindedAtOccur = false
+        record.remindedRepay = false
+        record.remindAt = if (occurAt.isAfter(now)) (req.remindAt ?: occurAt) else null
         recordMapper.updateById(record)
         return toView(record, now)
     }
@@ -209,7 +221,7 @@ class RecordService(
             now(),
         )
 
-    /** 日历月视图：已通过账单（租户内） + 自己的待办（私有待办） */
+    /** 日历月视图：已通过账单（转账日或还款日落在本月） + 自己的待办（私有待办） */
     fun monthView(month: String): List<RecordView> {
         val ym = try {
             YearMonth.parse(month)
@@ -219,12 +231,15 @@ class RecordService(
         val start = ym.atDay(1).atStartOfDay()
         val end = ym.plusMonths(1).atDay(1).atStartOfDay()
         val me = SecurityUtils.memberId()
+        // 账单：转账时间或还款时间任一落在本月即返回，两个日期在日历上各显示一个事件
         val bills = recordMapper.selectList(
             QueryWrapper<Record>()
                 .eq("type", RecordType.BILL.name)
                 .eq("status", RecordStatus.APPROVED.name)
-                .ge("occur_at", start)
-                .lt("occur_at", end)
+                .and { w ->
+                    w.and { q -> q.ge("occur_at", start).lt("occur_at", end) }
+                        .or { q -> q.ge("repay_at", start).lt("repay_at", end) }
+                }
         )
         // 待办：跨天待办只要与本月有交集就返回（occur_at < 月末 AND (end_at 为空时 occur_at >= 月初 OR end_at >= 月初)）
         val todos = recordMapper.selectList(
@@ -327,6 +342,25 @@ class RecordService(
         }
     }
 
+    /** 管理员直接添加时手写的关联人：按姓名复用本租户已有的人物，没有则新建一条手工人物 */
+    private fun manualPerson(rawName: String): Person {
+        val name = rawName.trim()
+        if (name.isEmpty()) throw ApiException(ErrorCode.BAD_REQUEST, "请填写关联人")
+        personMapper.selectOne(QueryWrapper<Person>().eq("name", name))?.let { return it }
+        val created = Person().apply {
+            this.name = name
+            visibleAll = true
+            createdBy = SecurityUtils.memberId()
+        }
+        return try {
+            personMapper.insert(created)
+            created
+        } catch (_: DuplicateKeyException) {
+            personMapper.selectOne(QueryWrapper<Person>().eq("name", name))
+                ?: throw ApiException(ErrorCode.ALREADY_EXISTS)
+        }
+    }
+
     private fun requireChannel(channelId: Long?) =
         channelMapper.selectById(channelId ?: throw ApiException(ErrorCode.BAD_REQUEST, "请选择渠道"))
             ?: throw ApiException(ErrorCode.BAD_REQUEST, "渠道不存在")
@@ -394,9 +428,11 @@ class RecordService(
                 amount = r.amount,
                 occurAt = r.occurAt,
                 endAt = r.endAt,
+                repayAt = r.repayAt,
                 remindAt = r.remindAt,
                 isFuture = r.occurAt?.isAfter(now) == true,
                 remark = r.remark,
+                note = r.note,
                 rejectReason = r.rejectReason,
                 imagePath = r.imagePath,
                 submittedByMemberId = r.memberId,

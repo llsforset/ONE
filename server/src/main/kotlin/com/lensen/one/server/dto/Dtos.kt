@@ -83,35 +83,42 @@ data class UploadView(val path: String, val mime: String)
 // ---------- 账目 ----------
 
 data class RecordRequest(
-    /** BILL=账单（渠道+金额+截图，提交审核，人物自动取提交人账号；管理员可带 relatedMemberId+occurAt 直接添加） TODO=名称+描述+日期（仅自己可见） */
+    /** BILL=账单（渠道+金额+转账时间，截图选填，提交审核，人物自动取提交人账号；管理员带关联人+转账/还款时间可直接添加） TODO=名称+描述+日期（仅自己可见） */
     val type: String = "BILL",
     /** TODO 名称 */
     @field:Size(max = 120) val title: String? = null,
     val channelId: Long? = null,
-    /** 管理员直接添加时关联的账号；不填=提交审核 */
+    /** 管理员直接添加时关联的账号 */
     val relatedMemberId: Long? = null,
-    /** 账单必填；待办可不填（按 0 存档） */
+    /** 管理员直接添加时手写的关联人姓名（未选账号时使用） */
+    @field:Size(max = 64) val personName: String? = null,
+    /** 账单必填且必须大于 0（在 RecordService 里按类型校验，待办不传金额）；待办可不填（按 0 存档） */
     @field:Digits(integer = 10, fraction = 2, message = "金额最多 10 位整数、2 位小数")
-    @field:DecimalMin(value = "0.01", message = "金额必须大于 0")
     @field:DecimalMax(value = "99999999.99", message = "金额超出范围")
     val amount: BigDecimal? = null,
-    /** 发生/计划时间：提交审核的账单由管理员审批时补；直接添加与 TODO 必填 */
+    /** 转账/发生/计划时间：提交审核的账单不填默认当前时刻；管理员直接添加与 TODO 必填 */
     val occurAt: LocalDateTime? = null,
+    /** 账单还款时间：管理员直接添加时必填；提交审核时忽略，由管理员审批时填写 */
+    val repayAt: LocalDateTime? = null,
     /** TODO 跨天结束时间（选填，与计划日期连成一片） */
     @field:Future(message = "结束时间必须是未来时间")
     val endAt: LocalDateTime? = null,
     /** 未来账的提醒时间；不填则默认为发生时间 */
     @field:Future(message = "提醒时间必须是未来时间")
     val remindAt: LocalDateTime? = null,
-    /** 转账截图（账单必填） */
+    /** 转账截图（选填） */
     val imagePath: String? = null,
     /** TODO 的事项内容（账单不再使用备注） */
     @field:Size(max = 255) val remark: String? = null,
+    /** 备注（选填） */
+    @field:Size(max = 255) val note: String? = null,
 )
 
 data class ApproveRequest(
-    /** 审批时由管理员敲定日期，可修正渠道与金额；人物沿用提交时绑定的账号 */
-    @field:NotNull val occurAt: LocalDateTime,
+    /** 转账时间：不填则沿用提交时的值，都没有则取当前时刻 */
+    val occurAt: LocalDateTime? = null,
+    /** 还款时间：管理员审批时填写 */
+    @field:NotNull val repayAt: LocalDateTime,
     /** 不填则沿用提交时绑定的账号 */
     val personId: Long? = null,
     @field:NotNull val channelId: Long,
@@ -141,9 +148,11 @@ data class RecordView(
     val amount: BigDecimal,
     val occurAt: LocalDateTime?,
     val endAt: LocalDateTime? = null,
+    val repayAt: LocalDateTime? = null,
     val remindAt: LocalDateTime?,
     val isFuture: Boolean,
     val remark: String?,
+    val note: String? = null,
     val rejectReason: String?,
     val imagePath: String?,
     val submittedByMemberId: Long,

@@ -61,9 +61,13 @@ data class RecordView(
     val amount: Double,
     val occurAt: String? = null,
     val endAt: String? = null,
+    /** 账单还款时间：管理员审批或直接添加时填写；日历上这一天也显示事件 */
+    val repayAt: String? = null,
     val remindAt: String? = null,
     val isFuture: Boolean = false,
     val remark: String? = null,
+    /** 备注（待办的补充说明） */
+    val note: String? = null,
     val rejectReason: String? = null,
     val imagePath: String? = null,
     val submittedByMemberId: Long,
@@ -117,20 +121,30 @@ data class PersonBody(val name: String, val visibleAll: Boolean, val memberIds: 
 data class CreateRecordBody(
     val type: String,
     val title: String? = null,
-    /** 管理员直接添加账单时关联的账号；不填=提交审核 */
+    /** 管理员直接添加账单时关联的账号；与 personName 都不填=提交审核 */
     val relatedMemberId: Long? = null,
+    /** 管理员直接添加账单时手写的关联人（未选账号时使用） */
+    val personName: String? = null,
     val channelId: Long? = null,
     val amount: String? = null,
+    /** 转账/计划时间：提交审核不填=当前时刻；直接添加与待办必填 */
     val occurAt: String? = null,
+    /** 账单还款时间：直接添加必填；提交审核时由管理员审批填写 */
+    val repayAt: String? = null,
     val endAt: String? = null,
     val remindAt: String? = null,
     val imagePath: String? = null,
     val remark: String? = null,
+    /** 备注（待办选填） */
+    val note: String? = null,
 )
 
 @Serializable
 data class ApproveBody(
-    val occurAt: String,
+    /** 不填则沿用提交时的转账时间 */
+    val occurAt: String? = null,
+    /** 还款时间（管理员必填） */
+    val repayAt: String,
     /** 不填则沿用提交时绑定的账号 */
     val personId: Long? = null,
     val channelId: Long,

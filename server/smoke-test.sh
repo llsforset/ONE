@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # ONE server 冒烟测试
-# 覆盖：认证/租户隔离/权限/账单提交(人物=账号)/管理员直接添加/审核分配/待审核可见性/聊天/待办隐私/用户管理/参数校验
+# 覆盖：认证/租户隔离/权限/账单提交(渠道+金额+转账日期，截图选填，人物=账号)/管理员直接添加(关联人+转账/还款时间)/审批填还款时间/
+#       日历转账日+还款日都有事件/审核分配/待审核可见性/聊天/待办隐私/用户管理/参数校验
 set -u
 BASE=${SERVER_URL:-http://127.0.0.1:8090}
 SUF=$$
@@ -43,22 +44,25 @@ P=$(api POST /api/persons "$TOKEN_A" "{\"name\":\"张三\"}")
 check "建共享人物张三" "$(echo "$P" | jget "d['code']")" 0
 PID=$(echo "$P" | jget "d['data']['id']")
 
-echo "=== 2. 成员加入 + 账单提交（渠道+金额+截图，人物自动=提交人账号） ==="
+echo "=== 2. 成员加入 + 账单提交（渠道+金额+转账日期必填，截图选填，人物自动=提交人账号） ==="
 RS=$(api POST /api/auth/register "" "{\"username\":\"staff$SUF\",\"password\":\"ONEpw12345678\",\"displayName\":\"小张\",\"mode\":\"JOIN\",\"joinCode\":\"$JOIN\"}")
 TOKEN_S=$(echo "$RS" | jget "d['data']['accessToken']")
 STAFF_ID=$(echo "$RS" | jget "d['data']['member']['id']")
 CHAT_S=$(echo "$RS" | jget "d['data']['member']['chatId']")
 check "成员加入" "$(echo "$RS" | jget "d['code']")" 0
 NB=$(api POST /api/records "$TOKEN_S" "{\"type\":\"BILL\",\"amount\":\"500.00\"}")
-check "无截图提交=400" "$(echo "$NB" | jget "d['code']")" 40000
+check "缺渠道提交=400" "$(echo "$NB" | jget "d['code']")" 40000
 IMG=$(up "$TOKEN_S" "$TMP.png" image/png | jget "d['data']['path']")
-SB=$(api POST /api/records "$TOKEN_S" "{\"type\":\"BILL\",\"channelId\":$HUA,\"amount\":\"500.00\",\"imagePath\":\"$IMG\"}")
-check "成员只填金额+截图提交=0" "$(echo "$SB" | jget "d['code']")" 0
+# 成员提交时不带截图；还款时间只由管理员填，提交时带了也被忽略
+SB=$(api POST /api/records "$TOKEN_S" "{\"type\":\"BILL\",\"channelId\":$HUA,\"amount\":\"500.00\",\"occurAt\":\"2026-12-20 10:00:00\",\"repayAt\":\"2027-01-20 10:00:00\"}")
+check "成员填渠道+金额+转账日期提交=0" "$(echo "$SB" | jget "d['code']")" 0
 SBID=$(echo "$SB" | jget "d['data']['id']")
 check "状态=PENDING" "$(echo "$SB" | jget "d['data']['status']")" "PENDING"
 check "成员视角渠道=花呗(自选可见)" "$(echo "$SB" | jget "d['data']['channelName']")" "花呗"
 check "人物=提交人账号名(自动绑定)" "$(echo "$SB" | jget "d['data']['personName']")" "小张"
-check "PENDING无日期(不进日历)" "$(echo "$SB" | jget "d['data']['occurAt']")" "None"
+check "转账时间=提交时填写" "$(echo "$SB" | jget "d['data']['occurAt']")" "2026-12-20 10:00:00"
+check "提交时填的还款时间被忽略" "$(echo "$SB" | jget "d['data']['repayAt']")" "None"
+check "PENDING不进日历" "$(api GET "/api/records?month=2026-12" "$TOKEN_A" "" | jlen)" "0"
 
 echo "=== 3. 未指派：所有管理员都能看到待审核 ==="
 CA=$(api POST /api/members "$TOKEN_A" "{\"username\":\"admin2$SUF\",\"password\":\"ONEpw12345678\",\"displayName\":\"二号管理员\",\"role\":\"ADMIN\"}")
@@ -77,50 +81,74 @@ SB2ID=$(echo "$SB2" | jget "d['data']['id']")
 check "指派后A可见" "$(api GET "/api/records?pending=true" "$TOKEN_A" "" | jlen)" "2"
 check "指派后admin2不可见小张的新单" "$(api GET "/api/records?pending=true" "$TOKEN_A2" "" | jlen)" "0"
 
-echo "=== 5. 审批（定日期+渠道，人物沿用提交人账号） ==="
-AP=$(api POST "/api/records/$SB2ID/approve" "$TOKEN_A" "{\"occurAt\":\"2026-12-25 12:00:00\",\"channelId\":$HUA,\"amount\":\"800.00\"}")
+echo "=== 5. 审批（管理员填还款时间，可修正转账时间/渠道/金额；人物沿用提交人账号） ==="
+check "审批缺还款时间=400" "$(api POST "/api/records/$SB2ID/approve" "$TOKEN_A" "{\"occurAt\":\"2026-12-25 12:00:00\",\"channelId\":$HUA}" | jget "d['code']")" 40000
+check "还款早于转账=400" "$(api POST "/api/records/$SB2ID/approve" "$TOKEN_A" "{\"occurAt\":\"2026-12-25 12:00:00\",\"repayAt\":\"2026-12-01 00:00:00\",\"channelId\":$HUA}" | jget "d['code']")" 40000
+AP=$(api POST "/api/records/$SB2ID/approve" "$TOKEN_A" "{\"occurAt\":\"2026-12-25 12:00:00\",\"repayAt\":\"2027-01-10 12:00:00\",\"channelId\":$HUA,\"amount\":\"800.00\"}")
 check "审批通过(不选人物)" "$(echo "$AP" | jget "d['code']")" 0
 check "管理员视角渠道=花呗" "$(echo "$AP" | jget "d['data']['channelName']")" "花呗"
 check "审批后人物=提交人账号" "$(echo "$AP" | jget "d['data']['personName']")" "小张"
+check "还款时间已记录" "$(echo "$AP" | jget "d['data']['repayAt']")" "2027-01-10 12:00:00"
 MEMBER_VIEW=$(api GET "/api/records/$SB2ID" "$TOKEN_S" "")
 check "成员看得到人物" "$(echo "$MEMBER_VIEW" | jget "d['data']['personName']")" "小张"
 check "成员看得到自己选的渠道" "$(echo "$MEMBER_VIEW" | jget "d['data']['channelName']")" "花呗"
-# 早期版本的 App 审批时会带人物：显式指定仍然生效
-APX=$(api POST "/api/records/$SBID/approve" "$TOKEN_A" "{\"occurAt\":\"2026-12-24 12:00:00\",\"personId\":$PID,\"channelId\":$HUA}")
+check "成员看得到还款时间" "$(echo "$MEMBER_VIEW" | jget "d['data']['repayAt']")" "2027-01-10 12:00:00"
+check "还款日所在月份(1月)也返回该账单" "$(api GET "/api/records?month=2027-01" "$TOKEN_A" "" | jlen)" "1"
+# 早期版本的 App 审批时会带人物：显式指定仍然生效；不填转账时间则沿用提交时的值
+APX=$(api POST "/api/records/$SBID/approve" "$TOKEN_A" "{\"repayAt\":\"2027-01-05 12:00:00\",\"personId\":$PID,\"channelId\":$HUA}")
 check "显式指定人物仍生效" "$(echo "$APX" | jget "d['data']['personName']")" "张三"
+check "不填转账时间=沿用提交值" "$(echo "$APX" | jget "d['data']['occurAt']")" "2026-12-20 10:00:00"
 check "进入12月日历(管理员)" "$(api GET "/api/records?month=2026-12" "$TOKEN_A" "" | jlen)" "2"
+check "还款日所在月份(1月)=2条" "$(api GET "/api/records?month=2027-01" "$TOKEN_A" "" | jlen)" "2"
 check "已审核列表(管理员A)" "$(api GET "/api/records?reviewed=true" "$TOKEN_A" "" | jlen)" "2"
 check "已审核列表对admin2同样可见" "$(api GET "/api/records?reviewed=true" "$TOKEN_A2" "" | jlen)" "2"
 
 echo "=== 6. 驳回 → 原因可见 → 重新提交 ==="
-IMG3=$(up "$TOKEN_S" "$TMP.png" image/png | jget "d['data']['path']")
-SB3=$(api POST /api/records "$TOKEN_S" "{\"type\":\"BILL\",\"channelId\":$HUA,\"amount\":\"900.00\",\"imagePath\":\"$IMG3\"}")
+# 不填转账时间：默认当前时刻
+SB3=$(api POST /api/records "$TOKEN_S" "{\"type\":\"BILL\",\"channelId\":$HUA,\"amount\":\"900.00\"}")
 SB3ID=$(echo "$SB3" | jget "d['data']['id']")
+check "不填转账时间=默认当前时刻" "$(echo "$SB3" | jget "d['data']['occurAt'] is not None")" "True"
 check "驳回" "$(api POST "/api/records/$SB3ID/reject" "$TOKEN_A" "{\"reason\":\"金额对不上\"}" | jget "d['code']")" 0
 check "成员看到驳回原因" "$(api GET "/api/records?mine=true" "$TOKEN_S" "" | python3 -c "import json,sys; d=json.load(sys.stdin); print(any(x['status']=='REJECTED' and x['rejectReason']=='金额对不上' for x in d['data']))")" "True"
 
 echo "=== 7. 待办隐私（只有自己可见） ==="
-TD=$(api POST /api/records "$TOKEN_S" "{\"type\":\"TODO\",\"title\":\"催张三结账\",\"occurAt\":\"2027-02-10 09:00:00\",\"remark\":\"花呗 1200 元\"}")
+TD=$(api POST /api/records "$TOKEN_S" "{\"type\":\"TODO\",\"title\":\"催张三结账\",\"occurAt\":\"2027-02-10 09:00:00\",\"remark\":\"花呗 1200 元\",\"note\":\"带身份证\"}")
 check "成员建待办(无金额+名称)=0" "$(echo "$TD" | jget "d['code']")" 0
+check "待办备注已保存" "$(echo "$TD" | jget "d['data']['note']")" "带身份证"
 check "自己的未来列表含待办" "$(api GET "/api/records?future=true" "$TOKEN_S" "" | python3 -c "import json,sys; d=json.load(sys.stdin); print(sum(1 for x in d['data'] if x['type']=='TODO'))")" "1"
 check "管理员看不到他人待办" "$(api GET "/api/records?future=true" "$TOKEN_A" "" | python3 -c "import json,sys; d=json.load(sys.stdin); print(sum(1 for x in d['data'] if x['type']=='TODO'))")" "0"
 check "待办无事项被拒" "$(api POST /api/records "$TOKEN_S" "{\"type\":\"TODO\",\"occurAt\":\"2027-02-10 09:00:00\"}" | jget "d['code']")" 40000
 
-echo "=== 8. 管理员：直接添加（关联账号+渠道+日期+截图，直接生效）/ 提交审核 ==="
+echo "=== 8. 管理员：直接添加（关联人+渠道+转账时间+还款时间，直接生效） ==="
 IMG_A=$(up "$TOKEN_A" "$TMP.png" image/png | jget "d['data']['path']")
-AB=$(api POST /api/records "$TOKEN_A" "{\"type\":\"BILL\",\"relatedMemberId\":$STAFF_ID,\"channelId\":$HUA,\"amount\":\"30000.00\",\"occurAt\":\"2026-12-01 09:00:00\",\"imagePath\":\"$IMG_A\"}")
+AB=$(api POST /api/records "$TOKEN_A" "{\"type\":\"BILL\",\"relatedMemberId\":$STAFF_ID,\"channelId\":$HUA,\"amount\":\"30000.00\",\"occurAt\":\"2026-12-01 09:00:00\",\"repayAt\":\"2026-12-21 09:00:00\",\"imagePath\":\"$IMG_A\"}")
+ABID=$(echo "$AB" | jget "d['data']['id']")
 check "管理员直接添加=APPROVED" "$(echo "$AB" | jget "d['data']['status']")" "APPROVED"
+check "直接添加默认未结算" "$(echo "$AB" | jget "d['data']['settlement']")" "UNSETTLED"
 check "直接添加的人物=关联账号" "$(echo "$AB" | jget "d['data']['personName']")" "小张"
-check "直接添加缺截图=400" "$(api POST /api/records "$TOKEN_A" "{\"type\":\"BILL\",\"relatedMemberId\":$STAFF_ID,\"channelId\":$HUA,\"amount\":\"1.00\",\"occurAt\":\"2026-12-01 09:00:00\"}" | jget "d['code']")" 40000
-check "直接添加缺日期=400" "$(api POST /api/records "$TOKEN_A" "{\"type\":\"BILL\",\"relatedMemberId\":$STAFF_ID,\"channelId\":$HUA,\"amount\":\"1.00\",\"imagePath\":\"$IMG_A\"}" | jget "d['code']")" 40000
-check "关联不存在的账号=400" "$(api POST /api/records "$TOKEN_A" "{\"type\":\"BILL\",\"relatedMemberId\":999999999,\"channelId\":$HUA,\"amount\":\"1.00\",\"occurAt\":\"2026-12-01 09:00:00\",\"imagePath\":\"$IMG_A\"}" | jget "d['code']")" 40000
-check "成员不能直接添加=403" "$(api POST /api/records "$TOKEN_S" "{\"type\":\"BILL\",\"relatedMemberId\":$STAFF_ID,\"channelId\":$HUA,\"amount\":\"1.00\",\"occurAt\":\"2026-12-01 09:00:00\",\"imagePath\":\"$IMG\"}" | jget "d['code']")" 40301
-SUBA=$(api POST /api/records "$TOKEN_A" "{\"type\":\"BILL\",\"channelId\":$HUA,\"amount\":\"66.00\",\"imagePath\":\"$IMG_A\"}")
-check "管理员提交审核=PENDING" "$(echo "$SUBA" | jget "d['data']['status']")" "PENDING"
-check "管理员提交的人物=自己账号" "$(echo "$SUBA" | jget "d['data']['personName']")" "管家A"
+check "直接添加的还款时间" "$(echo "$AB" | jget "d['data']['repayAt']")" "2026-12-21 09:00:00"
+check "直接添加缺还款时间=400" "$(api POST /api/records "$TOKEN_A" "{\"type\":\"BILL\",\"relatedMemberId\":$STAFF_ID,\"channelId\":$HUA,\"amount\":\"1.00\",\"occurAt\":\"2026-12-01 09:00:00\"}" | jget "d['code']")" 40000
+check "直接添加缺转账时间=400" "$(api POST /api/records "$TOKEN_A" "{\"type\":\"BILL\",\"relatedMemberId\":$STAFF_ID,\"channelId\":$HUA,\"amount\":\"1.00\",\"repayAt\":\"2026-12-21 09:00:00\"}" | jget "d['code']")" 40000
+check "直接添加还款早于转账=400" "$(api POST /api/records "$TOKEN_A" "{\"type\":\"BILL\",\"relatedMemberId\":$STAFF_ID,\"channelId\":$HUA,\"amount\":\"1.00\",\"occurAt\":\"2026-12-21 09:00:00\",\"repayAt\":\"2026-12-01 09:00:00\"}" | jget "d['code']")" 40000
+check "关联不存在的账号=400" "$(api POST /api/records "$TOKEN_A" "{\"type\":\"BILL\",\"relatedMemberId\":999999999,\"channelId\":$HUA,\"amount\":\"1.00\",\"occurAt\":\"2026-12-01 09:00:00\",\"repayAt\":\"2026-12-21 09:00:00\"}" | jget "d['code']")" 40000
+check "成员不能直接添加=403" "$(api POST /api/records "$TOKEN_S" "{\"type\":\"BILL\",\"relatedMemberId\":$STAFF_ID,\"channelId\":$HUA,\"amount\":\"1.00\",\"occurAt\":\"2026-12-01 09:00:00\",\"repayAt\":\"2026-12-21 09:00:00\",\"imagePath\":\"$IMG\"}" | jget "d['code']")" 40301
+check "成员手写关联人也是直接添加=403" "$(api POST /api/records "$TOKEN_S" "{\"type\":\"BILL\",\"personName\":\"李四\",\"channelId\":$HUA,\"amount\":\"1.00\",\"occurAt\":\"2026-12-01 09:00:00\",\"repayAt\":\"2026-12-21 09:00:00\"}" | jget "d['code']")" 40301
+# 手写关联人：没有账号也能直接添加，人物自动建档；还款日在另一月份，两个月份都要能看到
+MP=$(api POST /api/records "$TOKEN_A" "{\"type\":\"BILL\",\"personName\":\"李四$SUF\",\"channelId\":$HUA,\"amount\":\"88.00\",\"occurAt\":\"2026-12-03 09:00:00\",\"repayAt\":\"2027-02-05 09:00:00\"}")
+MPID=$(echo "$MP" | jget "d['data']['id']")
+check "手写关联人直接添加=APPROVED" "$(echo "$MP" | jget "d['data']['status']")" "APPROVED"
+check "手写关联人的人物=手写名字" "$(echo "$MP" | jget "d['data']['personName']")" "李四$SUF"
+check "手写关联人自动建档" "$(api GET /api/persons "$TOKEN_A" "" | python3 -c "import json,sys; print(any(x['name']=='李四$SUF' for x in json.load(sys.stdin)['data']))")" "True"
+check "转账日与还款日都在12月" "$(api GET "/api/records?month=2026-12" "$TOKEN_A" "" | python3 -c "import json,sys; ids={x['id'] for x in json.load(sys.stdin)['data']}; print($ABID in ids and $MPID in ids)")" "True"
+check "只有还款日落在的月份(2月)也返回" "$(api GET "/api/records?month=2027-02" "$TOKEN_A" "" | python3 -c "import json,sys; ids={x['id'] for x in json.load(sys.stdin)['data']}; print(ids=={$MPID})")" "True"
+check "没有任何关联人的账单仍走提交审核" "$(api POST /api/records "$TOKEN_A" "{\"type\":\"BILL\",\"channelId\":$HUA,\"amount\":\"66.00\"}" | jget "d['data']['status']")" "PENDING"
 
 echo "=== 9. 参数校验 ==="
 check "金额3位小数被拒" "$(api POST /api/records "$TOKEN_S" "{\"type\":\"BILL\",\"channelId\":$HUA,\"amount\":\"123.456\",\"imagePath\":\"$IMG\"}" | jget "d['code']")" 40000
+check "账单金额为0被拒" "$(api POST /api/records "$TOKEN_S" "{\"type\":\"BILL\",\"channelId\":$HUA,\"amount\":\"0.00\"}" | jget "d['code']")" 40000
+check "账单金额为负被拒" "$(api POST /api/records "$TOKEN_S" "{\"type\":\"BILL\",\"channelId\":$HUA,\"amount\":\"-5.00\"}" | jget "d['code']")" 40000
+# 早期 App 记待办时会带 amount=0，不能被金额下限拦住
+check "待办带amount=0可保存" "$(api POST /api/records "$TOKEN_S" "{\"type\":\"TODO\",\"title\":\"旧版App待办\",\"amount\":\"0\",\"occurAt\":\"2027-03-01 09:00:00\"}" | jget "d['code']")" 0
 check "成员查待审核=403" "$(api GET "/api/records?pending=true" "$TOKEN_S" "" | jget "d['code']")" 40301
 check "重复用户名=409" "$(api POST /api/members "$TOKEN_A" "{\"username\":\"admin2$SUF\",\"password\":\"ONEpw12345678\",\"displayName\":\"x\",\"role\":\"MEMBER\"}" | jget "d['code']")" 40901
 
@@ -133,7 +161,8 @@ RT=$(api POST /api/auth/register "" "{\"username\":\"solo$SUF\",\"password\":\"O
 SOLO_ID=$(echo "$RT" | jget "d['data']['member']['id']")
 SOLO_TOK=$(echo "$RT" | jget "d['data']['accessToken']")
 check "唯一管理员降级被拒" "$(api PUT "/api/members/$SOLO_ID/role" "$SOLO_TOK" "{\"role\":\"MEMBER\"}" | jget "d['code']")" 40000
-check "关联其它租户的账号=400" "$(api POST /api/records "$TOKEN_A" "{\"type\":\"BILL\",\"relatedMemberId\":$SOLO_ID,\"channelId\":$HUA,\"amount\":\"1.00\",\"occurAt\":\"2026-12-01 09:00:00\",\"imagePath\":\"$IMG_A\"}" | jget "d['code']")" 40000
+check "关联其它租户的账号=400" "$(api POST /api/records "$TOKEN_A" "{\"type\":\"BILL\",\"relatedMemberId\":$SOLO_ID,\"channelId\":$HUA,\"amount\":\"1.00\",\"occurAt\":\"2026-12-01 09:00:00\",\"repayAt\":\"2026-12-21 09:00:00\",\"imagePath\":\"$IMG_A\"}" | jget "d['code']")" 40000
+check "跨租户账号直接添加不落库" "$(api GET "/api/records?month=2026-12" "$TOKEN_A" "" | python3 -c "import json,sys,decimal; print(sum(1 for x in json.load(sys.stdin, parse_float=decimal.Decimal)['data'] if x['type']=='BILL' and decimal.Decimal(str(x['amount']))==decimal.Decimal('1.00')))")" "0"
 
 echo "=== 11. 资料 / 改密 ==="
 # 重新登录拿全新令牌（贴近真实场景）
