@@ -57,7 +57,8 @@ import com.lensen.one.ui.formatMoney
 import com.lensen.one.ui.loadOr
 import kotlinx.datetime.LocalDate
 
-// 事件颜色：未结算账目=红、已结算账目=绿、还款日=琥珀（随深浅主题），待办横条=紫
+// 事件颜色：还款日红（待还款）/ 绿（已还款），已结算账单绿，未还款账单的转账条中性灰蓝（随深浅主题），待办横条=紫
+// 成员端拿不到还款时间，所以日历上不会出现还款条，也就不会出现红色
 @Composable
 private fun colorBillUnsettled() = OnePalette.colors.billUnsettled
 
@@ -65,7 +66,7 @@ private fun colorBillUnsettled() = OnePalette.colors.billUnsettled
 private fun colorBillSettled() = OnePalette.colors.billSettled
 
 @Composable
-private fun colorBillRepay() = OnePalette.colors.billRepay
+private fun colorBillTransfer() = OnePalette.colors.billTransfer
 
 @Composable
 private fun colorTodoBar() = Color(0xFFB65CD6)
@@ -93,7 +94,8 @@ private fun rowHeightFor(lanes: Int): Dp =
 
 /**
  * 日历（苹果日历式）：事件横条直接画在行画布上。
- * - 账单：转账日一条（红=未结算 / 绿=已结算，显示金额），还款日再一条（琥珀，显示「还款」）
+ * - 账单：转账日与还款日各一条，同一天合并成一条。未结算的还款日红（其余不用红色），已结算绿，
+ *   未结算账单的转账日中性灰蓝（显示金额）；还款日不在转账当天的，单独一条「还款」。成员端不展示还款日，只看得到转账日
  * - 待办：紫色横条显示名称；跨天待办连成一条直线
  * - 事件按天找空位逐行紧挨堆叠，不留空行
  * - 点格子查看下方「详情条目」；右下角双入口：记代办 / 账目审核
@@ -128,8 +130,11 @@ fun CalendarScreen(
         val items = mutableListOf<DayItem>()
         records.forEach { r ->
             if (r.type == "BILL") {
-                if (r.occurAt?.startsWith(prefix) == true) items.add(DayItem(r, repay = false))
-                if (r.repayAt?.startsWith(prefix) == true) items.add(DayItem(r, repay = true))
+                val occurPrefix = r.occurAt?.take(10)
+                val repayPrefix = r.repayAt?.take(10)
+                if (occurPrefix == prefix) items.add(DayItem(r, repay = false))
+                // 转账与还款同一天的账单只出一张卡（转账卡上带还款时间），不重复
+                if (repayPrefix == prefix && repayPrefix != occurPrefix) items.add(DayItem(r, repay = true))
             } else if (coversDay(r, prefix)) {
                 items.add(DayItem(r, repay = false))
             }
@@ -233,7 +238,7 @@ fun CalendarScreen(
     }
 }
 
-/** 「详情条目」里的一行：同一笔账单在转账日与还款日各一条，key 不能重复 */
+/** 「详情条目」里的一行：同一笔账单在转账日与还款日各一条（同一天只留转账那条），key 不能重复 */
 private class DayItem(val record: RecordView, val repay: Boolean) {
     val key = "${record.id}-${if (repay) "repay" else "occur"}"
 }
@@ -245,8 +250,10 @@ private class WeekEvent(
     val endIdx: Int, // 本周内结束天（含）
     val trueStart: Boolean, // 真实起点在本周
     val trueEnd: Boolean, // 真实终点在本周
-    /** 账单还款日的那一条 */
+    /** 纯还款条（文字「还款」）；转账日与还款日同一天时合并成转账那一条，不单独出还款条 */
     val repay: Boolean = false,
+    /** 落在还款日上的条（纯还款条，或转账与还款同一天的合并条）：未结算时为红色 */
+    val repayDay: Boolean = false,
 ) {
     val isBill = record.type == "BILL"
     val isSpan = record.endAt != null
@@ -255,7 +262,7 @@ private class WeekEvent(
 /**
  * 周行排布：每条事件放进它覆盖的日子里第一个空着的行，
  * 所以任何一天的事件都是从第一行起紧挨着往下排，中间不会留空行。
- * 账单在转账日与还款日各占一条；默认账单在上、待办紧挨其下；
+ * 账单在转账日与还款日各占一条（同一天合并为一条）；默认账单在上、待办紧挨其下；
  * 账单多到把跨天条压到最后一行（maxLanes）时，跨天条改放第一行。
  */
 private fun layoutWeek(
@@ -276,11 +283,14 @@ private fun layoutWeek(
         if (r.type == "BILL") {
             val occurDate = r.occurAt?.take(10)?.let { LocalDate.parse(it) } ?: continue
             val repayDate = r.repayAt?.take(10)?.let { LocalDate.parse(it) }
-            val dates = listOf(occurDate to false) + (repayDate?.let { listOf(it to true) } ?: emptyList())
-            for ((date, repay) in dates) {
-                if (date < firstDate || date > lastDate) continue
-                val idx = (date.toEpochDays() - base).toInt()
-                bills.add(WeekEvent(r, idx, idx, true, true, repay))
+            if (occurDate in firstDate..lastDate) {
+                val idx = (occurDate.toEpochDays() - base).toInt()
+                // 转账日与还款日同一天：合并成一条，不重复占行
+                bills.add(WeekEvent(r, idx, idx, true, true, repayDay = repayDate == occurDate))
+            }
+            if (repayDate != null && repayDate != occurDate && repayDate in firstDate..lastDate) {
+                val idx = (repayDate.toEpochDays() - base).toInt()
+                bills.add(WeekEvent(r, idx, idx, true, true, repay = true, repayDay = true))
             }
             continue
         }
@@ -395,10 +405,12 @@ private fun WeekRow(
                 else -> RoundedCornerShape(0.dp)
             }
             val barColor = if (ev.isBill) {
+                val settled = ev.record.settlement == "SETTLED"
                 val base = when {
-                    ev.record.settlement == "SETTLED" -> colorBillSettled()
-                    ev.repay -> colorBillRepay()
-                    else -> colorBillUnsettled()
+                    settled -> colorBillSettled()
+                    // 未结算 + 还款日 = 红；其余一律不用红色
+                    ev.repayDay -> colorBillUnsettled()
+                    else -> colorBillTransfer()
                 }
                 base.copy(alpha = OnePalette.colors.eventBarAlpha)
             } else {

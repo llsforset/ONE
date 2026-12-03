@@ -389,12 +389,15 @@ fun formatMoney(v: Double): String {
  *  转账日与还款日各显示一张：repayment=true 为还款日的那张（标签「还款」）。 */
 @Composable
 fun RecordCard(record: RecordView, trailing: (@Composable () -> Unit)? = null, repayment: Boolean = false) {
+    val settled = record.settlement == "SETTLED"
+    // 还款相关的标记与日历一致：待还款红、已还款绿
+    val repayColor = if (settled) OnePalette.colors.billSettled else OnePalette.colors.billUnsettled
     Surface(shape = RoundedCornerShape(12.dp), tonalElevation = 1.dp, modifier = Modifier.fillMaxWidth()) {
         Row(modifier = Modifier.padding(12.dp), verticalAlignment = Alignment.Top) {
             Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     TypeBadge(record.type)
-                    if (repayment) TagText("还款", OnePalette.colors.billRepay)
+                    if (repayment) TagText("还款", repayColor)
                     if (record.channelName.isNotBlank() && record.channelName != "-") TagText(record.channelName, MaterialTheme.colorScheme.primary)
                 }
                 Text(
@@ -423,7 +426,7 @@ fun RecordCard(record: RecordView, trailing: (@Composable () -> Unit)? = null, r
                         Text(
                             text = "还款 ${it.take(16)}",
                             style = MaterialTheme.typography.bodySmall,
-                            color = OnePalette.colors.billRepay,
+                            color = repayColor,
                         )
                     }
                 }

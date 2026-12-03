@@ -81,6 +81,8 @@ class RecordService(
                 record.endAt = req.endAt?.takeIf { it.isAfter(occurAt) }
                 // 提醒时间可独立设置；不填则默认计划时间
                 record.remindAt = if (occurAt.isAfter(now)) (req.remindAt ?: occurAt) else null
+                // 时间点已经过去的不再提醒（补录的历史待办不该下一分钟就弹"已到期"）
+                record.remindedAtOccur = !occurAt.isAfter(now)
                 record.status = null
             }
             relatedMemberId != null || personName.isNotEmpty() -> {
@@ -94,6 +96,8 @@ class RecordService(
                 record.occurAt = occurAt
                 record.repayAt = repayAt
                 record.remindAt = if (occurAt.isAfter(now)) (req.remindAt ?: occurAt) else null
+                record.remindedAtOccur = !occurAt.isAfter(now)
+                record.remindedRepay = !repayAt.isAfter(now)
                 record.status = RecordStatus.APPROVED
                 record.settlement = Settlement.UNSETTLED
                 record.approvedBy = SecurityUtils.memberId()
@@ -107,6 +111,7 @@ class RecordService(
                 record.personId = accountPerson(SecurityUtils.memberId()).id
                 record.occurAt = occurAt
                 record.remindAt = if (occurAt.isAfter(now)) (req.remindAt ?: occurAt) else null
+                record.remindedAtOccur = !occurAt.isAfter(now)
                 record.status = RecordStatus.PENDING
             }
         }
@@ -149,8 +154,9 @@ class RecordService(
         record.approvedAt = now
         record.rejectReason = null
         record.reminded = false
-        record.remindedAtOccur = false
-        record.remindedRepay = false
+        // 时间点已经过去的不再提醒（补录的历史转账不该审批完下一分钟就弹"已到期"）
+        record.remindedAtOccur = !occurAt.isAfter(now)
+        record.remindedRepay = !req.repayAt.isAfter(now)
         record.remindAt = if (occurAt.isAfter(now)) (req.remindAt ?: occurAt) else null
         recordMapper.updateById(record)
         return toView(record, now)
@@ -231,14 +237,20 @@ class RecordService(
         val start = ym.atDay(1).atStartOfDay()
         val end = ym.plusMonths(1).atDay(1).atStartOfDay()
         val me = SecurityUtils.memberId()
-        // 账单：转账时间或还款时间任一落在本月即返回，两个日期在日历上各显示一个事件
+        // 账单：管理员能看到还款日，转账日或还款日任一落在本月即返回，两个日期在日历上各显示一个事件；
+        // 成员端不展示还款日期，只按转账日返回
+        val includeRepay = SecurityUtils.isAdmin()
         val bills = recordMapper.selectList(
             QueryWrapper<Record>()
                 .eq("type", RecordType.BILL.name)
                 .eq("status", RecordStatus.APPROVED.name)
                 .and { w ->
-                    w.and { q -> q.ge("occur_at", start).lt("occur_at", end) }
-                        .or { q -> q.ge("repay_at", start).lt("repay_at", end) }
+                    if (includeRepay) {
+                        w.and { q -> q.ge("occur_at", start).lt("occur_at", end) }
+                            .or { q -> q.ge("repay_at", start).lt("repay_at", end) }
+                    } else {
+                        w.ge("occur_at", start).lt("occur_at", end)
+                    }
                 }
         )
         // 待办：跨天待办只要与本月有交集就返回（occur_at < 月末 AND (end_at 为空时 occur_at >= 月初 OR end_at >= 月初)）
@@ -410,6 +422,8 @@ class RecordService(
             .filterNotNull().distinct()
         val memberNames = if (memberIds.isEmpty()) emptyMap() else memberMapper.selectBatchIds(memberIds)
             .associate { it.id!! to it.displayName }
+        // 还款时间是管理员填的，成员端不展示
+        val showRepay = SecurityUtils.isAdmin()
         fun personName(personId: Long?): String {
             val person = personId?.let { personById[it] } ?: return "-"
             return person.memberId?.let { memberNames[it] } ?: person.name
@@ -428,7 +442,7 @@ class RecordService(
                 amount = r.amount,
                 occurAt = r.occurAt,
                 endAt = r.endAt,
-                repayAt = r.repayAt,
+                repayAt = if (showRepay) r.repayAt else null,
                 remindAt = r.remindAt,
                 isFuture = r.occurAt?.isAfter(now) == true,
                 remark = r.remark,

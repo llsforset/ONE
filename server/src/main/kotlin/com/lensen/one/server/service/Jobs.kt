@@ -121,20 +121,31 @@ class Jobs(
 
         for (record in dueRepay) {
             val r = all[record.id!!] ?: record
-            val member = memberMapper.selectById(r.memberId)
-            // 提交人已不存在，或账单已结算：到还款时间不再提醒
-            if (member == null || r.settlement == Settlement.SETTLED) {
+            // 已结算的账单到还款时间不再提醒
+            if (r.settlement == Settlement.SETTLED) {
                 r.remindedRepay = true
                 recordMapper.updateById(r)
                 continue
             }
             val title = "ONE 还款提醒"
             val content = describe(r, personNames, channelNames, fmt) + " · 已到还款时间"
-            if (pushService.sendToMember(member, title, content)) {
+            if (repaymentNotifiees(r).any { pushService.sendToMember(it, title, content) }) {
                 r.remindedRepay = true
                 recordMapper.updateById(r)
             }
         }
+    }
+
+    /** 还款提醒只发给管理员（还款时间是管理员填的，成员端不展示）：优先审批人，没有则发给本租户全部管理员 */
+    private fun repaymentNotifiees(record: Record): List<com.lensen.one.server.entity.Member> {
+        val tenantId = record.tenantId ?: return emptyList()
+        val admins = memberMapper.selectList(
+            QueryWrapper<com.lensen.one.server.entity.Member>()
+                .eq("tenant_id", tenantId)
+                .eq("role", "ADMIN")
+        )
+        val approver = record.approvedBy?.let { id -> admins.firstOrNull { it.id == id } }
+        return if (approver != null) listOf(approver) else admins
     }
 
     private fun describe(
