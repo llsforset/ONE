@@ -134,7 +134,7 @@ private sealed interface Overlay {
     data object AddBill : Overlay
     data object AddTodo : Overlay
     data object Settings : Overlay
-    data class RecordDetail(val recordId: Long, val entry: BillEntry = BillEntry.BOTH) : Overlay
+    data class RecordDetail(val recordId: Long, val entry: BillEntry = BillEntry.REPAY) : Overlay
 }
 
 @Composable
@@ -208,7 +208,7 @@ private fun MainScreen(
                     onSessionExpired = onLogout,
                     onChanged = { refreshTick++ },
                     // 审核页的卡片不是日历条目，详情看全部
-                    onOpenRecord = { overlay = Overlay.RecordDetail(it, BillEntry.BOTH) },
+                    onOpenRecord = { overlay = Overlay.RecordDetail(it) },
                 )
                 MainTab.ME -> MeScreen(
                     repo = repo,

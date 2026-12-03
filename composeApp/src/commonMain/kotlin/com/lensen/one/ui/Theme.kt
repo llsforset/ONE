@@ -48,9 +48,8 @@ data class OneColors(
     // 记账 FAB（绿容器 / 绿文字）
     val billFabContainer: Color,
     val billFabContent: Color,
-    // 账目总览的两种强调色：转账（靛蓝）/ 应还款（琥珀）；已结算、未结算复用上面的绿 / 红
-    val overviewTransfer: Color,
-    val overviewRepay: Color,
+    // 日历头部「账目总览」四个字的渐变（紫 → 粉 → 琥珀），和旁边青色的「今天」区分开
+    val overviewEntry: List<Color>,
     // 日历事件条透明度：深色底上可以更透；浅色底要保证白字可读
     val eventBarAlpha: Float,
 )
@@ -65,8 +64,7 @@ private val LightOneColors = OneColors(
     todoFabContent = Color(0xFF8E24AA),
     billFabContainer = Color(0xFFD9F2E8),
     billFabContent = Color(0xFF1B7A5E),
-    overviewTransfer = Color(0xFF3949AB),
-    overviewRepay = Color(0xFFEF6C00),
+    overviewEntry = listOf(Color(0xFF8E24AA), Color(0xFFD81B60), Color(0xFFE65100)),
     eventBarAlpha = 0.84f,
 )
 
@@ -80,8 +78,7 @@ private val DarkOneColors = OneColors(
     todoFabContent = Color(0xFFCE93D8),
     billFabContainer = Color(0xFF1F3D33),
     billFabContent = Color(0xFF7ADBC8),
-    overviewTransfer = Color(0xFF9FA8DA),
-    overviewRepay = Color(0xFFFFB74D),
+    overviewEntry = listOf(Color(0xFFCE93D8), Color(0xFFF48FB1), Color(0xFFFFB74D)),
     eventBarAlpha = 0.62f,
 )
 

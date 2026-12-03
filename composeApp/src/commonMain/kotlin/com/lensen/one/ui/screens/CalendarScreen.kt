@@ -41,6 +41,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -187,7 +188,15 @@ fun CalendarScreen(
                 TextButton(
                     onClick = { showOverview = true },
                     contentPadding = PaddingValues(horizontal = 6.dp),
-                ) { Text("账目总览") }
+                ) {
+                    // 渐变画在这段文字自己的宽度上：四个字从紫过渡到琥珀
+                    Text(
+                        "账目总览",
+                        style = MaterialTheme.typography.labelLarge.copy(
+                            brush = Brush.horizontalGradient(OnePalette.colors.overviewEntry),
+                        ),
+                    )
+                }
                 TextButton(
                     onClick = { month = DateUtil.today(); selected = month },
                     contentPadding = PaddingValues(horizontal = 6.dp),
@@ -234,12 +243,8 @@ fun CalendarScreen(
             } else {
                 LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     items(dayList, key = { it.key }) {
-                        // 转账条目与还款条目各管各的；转账和还款同一天的合并条目两边都能看
-                        val entry = when {
-                            it.repay -> BillEntry.REPAY
-                            it.repayDay -> BillEntry.BOTH
-                            else -> BillEntry.TRANSFER
-                        }
+                        // 转账条目与还款条目相互独立：还款日那一条（含转账、还款同一天的合并条目）带整笔账
+                        val entry = if (it.repayDay) BillEntry.REPAY else BillEntry.TRANSFER
                         if (it.record.type == "TODO") {
                             TodoCard(it.record, onClick = { onOpenRecord(it.record.id, entry) })
                         } else {

@@ -74,14 +74,20 @@ import kotlinx.datetime.LocalDate
 import org.jetbrains.compose.resources.decodeToImageBitmap
 import kotlin.math.roundToLong
 
-/** 从哪个条目点进来：转账日条目 / 还款日条目 / 转账与还款同一天的合并条目（审核页进来看全部） */
-enum class BillEntry { TRANSFER, REPAY, BOTH }
+/** 从哪个条目点进来。一笔账在转账日、还款日各有一个条目，底下是同一条记录，只是展示的视图不同 */
+enum class BillEntry {
+    /** 转账日条目：渠道、金额、转账时间、材料 */
+    TRANSFER,
+
+    /** 还款日条目：整笔账都在（渠道、金额、转账时间、材料），另加还款时间、还款提醒、结算状态 */
+    REPAY,
+}
 
 /**
  * 条目详情：日历「详情条目」、审核页、「我的提交」里的卡片点开进来。
  * - 账单：成员、以及还没生效（待审核/已驳回）的账单只读；管理员打开已审核的账单可以直接改。
- *   转账日条目和还款日条目各管各的：转账条目只有渠道、金额、转账时间、材料，不显示也改不了结算状态；
- *   还款条目只有还款时间、还款提醒、结算状态。结算状态只在这里改
+ *   转账日条目和还款日条目相互独立：转账条目只有渠道、金额、转账时间、材料，不显示也改不了结算状态；
+ *   还款条目是整笔账，结算状态只在这里改
  * - 待办：只读
  */
 @Composable
@@ -89,7 +95,7 @@ fun RecordDetailScreen(
     repo: OneRepository,
     member: MemberInfo,
     recordId: Long,
-    entry: BillEntry = BillEntry.BOTH,
+    entry: BillEntry = BillEntry.REPAY,
     onClose: () -> Unit,
     onChanged: () -> Unit,
     setBusy: (Boolean) -> Unit,
@@ -220,7 +226,7 @@ private fun BillDetail(
 /** 只读的账目详情（成员、待审核/已驳回的账单）：转账条目不带还款与结算信息 */
 @Composable
 private fun BillReadOnly(repo: OneRepository, record: RecordView, entry: BillEntry) {
-    val showRepay = entry != BillEntry.TRANSFER
+    val showRepay = entry == BillEntry.REPAY
     DetailColumn {
         Surface(shape = RoundedCornerShape(12.dp), tonalElevation = 1.dp, modifier = Modifier.fillMaxWidth()) {
             Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -290,7 +296,7 @@ private class BillForm(record: RecordView) {
 
 /**
  * 账目详情（管理员）：直接就是修改表单，改完点「保存」。
- * 转账条目只管渠道、金额、转账时间、材料；还款条目只管还款时间、还款提醒、结算状态；合并条目两组都有。
+ * 转账条目只管渠道、金额、转账时间、材料；还款条目是整笔账，另加还款时间、还款提醒、结算状态。
  */
 @Composable
 private fun BillEditForm(
@@ -303,8 +309,7 @@ private fun BillEditForm(
     showMessage: (String) -> Unit,
     onSessionExpired: () -> Unit,
 ) {
-    val showTransfer = entry != BillEntry.REPAY
-    val showRepay = entry != BillEntry.TRANSFER
+    val showRepay = entry == BillEntry.REPAY
     var channels by remember { mutableStateOf<List<PresetView>>(emptyList()) }
     val scope = rememberCoroutineScope()
 
@@ -339,23 +344,21 @@ private fun BillEditForm(
                     throw IllegalStateException("提醒时间需晚于当前时间")
                 }
 
-                val uploaded = if (showTransfer) {
-                    form.newBytes?.let { repo.uploadImage(it, form.newName ?: "shot.png", form.newMime ?: "image/png").path }
-                } else null
+                val uploaded = form.newBytes?.let { repo.uploadImage(it, form.newName ?: "shot.png", form.newMime ?: "image/png").path }
                 val sameAmount =
                     (amountText.toDoubleOrNull()?.let { (it * 100).roundToLong() } ?: -1L) == (record.amount * 100).roundToLong()
                 val settlement = if (form.settled) "SETTLED" else "UNSETTLED"
                 // 只传这个条目管得到、而且真的改了的字段
                 val body = UpdateBillBody(
-                    channelId = cid.takeIf { showTransfer && it != record.channelId },
-                    amount = amountText.takeIf { showTransfer && !sameAmount },
-                    occurAt = occurAt.takeIf { showTransfer && it != record.occurAt?.take(16) },
+                    channelId = cid.takeIf { it != record.channelId },
+                    amount = amountText.takeIf { !sameAmount },
+                    occurAt = occurAt.takeIf { it != record.occurAt?.take(16) },
                     repayAt = repayAt.takeIf { showRepay && it != record.repayAt?.take(16) },
                     repayRemindAt = remindPicked?.takeIf { showRepay && it.take(16) != record.repayRemindAt?.take(16) },
                     clearRepayRemind = (showRepay && remindPicked == null && record.repayRemindAt != null).takeIf { it },
                     settlement = settlement.takeIf { showRepay && it != record.settlement },
                     imagePath = uploaded,
-                    removeImage = (showTransfer && form.removed && uploaded == null).takeIf { it },
+                    removeImage = (form.removed && uploaded == null).takeIf { it },
                 )
                 val changed = listOf(
                     body.channelId, body.amount, body.occurAt, body.repayAt,
@@ -379,25 +382,18 @@ private fun BillEditForm(
         // 这笔账是谁的：归属不能改
         Surface(shape = RoundedCornerShape(12.dp), tonalElevation = 1.dp, modifier = Modifier.fillMaxWidth()) {
             Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
                     TypeBadge(record.type)
-                    // 还款条目里渠道只是认账用，不能在这里改
-                    if (!showTransfer && record.channelName.isNotBlank() && record.channelName != "-") {
-                        TagText(record.channelName, MaterialTheme.colorScheme.primary)
-                    }
+                    Spacer(Modifier.weight(1f))
+                    // 结算状态只挂在还款那一条上，和卡片上的徽章一致
+                    if (showRepay) SettlementBadge(if (form.settled) "SETTLED" else "UNSETTLED")
                     StatusBadge(record.status)
                 }
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text(
-                        record.personName,
-                        style = MaterialTheme.typography.bodyLarge,
-                        fontWeight = FontWeight.Medium,
-                        modifier = Modifier.weight(1f),
-                    )
-                    if (!showTransfer) {
-                        Text("¥${formatMoney(record.amount)}", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
-                    }
-                }
+                Text(
+                    record.personName,
+                    style = MaterialTheme.typography.bodyLarge,
+                    fontWeight = FontWeight.Medium,
+                )
                 val audit = buildString {
                     append("提交人 ${record.submittedByName}")
                     record.approvedByName?.let { append(" · 审核人 $it") }
@@ -406,33 +402,31 @@ private fun BillEditForm(
             }
         }
 
-        if (showTransfer) {
-            DropdownField("渠道", channels.map { it.id to it.name }, form.channelId) { form.channelId = it }
+        DropdownField("渠道", channels.map { it.id to it.name }, form.channelId) { form.channelId = it }
 
-            OutlinedTextField(
-                value = form.amount,
-                onValueChange = { form.amount = it },
-                label = { Text("金额（元，最多两位小数）") },
-                modifier = Modifier.fillMaxWidth(),
-                singleLine = true,
-                isError = amountText.isNotEmpty() && !amountValid,
-                supportingText = {
-                    if (amountText.isNotEmpty() && !amountValid) Text("例如：30000 或 30000.50")
-                },
-            )
+        OutlinedTextField(
+            value = form.amount,
+            onValueChange = { form.amount = it },
+            label = { Text("金额（元，最多两位小数）") },
+            modifier = Modifier.fillMaxWidth(),
+            singleLine = true,
+            isError = amountText.isNotEmpty() && !amountValid,
+            supportingText = {
+                if (amountText.isNotEmpty() && !amountValid) Text("例如：30000 或 30000.50")
+            },
+        )
 
-            Text("转账时间", style = MaterialTheme.typography.labelLarge)
-            DateTimeRow(
-                date = form.occurDate,
-                hour = form.occurHour,
-                minute = form.occurMinute,
-                onDate = { form.occurDate = it },
-                onTime = { hour, minute ->
-                    form.occurHour = hour
-                    form.occurMinute = minute
-                },
-            )
-        }
+        Text("转账时间", style = MaterialTheme.typography.labelLarge)
+        DateTimeRow(
+            date = form.occurDate,
+            hour = form.occurHour,
+            minute = form.occurMinute,
+            onDate = { form.occurDate = it },
+            onTime = { hour, minute ->
+                form.occurHour = hour
+                form.occurMinute = minute
+            },
+        )
 
         if (showRepay) {
             Text("还款时间", style = MaterialTheme.typography.labelLarge)
@@ -488,25 +482,23 @@ private fun BillEditForm(
             }
         }
 
-        if (showTransfer) {
-            FieldLabel("材料", optional = true)
-            when {
-                picked != null -> PickedImage(picked)
-                hasMaterial -> RecordImage(repo, record.id, record.imagePath)
-                else -> Text("无", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        FieldLabel("材料", optional = true)
+        when {
+            picked != null -> PickedImage(picked)
+            hasMaterial -> RecordImage(repo, record.id, record.imagePath)
+            else -> Text("无", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+            OutlinedButton(onClick = { pickImage() }) {
+                Icon(Icons.Outlined.Add, contentDescription = null, modifier = Modifier.size(18.dp))
+                Spacer(Modifier.width(4.dp))
+                Text(if (hasMaterial) "更换材料" else "选择材料")
             }
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                OutlinedButton(onClick = { pickImage() }) {
-                    Icon(Icons.Outlined.Add, contentDescription = null, modifier = Modifier.size(18.dp))
-                    Spacer(Modifier.width(4.dp))
-                    Text(if (hasMaterial) "更换材料" else "选择材料")
-                }
-                if (hasMaterial) {
-                    TextButton(onClick = {
-                        form.newBytes = null
-                        form.removed = true
-                    }) { Text("移除", color = MaterialTheme.colorScheme.error) }
-                }
+            if (hasMaterial) {
+                TextButton(onClick = {
+                    form.newBytes = null
+                    form.removed = true
+                }) { Text("移除", color = MaterialTheme.colorScheme.error) }
             }
         }
 
