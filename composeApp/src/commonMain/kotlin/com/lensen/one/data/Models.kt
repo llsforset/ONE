@@ -115,9 +115,6 @@ data class RegisterBody(
 data class RefreshBody(val refreshToken: String)
 
 @Serializable
-data class PersonBody(val name: String, val visibleAll: Boolean, val memberIds: List<Long> = emptyList())
-
-@Serializable
 data class CreateRecordBody(
     val type: String,
     val title: String? = null,
@@ -187,8 +184,14 @@ data class CreateConversationBody(val peerChatId: String)
 @Serializable
 data class SendMessageBody(val conversationId: Long, val content: String)
 
+/** 服务端最新版本信息（/api/app/latest） */
 @Serializable
-data class AppUpdateInfo(val hasUpdate: Boolean, val versionName: String, val url: String)
+data class AppUpdateInfo(
+    val hasUpdate: Boolean = false,
+    val versionName: String = "",
+    val versionCode: Int = 0,
+    val url: String = "",
+)
 
 /** 业务异常：code 对应服务端错误码 */
 class ApiException(val code: Int, override val message: String) : Exception(message)

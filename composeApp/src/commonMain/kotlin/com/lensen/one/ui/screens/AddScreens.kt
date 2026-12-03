@@ -68,6 +68,17 @@ private fun FormHeader(title: String, onClose: () -> Unit) {
     }
 }
 
+/** 分组标题；选填项在标题右边标注 */
+@Composable
+private fun FieldLabel(text: String, optional: Boolean = false) {
+    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        Text(text, style = MaterialTheme.typography.labelLarge)
+        if (optional) {
+            Text("选填", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+    }
+}
+
 /** 日期快捷项（相对今天），点选后写入日期 */
 @Composable
 private fun DateQuickChips(
@@ -96,10 +107,9 @@ private fun DateTimeRow(
     minute: Int,
     onDate: (LocalDate) -> Unit,
     onTime: (Int, Int) -> Unit,
-    placeholder: String = "请选择",
 ) {
     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        DateField("日期", date, onDate, Modifier.weight(1f), placeholder)
+        DateField("日期", date, onDate, Modifier.weight(1f))
         TimeField(label = "时间", hour = hour, minute = minute, onChange = onTime, modifier = Modifier.weight(1f))
     }
 }
@@ -116,9 +126,9 @@ private fun formatSize(bytes: Int): String = when {
 
 /**
  * 账目，按角色分成两个视图：
- * - 普通用户：渠道 + 金额 + 转账日期（默认当前时刻）+ 转账截图（选填）→ 提交审核；
+ * - 普通用户：渠道 + 金额 + 转账日期（默认当前时刻）+ 材料（选填）→ 提交审核；
  *   这笔账自动归属提交人的账号，还款时间由管理员审批时填写
- * - 管理员：关联人（选已有账号或直接手写）+ 渠道 + 金额 + 转账时间 + 还款时间 + 转账截图（选填）→ 直接添加
+ * - 管理员：关联人（选已有账号或直接手写）+ 渠道 + 金额 + 转账时间 + 还款时间 + 材料（选填）→ 直接添加
  */
 @Composable
 fun AddBillScreen(
@@ -264,19 +274,22 @@ fun AddBillScreen(
                     )
                 }
 
-                Text("转账截图", style = MaterialTheme.typography.labelLarge)
+                FieldLabel("材料", optional = true)
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     OutlinedButton(onClick = { pickImage() }) {
                         Icon(Icons.Outlined.Add, contentDescription = null, modifier = Modifier.size(18.dp))
                         Spacer(Modifier.width(4.dp))
-                        Text(if (imageBytes == null) "选择截图" else "重新选择")
+                        Text(if (imageBytes == null) "选择材料" else "重新选择")
                     }
-                    Text(
-                        text = imageBytes?.let { "已选择 · ${formatSize(it.size)}" } ?: "选填",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 1,
-                    )
+                    val pickedBytes = imageBytes
+                    if (pickedBytes != null) {
+                        Text(
+                            text = "已选择 · ${formatSize(pickedBytes.size)}",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                        )
+                    }
                 }
 
                 Button(onClick = { submit() }, modifier = Modifier.fillMaxWidth().height(48.dp)) {
@@ -440,7 +453,7 @@ fun AddTodoScreen(
                     onTime = { hour, minute -> setStart(hour = hour, minute = minute) },
                 )
 
-                Text("结束日期", style = MaterialTheme.typography.labelLarge)
+                FieldLabel("结束日期", optional = true)
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     listOf("次日" to 1, "三天后" to 3, "一周后" to 7).forEach { (label, offset) ->
                         FilterChip(
@@ -462,7 +475,6 @@ fun AddTodoScreen(
                         endHour = hour
                         endMinute = minute
                     },
-                    placeholder = "选填",
                 )
                 OutlinedTextField(
                     value = note,

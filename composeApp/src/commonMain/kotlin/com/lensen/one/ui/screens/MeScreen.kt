@@ -20,7 +20,6 @@ import androidx.compose.material.icons.outlined.ChevronRight
 import androidx.compose.material.icons.outlined.Person
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
-import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
@@ -211,8 +210,9 @@ fun SettingsRow(text: String, onClick: () -> Unit) {
 }
 
 /**
- * 设置页：管理员可见 用户管理 / 审核分配 / 人物管理 / 保留期 / 版本更新。
- * 用户管理与审核分配默认不展示全员，通过搜索或「查看全员」查看。
+ * 设置页：所有账号都有 深色模式 / 版本更新 / 退出登录；
+ * 管理员另外有 用户管理 / 审核分配 / 保留期（对普通成员完全不可见）。
+ * 用户管理与审核分配列出全员，可按用户名 / 昵称搜索。
  */
 @Composable
 fun SettingsScreen(
@@ -230,25 +230,17 @@ fun SettingsScreen(
     val isAdmin = member.role == "ADMIN"
     var members by remember { mutableStateOf<List<MemberBrief>>(emptyList()) }
     var assignments by remember { mutableStateOf<Map<Long, Long>>(emptyMap()) }
-    var persons by remember { mutableStateOf<List<com.lensen.one.data.PresetView>>(emptyList()) }
     var retention by remember { mutableIntStateOf(3) }
     var showAddUser by remember { mutableStateOf(false) }
     var reload by remember { mutableIntStateOf(0) }
 
-    // 搜索制：默认不展示全员
     var userQuery by remember { mutableStateOf("") }
-    var showAllUsers by remember { mutableStateOf(false) }
     var assignQuery by remember { mutableStateOf("") }
-    var showAllAssign by remember { mutableStateOf(false) }
 
     var newUsername by remember { mutableStateOf("") }
     var newPassword by remember { mutableStateOf("") }
     var newDisplayName by remember { mutableStateOf("") }
     var newRole by remember { mutableStateOf("MEMBER") }
-
-    var newPersonName by remember { mutableStateOf("") }
-    var newPersonShared by remember { mutableStateOf(true) }
-    var selectedMemberIds by remember { mutableStateOf<Set<Long>>(emptySet()) }
 
     var checkingUpdate by remember { mutableStateOf(false) }
     var updateDialog by remember { mutableStateOf<String?>(null) }
@@ -259,17 +251,14 @@ fun SettingsScreen(
         loadOr({ onLogout() }, showMessage, "settings") {
             members = repo.members()
             assignments = repo.assignments().filter { it.adminId != null }.associate { it.memberId to it.adminId!! }
-            persons = repo.persons()
             retention = repo.retentionMonths()
         }
     }
 
-    fun filtered(query: String, showAll: Boolean): List<MemberBrief> {
-        if (!showAll && query.isBlank()) return emptyList()
-        return members.filter {
-            it.username.contains(query.trim(), ignoreCase = true) ||
-                it.displayName.contains(query.trim(), ignoreCase = true)
-        }
+    /** 关键词为空时即全员 */
+    fun hits(query: String): List<MemberBrief> = members.filter {
+        it.username.contains(query.trim(), ignoreCase = true) ||
+            it.displayName.contains(query.trim(), ignoreCase = true)
     }
 
     Surface(modifier = Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
@@ -295,11 +284,11 @@ fun SettingsScreen(
         }
 
         if (isAdmin) {
-            item { SettingsSection("用户管理（新增 / 角色调整）") }
+            item { SettingsSection("用户管理") }
             item {
                 Column(Modifier.padding(horizontal = 16.dp)) {
                     Button(onClick = { showAddUser = true }, modifier = Modifier.fillMaxWidth()) {
-                        Text("新增用户（可设为管理员）")
+                        Text("新增用户")
                     }
                     Spacer(Modifier.height(8.dp))
                     OutlinedTextField(
@@ -309,26 +298,14 @@ fun SettingsScreen(
                         modifier = Modifier.fillMaxWidth(),
                         singleLine = true,
                     )
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        FilterChip(selected = showAllUsers, onClick = { showAllUsers = !showAllUsers }, label = { Text("查看全员") })
-                        val hits = filtered(userQuery, showAllUsers)
-                        Text(
-                            "共 ${hits.size} 人",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.align(Alignment.CenterVertically),
-                        )
-                    }
-                    val hits = filtered(userQuery, showAllUsers)
-                    if (hits.isEmpty()) {
-                        Text(
-                            "输入关键词搜索，或点击「查看全员」",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.padding(vertical = 8.dp),
-                        )
-                    }
-                    hits.forEach { m ->
+                    Spacer(Modifier.height(8.dp))
+                    val users = hits(userQuery)
+                    Text(
+                        "共 ${users.size} 人",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    users.forEach { m ->
                         Row(Modifier.fillMaxWidth().padding(vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
                             Column(Modifier.weight(1f)) {
                                 Text("${m.displayName}（${m.username}）", style = MaterialTheme.typography.bodyMedium)
@@ -355,7 +332,7 @@ fun SettingsScreen(
                 }
             }
 
-            item { SettingsSection("审核分配（该成员的提交由谁审核）") }
+            item { SettingsSection("审核分配") }
             item {
                 Column(Modifier.padding(horizontal = 16.dp)) {
                     OutlinedTextField(
@@ -365,24 +342,8 @@ fun SettingsScreen(
                         modifier = Modifier.fillMaxWidth(),
                         singleLine = true,
                     )
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        FilterChip(selected = showAllAssign, onClick = { showAllAssign = !showAllAssign }, label = { Text("查看全员") })
-                    }
-                    val assignable = members.filter { it.role == "MEMBER" }
-                        .filter {
-                            (assignQuery.isBlank() && showAllAssign) ||
-                                it.username.contains(assignQuery.trim(), ignoreCase = true) ||
-                                it.displayName.contains(assignQuery.trim(), ignoreCase = true)
-                        }
-                    if (assignable.isEmpty()) {
-                        Text(
-                            "输入关键词搜索成员，或点击「查看全员」",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.padding(vertical = 8.dp),
-                        )
-                    }
-                    assignable.forEach { m ->
+                    Spacer(Modifier.height(8.dp))
+                    hits(assignQuery).filter { it.role == "MEMBER" }.forEach { m ->
                         val adminId = assignments[m.id]
                         val adminName = members.firstOrNull { it.id == adminId }?.displayName
                         Row(Modifier.fillMaxWidth().padding(vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -411,73 +372,7 @@ fun SettingsScreen(
                 }
             }
 
-            item { SettingsSection("人物预设（下拉数据源与可见性）") }
-            item {
-                Column(Modifier.padding(horizontal = 16.dp)) {
-                    OutlinedTextField(
-                        value = newPersonName,
-                        onValueChange = { newPersonName = it },
-                        label = { Text("新增人物姓名") },
-                        modifier = Modifier.fillMaxWidth(),
-                        singleLine = true,
-                    )
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Switch(checked = newPersonShared, onCheckedChange = { newPersonShared = it })
-                        Text(
-                            if (newPersonShared) "全租户共享" else "仅指定成员可见",
-                            modifier = Modifier.weight(1f),
-                        )
-                    }
-                    if (!newPersonShared) {
-                        members.forEach { m ->
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                Checkbox(
-                                    checked = m.id in selectedMemberIds,
-                                    onCheckedChange = { checked ->
-                                        selectedMemberIds = if (checked) selectedMemberIds + m.id
-                                        else selectedMemberIds - m.id
-                                    },
-                                )
-                                Text(m.displayName)
-                            }
-                        }
-                    }
-                    Button(
-                        onClick = {
-                            scope.launch {
-                                safeCall(setBusy, showMessage, onSessionExpired) {
-                                    if (newPersonName.isBlank()) throw IllegalStateException("请输入姓名")
-                                    repo.addPerson(newPersonName.trim(), newPersonShared, selectedMemberIds.toList())
-                                    newPersonName = ""
-                                    selectedMemberIds = emptySet()
-                                    newPersonShared = true
-                                    showMessage("人物已添加")
-                                    reload++
-                                }
-                            }
-                        },
-                        enabled = newPersonName.isNotBlank(),
-                        modifier = Modifier.fillMaxWidth(),
-                    ) { Text("添加人物") }
-                    Spacer(Modifier.height(8.dp))
-                    persons.forEach { p ->
-                        Row(Modifier.fillMaxWidth().padding(vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-                            Text(p.name, modifier = Modifier.weight(1f))
-                            TextButton(onClick = {
-                                scope.launch {
-                                    safeCall(setBusy, showMessage, onSessionExpired) {
-                                        repo.deletePerson(p.id)
-                                        showMessage("已删除")
-                                        reload++
-                                    }
-                                }
-                            }) { Text("删除") }
-                        }
-                    }
-                }
-            }
-
-            item { SettingsSection("账目保留期（待办不受影响）") }
+            item { SettingsSection("账目保留期") }
             item {
                 Row(Modifier.padding(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     listOf(1, 3, 6, 12).forEach { months ->
@@ -499,7 +394,7 @@ fun SettingsScreen(
             }
         }
 
-        item { SettingsSection("版本更新（下载覆盖安装，数据不变）") }
+        item { SettingsSection("版本更新") }
         item {
             Row(
                 Modifier.fillMaxWidth().padding(horizontal = 16.dp),

@@ -32,11 +32,11 @@ private val DarkColors = darkColorScheme(
 
 /** 业务语义色（账目/待办标记等），深浅色各自配比 */
 data class OneColors(
-    // 未结算账单（红）
+    // 未结算的还款日条 / 未结算徽章（红；红色只用于还款）
     val billUnsettled: Color,
-    // 已结算账单（绿）
+    // 已结算的还款日条 / 已结算徽章（绿）
     val billSettled: Color,
-    // 未还款账单的转账条（中性灰蓝；红色只留给还款日）
+    // 转账日条与「账单」标签（中性灰蓝，不带结算状态）
     val billTransfer: Color,
     // 待办（紫）
     val todo: Color,

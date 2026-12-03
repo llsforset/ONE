@@ -15,7 +15,6 @@ import com.lensen.one.server.entity.ReviewAssignment
 import com.lensen.one.server.mapper.ChannelMapper
 import com.lensen.one.server.mapper.MemberMapper
 import com.lensen.one.server.mapper.PersonMapper
-import com.lensen.one.server.mapper.PersonVisibilityMapper
 import com.lensen.one.server.mapper.RecordMapper
 import com.lensen.one.server.mapper.ReviewAssignmentMapper
 import com.lensen.one.server.security.SecurityUtils
@@ -33,7 +32,6 @@ class RecordService(
     private val personMapper: PersonMapper,
     private val channelMapper: ChannelMapper,
     private val memberMapper: MemberMapper,
-    private val personVisibilityMapper: PersonVisibilityMapper,
     private val reviewAssignmentMapper: ReviewAssignmentMapper,
     private val fileStorageService: FileStorageService,
     private val pushService: PushService,

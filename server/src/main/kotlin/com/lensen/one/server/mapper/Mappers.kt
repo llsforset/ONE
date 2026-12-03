@@ -6,7 +6,6 @@ import com.lensen.one.server.entity.Conversation
 import com.lensen.one.server.entity.Member
 import com.lensen.one.server.entity.Message
 import com.lensen.one.server.entity.Person
-import com.lensen.one.server.entity.PersonVisibility
 import com.lensen.one.server.entity.Record
 import com.lensen.one.server.entity.RefreshToken
 import com.lensen.one.server.entity.RetentionConfig
@@ -18,8 +17,6 @@ interface TenantMapper : BaseMapper<Tenant>
 interface MemberMapper : BaseMapper<Member>
 
 interface PersonMapper : BaseMapper<Person>
-
-interface PersonVisibilityMapper : BaseMapper<PersonVisibility>
 
 interface ChannelMapper : BaseMapper<Channel>
 

@@ -10,7 +10,7 @@ import java.time.LocalDateTime
 /**
  * 人物。tenant_id 交由租户插件在 INSERT 时自动注入。
  * memberId 非空表示这条人物对应一个账号（账单提交 / 直接添加时自动建立），展示名取账号当前昵称；
- * memberId 为空是管理员手工建的预设，visibleAll=false 时仅 [PersonVisibility] 里分配的成员可见。
+ * memberId 为空是管理员直接添加时手写姓名自动建的，同姓名复用同一条。
  */
 @TableName("person")
 class Person {

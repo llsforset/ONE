@@ -366,7 +366,7 @@ fun StatusBadge(status: String?) {
 @Composable
 fun TypeBadge(type: String) {
     val one = OnePalette.colors
-    val (text, color) = if (type == "TODO") "待办" to one.todo else "账单" to one.billUnsettled
+    val (text, color) = if (type == "TODO") "待办" to one.todo else "账单" to one.billTransfer
     Surface(color = color.copy(alpha = 0.12f), shape = RoundedCornerShape(6.dp)) {
         Text(
             text,
@@ -377,18 +377,28 @@ fun TypeBadge(type: String) {
     }
 }
 
-/** 金额转「元.分」字符串；先四舍五入到分，避免 66.6×100=6659.99… 被截成 66.59 */
+/** 金额转「元.分」字符串（不带千分位，事件条等窄处用）；先四舍五入到分，避免 66.6×100=6659.99… 被截成 66.59 */
 fun formatMoney(v: Double): String {
     val cents = (v * 100).roundToLong()
-    val yuan = cents / 100
-    val rem = (cents % 100 + 100) % 100
-    return "$yuan.${rem.toString().padStart(2, '0')}"
+    return "${cents / 100}.${((cents % 100 + 100) % 100).toString().padStart(2, '0')}"
+}
+
+/** 分 → 带千分位的「元.分」字符串（总览等宽处用） */
+fun formatAmount(cents: Long): String {
+    val grouped = (cents / 100).toString().reversed().chunked(3).joinToString(",").reversed()
+    return "$grouped.${((cents % 100 + 100) % 100).toString().padStart(2, '0')}"
 }
 
 /** 账单卡片：标签=账单+渠道；右侧=结算徽章（已审核左边）+ 审批状态 + 金额。
  *  转账日与还款日各显示一张：repayment=true 为还款日的那张（标签「还款」）。 */
 @Composable
-fun RecordCard(record: RecordView, trailing: (@Composable () -> Unit)? = null, repayment: Boolean = false) {
+fun RecordCard(
+    record: RecordView,
+    trailing: (@Composable () -> Unit)? = null,
+    repayment: Boolean = false,
+    /** 结算状态只属于还款那一条；日历里的转账卡不显示 */
+    showSettlement: Boolean = true,
+) {
     val settled = record.settlement == "SETTLED"
     // 还款相关的标记与日历一致：待还款红、已还款绿
     val repayColor = if (settled) OnePalette.colors.billSettled else OnePalette.colors.billUnsettled
@@ -422,11 +432,12 @@ fun RecordCard(record: RecordView, trailing: (@Composable () -> Unit)? = null, r
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
+                    // 转账卡上的还款时间不带状态色：结算状态只属于还款那一条
                     record.repayAt?.let {
                         Text(
                             text = "还款 ${it.take(16)}",
                             style = MaterialTheme.typography.bodySmall,
-                            color = repayColor,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                     }
                 }
@@ -436,7 +447,7 @@ fun RecordCard(record: RecordView, trailing: (@Composable () -> Unit)? = null, r
             }
             Column(horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 Row(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
-                    SettlementBadge(record.settlement)
+                    if (showSettlement) SettlementBadge(record.settlement)
                     StatusBadge(record.status)
                 }
                 Text(
@@ -445,7 +456,7 @@ fun RecordCard(record: RecordView, trailing: (@Composable () -> Unit)? = null, r
                     fontWeight = FontWeight.Bold,
                 )
                 if (record.imagePath != null) {
-                    Text("有截图", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Text("有材料", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
                 trailing?.invoke()
             }

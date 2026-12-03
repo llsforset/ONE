@@ -65,15 +65,6 @@ data class PresetRequest(
     val name: String,
 )
 
-data class PersonCreateRequest(
-    @field:NotBlank
-    @field:Size(max = 64)
-    val name: String,
-    /** true=全租户可见；false=仅 memberIds 里分配的成员可见（防联系人名单泄漏） */
-    val visibleAll: Boolean = true,
-    val memberIds: List<Long> = emptyList(),
-)
-
 data class PresetView(val id: Long, val name: String)
 
 // ---------- 上传 ----------

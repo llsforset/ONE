@@ -40,9 +40,8 @@ JOIN=$(echo "$RA" | jget "d['data']['member']['joinCode']")
 CHS=$(api GET /api/channels "$TOKEN_A" "")
 check "渠道种子=花呗+信用卡" "$(echo "$CHS" | python3 -c "import json,sys; names=[x['name'] for x in json.load(sys.stdin)['data']]; print('花呗' in names and '信用卡' in names)")" "True"
 HUA=$(echo "$CHS" | python3 -c "import json,sys; print([x['id'] for x in json.load(sys.stdin)['data'] if x['name']=='花呗'][0])")
-P=$(api POST /api/persons "$TOKEN_A" "{\"name\":\"张三\"}")
-check "建共享人物张三" "$(echo "$P" | jget "d['code']")" 0
-PID=$(echo "$P" | jget "d['data']['id']")
+# 人物预设已下线：人物=账号，手写姓名在直接添加时自动建档
+check "人物预设接口已下线" "$(curl -s -o /dev/null -w '%{http_code}' -H "Authorization: Bearer $TOKEN_A" "$BASE/api/persons")" 404
 
 echo "=== 2. 成员加入 + 账单提交（渠道+金额+转账日期必填，截图选填，人物自动=提交人账号） ==="
 RS=$(api POST /api/auth/register "" "{\"username\":\"staff$SUF\",\"password\":\"ONEpw12345678\",\"displayName\":\"小张\",\"mode\":\"JOIN\",\"joinCode\":\"$JOIN\"}")
@@ -96,10 +95,10 @@ check "成员看不到还款时间" "$(echo "$MEMBER_VIEW" | jget "d['data']['re
 check "还款日所在月份(1月)也返回该账单" "$(api GET "/api/records?month=2027-01" "$TOKEN_A" "" | jlen)" "1"
 check "成员的日历不按还款日返回(1月无账单)" "$(api GET "/api/records?month=2027-01" "$TOKEN_S" "" | python3 -c "import json,sys; print(sum(1 for x in json.load(sys.stdin)['data'] if x['type']=='BILL'))")" "0"
 check "成员的月视图里没有还款时间字段值" "$(api GET "/api/records?month=2026-12" "$TOKEN_S" "" | python3 -c "import json,sys; print(all(x['repayAt'] is None for x in json.load(sys.stdin)['data'] if x['type']=='BILL'))")" "True"
-# 早期版本的 App 审批时会带人物：显式指定仍然生效；不填转账时间则沿用提交时的值
-APX=$(api POST "/api/records/$SBID/approve" "$TOKEN_A" "{\"repayAt\":\"2027-01-05 12:00:00\",\"personId\":$PID,\"channelId\":$HUA}")
-check "显式指定人物仍生效" "$(echo "$APX" | jget "d['data']['personName']")" "张三"
+# 不填转账时间则沿用提交时的值，人物仍是提交人账号
+APX=$(api POST "/api/records/$SBID/approve" "$TOKEN_A" "{\"repayAt\":\"2027-01-05 12:00:00\",\"channelId\":$HUA}")
 check "不填转账时间=沿用提交值" "$(echo "$APX" | jget "d['data']['occurAt']")" "2026-12-20 10:00:00"
+check "审批不选人物时仍是提交人账号" "$(echo "$APX" | jget "d['data']['personName']")" "小张"
 check "进入12月日历(管理员)" "$(api GET "/api/records?month=2026-12" "$TOKEN_A" "" | jlen)" "2"
 check "还款日所在月份(1月)=2条" "$(api GET "/api/records?month=2027-01" "$TOKEN_A" "" | jlen)" "2"
 check "已审核列表(管理员A)" "$(api GET "/api/records?reviewed=true" "$TOKEN_A" "" | jlen)" "2"
@@ -140,10 +139,12 @@ MP=$(api POST /api/records "$TOKEN_A" "{\"type\":\"BILL\",\"personName\":\"李�
 MPID=$(echo "$MP" | jget "d['data']['id']")
 check "手写关联人直接添加=APPROVED" "$(echo "$MP" | jget "d['data']['status']")" "APPROVED"
 check "手写关联人的人物=手写名字" "$(echo "$MP" | jget "d['data']['personName']")" "李四$SUF"
-check "手写关联人自动建档" "$(api GET /api/persons "$TOKEN_A" "" | python3 -c "import json,sys; print(any(x['name']=='李四$SUF' for x in json.load(sys.stdin)['data']))")" "True"
 check "转账日与还款日都在12月" "$(api GET "/api/records?month=2026-12" "$TOKEN_A" "" | python3 -c "import json,sys; ids={x['id'] for x in json.load(sys.stdin)['data']}; print($ABID in ids and $MPID in ids)")" "True"
 check "只有还款日落在的月份(2月)也返回" "$(api GET "/api/records?month=2027-02" "$TOKEN_A" "" | python3 -c "import json,sys; ids={x['id'] for x in json.load(sys.stdin)['data'] if x['type']=='BILL'}; print(ids=={$MPID})")" "True"
 check "成员的2月只有自己的待办、没有按还款日带出的账单" "$(api GET "/api/records?month=2027-02" "$TOKEN_S" "" | python3 -c "import json,sys; d=json.load(sys.stdin)['data']; print(all(x['type']!='BILL' for x in d) and len(d)>0)")" "True"
+# 再用同一个手写姓名添加：复用同一条人物，不重复建档
+MP2=$(api POST /api/records "$TOKEN_A" "{\"type\":\"BILL\",\"personName\":\"李四$SUF\",\"channelId\":$HUA,\"amount\":\"9.00\",\"occurAt\":\"2026-12-04 09:00:00\",\"repayAt\":\"2027-02-06 09:00:00\"}")
+check "同名手写关联人复用同一人物" "$(echo "$MP2" | jget "d['data']['personId']")" "$(echo "$MP" | jget "d['data']['personId']")"
 check "没有任何关联人的账单仍走提交审核" "$(api POST /api/records "$TOKEN_A" "{\"type\":\"BILL\",\"channelId\":$HUA,\"amount\":\"66.00\"}" | jget "d['data']['status']")" "PENDING"
 
 echo "=== 9. 参数校验 ==="

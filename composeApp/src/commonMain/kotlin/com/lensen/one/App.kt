@@ -192,6 +192,7 @@ private fun MainScreen(
                     onSessionExpired = onLogout,
                     onAddBill = { overlay = Overlay.AddBill },
                     onAddTodo = { overlay = Overlay.AddTodo },
+                    isAdmin = member.role == "ADMIN",
                 )
                 MainTab.REVIEW -> ReviewScreen(
                     repo = repo,

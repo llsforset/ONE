@@ -52,15 +52,7 @@ class OneRepository(private val api: ApiClient) {
         api.put<Unit, PasswordBody>("/api/auth/password", PasswordBody(oldPassword, newPassword))
     }
 
-    // ---------- 预设 ----------
-
-    suspend fun persons(): List<PresetView> = api.get<List<PresetView>>("/api/persons").data.orEmpty()
-
-    suspend fun addPerson(name: String, visibleAll: Boolean, memberIds: List<Long>) {
-        api.post<Unit, PersonBody>("/api/persons", PersonBody(name.trim(), visibleAll, memberIds))
-    }
-
-    suspend fun deletePerson(id: Long) = api.delete<Unit>("/api/persons/$id")
+    // ---------- 渠道 ----------
 
     suspend fun channels(): List<PresetView> = api.get<List<PresetView>>("/api/channels").data.orEmpty()
 
@@ -217,14 +209,9 @@ class OneRepository(private val api: ApiClient) {
     // ---------- 版本更新 ----------
 
     /** 查询服务端最新版本；currentCode 为本机版本号 */
-    suspend fun checkUpdate(currentCode: Int): AppUpdateInfo {
-        val data = api.get<Map<String, Any?>>("/api/app/latest?current=$currentCode").data
-        return AppUpdateInfo(
-            hasUpdate = data?.get("hasUpdate") as? Boolean ?: false,
-            versionName = data?.get("versionName") as? String ?: "",
-            url = data?.get("url") as? String ?: "",
-        )
-    }
+    suspend fun checkUpdate(currentCode: Int): AppUpdateInfo =
+        api.get<AppUpdateInfo>("/api/app/latest?current=$currentCode").data
+            ?: throw ApiException(50000, "版本信息为空")
 
     /** 下载新版 APK 全量字节 */
     suspend fun downloadApk(): ByteArray = api.fetchBytes("/api/app/download")

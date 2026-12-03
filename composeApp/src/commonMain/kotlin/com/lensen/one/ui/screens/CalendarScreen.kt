@@ -6,6 +6,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
@@ -57,7 +58,7 @@ import com.lensen.one.ui.formatMoney
 import com.lensen.one.ui.loadOr
 import kotlinx.datetime.LocalDate
 
-// 事件颜色：还款日红（待还款）/ 绿（已还款），已结算账单绿，未还款账单的转账条中性灰蓝（随深浅主题），待办横条=紫
+// 事件颜色：还款日红（未结算）/ 绿（已结算），转账日始终中性灰蓝（随深浅主题），待办横条=紫
 // 成员端拿不到还款时间，所以日历上不会出现还款条，也就不会出现红色
 @Composable
 private fun colorBillUnsettled() = OnePalette.colors.billUnsettled
@@ -94,11 +95,11 @@ private fun rowHeightFor(lanes: Int): Dp =
 
 /**
  * 日历（苹果日历式）：事件横条直接画在行画布上。
- * - 账单：转账日与还款日各一条，同一天合并成一条。未结算的还款日红（其余不用红色），已结算绿，
- *   未结算账单的转账日中性灰蓝（显示金额）；还款日不在转账当天的，单独一条「还款」。成员端不展示还款日，只看得到转账日
+ * - 账单：转账日与还款日各一条，同一天合并成一条。转账日中性灰蓝（显示金额）；还款日未结算红、已结算绿——
+ *   结算状态只挂在还款那一条上；还款日不在转账当天的，单独一条「还款」。成员端不展示还款日，只看得到转账日
  * - 待办：紫色横条显示名称；跨天待办连成一条直线
  * - 事件按天找空位逐行紧挨堆叠，不留空行
- * - 点格子查看下方「详情条目」；右下角双入口：记代办 / 账目审核
+ * - 点格子查看下方「详情条目」；右下角双入口：记代办 / 账目审核；顶部「账目总览」看本月与按人的统计
  */
 @Composable
 fun CalendarScreen(
@@ -109,15 +110,27 @@ fun CalendarScreen(
     onSessionExpired: () -> Unit,
     onAddBill: () -> Unit,
     onAddTodo: () -> Unit,
+    isAdmin: Boolean = false,
 ) {
     var month by remember { mutableStateOf(DateUtil.today()) }
     var selected by remember { mutableStateOf(DateUtil.today()) }
     var records by remember { mutableStateOf<List<RecordView>>(emptyList()) }
+    var showOverview by remember { mutableStateOf(false) }
 
     LaunchedEffect(month, refreshTick) {
         loadOr(onSessionExpired, showMessage, "calendar") {
             records = repo.recordsMonth(DateUtil.monthKey(month))
         }
+    }
+
+    if (showOverview) {
+        BillOverviewScreen(
+            month = month,
+            records = records,
+            showRepay = isAdmin,
+            onClose = { showOverview = false },
+        )
+        return
     }
 
     fun coversDay(r: RecordView, prefix: String): Boolean {
@@ -132,11 +145,12 @@ fun CalendarScreen(
             if (r.type == "BILL") {
                 val occurPrefix = r.occurAt?.take(10)
                 val repayPrefix = r.repayAt?.take(10)
-                if (occurPrefix == prefix) items.add(DayItem(r, repay = false))
+                val repayToday = repayPrefix == prefix
                 // 转账与还款同一天的账单只出一张卡（转账卡上带还款时间），不重复
-                if (repayPrefix == prefix && repayPrefix != occurPrefix) items.add(DayItem(r, repay = true))
+                if (occurPrefix == prefix) items.add(DayItem(r, repay = false, repayDay = repayToday))
+                if (repayToday && repayPrefix != occurPrefix) items.add(DayItem(r, repay = true, repayDay = true))
             } else if (coversDay(r, prefix)) {
-                items.add(DayItem(r, repay = false))
+                items.add(DayItem(r, repay = false, repayDay = false))
             }
         }
         // 按当天时间先后排列
@@ -161,9 +175,17 @@ fun CalendarScreen(
                     "${month.year} 年 ${month.monthNumber} 月",
                     style = MaterialTheme.typography.titleMedium,
                     fontWeight = FontWeight.Bold,
+                    maxLines = 1,
                     modifier = Modifier.weight(1f),
                 )
-                TextButton(onClick = { month = DateUtil.today(); selected = month }) { Text("今天") }
+                TextButton(
+                    onClick = { showOverview = true },
+                    contentPadding = PaddingValues(horizontal = 6.dp),
+                ) { Text("账目总览") }
+                TextButton(
+                    onClick = { month = DateUtil.today(); selected = month },
+                    contentPadding = PaddingValues(horizontal = 6.dp),
+                ) { Text("今天") }
                 IconButton(onClick = { month = DateUtil.addMonths(month, 1); selected = month }) {
                     Icon(Icons.Outlined.ChevronRight, contentDescription = "下月")
                 }
@@ -206,7 +228,12 @@ fun CalendarScreen(
             } else {
                 LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     items(dayList, key = { it.key }) {
-                        if (it.record.type == "TODO") TodoCard(it.record) else RecordCard(it.record, repayment = it.repay)
+                        if (it.record.type == "TODO") {
+                            TodoCard(it.record)
+                        } else {
+                            // 结算状态只挂在还款那一条上
+                            RecordCard(it.record, repayment = it.repay, showSettlement = it.repayDay)
+                        }
                     }
                 }
             }
@@ -239,7 +266,7 @@ fun CalendarScreen(
 }
 
 /** 「详情条目」里的一行：同一笔账单在转账日与还款日各一条（同一天只留转账那条），key 不能重复 */
-private class DayItem(val record: RecordView, val repay: Boolean) {
+private class DayItem(val record: RecordView, val repay: Boolean, val repayDay: Boolean = false) {
     val key = "${record.id}-${if (repay) "repay" else "occur"}"
 }
 
@@ -405,12 +432,11 @@ private fun WeekRow(
                 else -> RoundedCornerShape(0.dp)
             }
             val barColor = if (ev.isBill) {
-                val settled = ev.record.settlement == "SETTLED"
+                // 结算状态只挂在还款那一条上：还款日未结算红 / 已结算绿；转账日始终中性色
                 val base = when {
-                    settled -> colorBillSettled()
-                    // 未结算 + 还款日 = 红；其余一律不用红色
-                    ev.repayDay -> colorBillUnsettled()
-                    else -> colorBillTransfer()
+                    !ev.repayDay -> colorBillTransfer()
+                    ev.record.settlement == "SETTLED" -> colorBillSettled()
+                    else -> colorBillUnsettled()
                 }
                 base.copy(alpha = OnePalette.colors.eventBarAlpha)
             } else {
