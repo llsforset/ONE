@@ -95,11 +95,12 @@ private fun rowHeightFor(lanes: Int): Dp =
 
 /**
  * 日历（苹果日历式）：事件横条直接画在行画布上。
- * - 账单：转账日与还款日各一条，同一天合并成一条。转账日中性灰蓝（显示金额）；还款日未结算红、已结算绿——
- *   结算状态只挂在还款那一条上；还款日不在转账当天的，单独一条「还款」。成员端不展示还款日，只看得到转账日
+ * - 账单：转账日与还款日各一条，同一天合并成一条，条上一律只显示金额（文字只留给待办）。
+ *   转账日中性灰蓝；还款日未结算红、已结算绿——结算状态只挂在还款那一条上。成员端不展示还款日，只看得到转账日
  * - 待办：紫色横条显示名称；跨天待办连成一条直线
  * - 事件按天找空位逐行紧挨堆叠，不留空行
- * - 点格子查看下方「详情条目」；点条目打开条目详情（管理员可在账目详情里改结算状态等）；右下角双入口：记代办 / 账目审核；
+ * - 点格子查看下方「详情条目」；点条目打开条目详情（转账条目与还款条目各管各的，管理员可在还款条目里改结算状态）；
+ *   右下角双入口：记代办 / 账目审核；
  *   顶部「账目总览」看本月与按人的统计
  */
 @Composable
@@ -112,7 +113,8 @@ fun CalendarScreen(
     onAddBill: () -> Unit,
     onAddTodo: () -> Unit,
     isAdmin: Boolean = false,
-    onOpenRecord: (Long) -> Unit = {},
+    ownPersonId: Long? = null,
+    onOpenRecord: (recordId: Long, entry: BillEntry) -> Unit = { _, _ -> },
 ) {
     var month by remember { mutableStateOf(DateUtil.today()) }
     var selected by remember { mutableStateOf(DateUtil.today()) }
@@ -130,6 +132,8 @@ fun CalendarScreen(
             month = month,
             records = records,
             showRepay = isAdmin,
+            // 成员在总览里只看自己名下的账
+            ownPersonId = ownPersonId,
             onClose = { showOverview = false },
         )
         return
@@ -230,15 +234,21 @@ fun CalendarScreen(
             } else {
                 LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     items(dayList, key = { it.key }) {
+                        // 转账条目与还款条目各管各的；转账和还款同一天的合并条目两边都能看
+                        val entry = when {
+                            it.repay -> BillEntry.REPAY
+                            it.repayDay -> BillEntry.BOTH
+                            else -> BillEntry.TRANSFER
+                        }
                         if (it.record.type == "TODO") {
-                            TodoCard(it.record, onClick = { onOpenRecord(it.record.id) })
+                            TodoCard(it.record, onClick = { onOpenRecord(it.record.id, entry) })
                         } else {
                             // 结算状态只挂在还款那一条上
                             RecordCard(
                                 it.record,
                                 repayment = it.repay,
                                 showSettlement = it.repayDay,
-                                onClick = { onOpenRecord(it.record.id) },
+                                onClick = { onOpenRecord(it.record.id, entry) },
                             )
                         }
                     }
@@ -284,7 +294,7 @@ private class WeekEvent(
     val endIdx: Int, // 本周内结束天（含）
     val trueStart: Boolean, // 真实起点在本周
     val trueEnd: Boolean, // 真实终点在本周
-    /** 纯还款条（文字「还款」）；转账日与还款日同一天时合并成转账那一条，不单独出还款条 */
+    /** 纯还款条（条上同样是金额，靠颜色区分）；转账日与还款日同一天时合并成转账那一条，不单独出还款条 */
     val repay: Boolean = false,
     /** 落在还款日上的条（纯还款条，或转账与还款同一天的合并条）：未结算时为红色 */
     val repayDay: Boolean = false,
@@ -477,9 +487,9 @@ private fun WeekRow(
                             )
                         }
                         Text(
+                            // 账目条目只显示金额，文字只留给待办
                             text = when {
                                 !ev.isBill -> ev.record.title ?: "待办"
-                                ev.repay -> "还款"
                                 else -> "¥${formatMoney(ev.record.amount)}"
                             },
                             fontSize = 8.sp,

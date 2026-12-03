@@ -12,12 +12,14 @@ import com.lensen.one.server.dto.RegisterRequest
 import com.lensen.one.server.dto.TokenResponse
 import com.lensen.one.server.entity.Channel
 import com.lensen.one.server.entity.Member
+import com.lensen.one.server.entity.Person
 import com.lensen.one.server.entity.RefreshToken
 import com.lensen.one.server.entity.RetentionConfig
 import com.lensen.one.server.entity.Role
 import com.lensen.one.server.entity.Tenant
 import com.lensen.one.server.mapper.ChannelMapper
 import com.lensen.one.server.mapper.MemberMapper
+import com.lensen.one.server.mapper.PersonMapper
 import com.lensen.one.server.mapper.RefreshTokenMapper
 import com.lensen.one.server.mapper.RetentionConfigMapper
 import com.lensen.one.server.mapper.TenantMapper
@@ -36,6 +38,7 @@ import java.util.Base64
 class AuthService(
     private val tenantMapper: TenantMapper,
     private val memberMapper: MemberMapper,
+    private val personMapper: PersonMapper,
     private val channelMapper: ChannelMapper,
     private val retentionConfigMapper: RetentionConfigMapper,
     private val refreshTokenMapper: RefreshTokenMapper,
@@ -165,8 +168,7 @@ class AuthService(
             throw ApiException(ErrorCode.USERNAME_OR_PASSWORD_WRONG, "原密码不正确")
         }
         member.passwordHash = passwordEncoder.encode(newPassword)
-        val rows = memberMapper.updateById(member)
-        println("ONE-DBG changePassword memberId=$memberId rows=$rows newHash=${member.passwordHash.take(10)}")
+        memberMapper.updateById(member)
         // 只吊销该成员的刷新令牌（其他用户不受影响）
         refreshTokenMapper.delete(QueryWrapper<RefreshToken>().eq("member_id", memberId))
     }
@@ -266,6 +268,8 @@ class AuthService(
         chatId = member.chatId,
         // 加入码只有管理员可见
         joinCode = if (member.role == Role.ADMIN) tenant.joinCode else null,
+        // 账号对应的账目人物：有账过的账号才有
+        personId = member.id?.let { id -> personMapper.selectOne(QueryWrapper<Person>().eq("member_id", id))?.id },
     )
 
     private fun generateJoinCode(): String {

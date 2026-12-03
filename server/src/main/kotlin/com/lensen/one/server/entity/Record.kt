@@ -42,13 +42,15 @@ class Record {
     var occurAt: LocalDateTime? = null
     /** 账单还款时间：管理员在审批或直接添加时填写；日历上还款日也显示事件 */
     var repayAt: LocalDateTime? = null
+    /** 还款提醒时间（仅账单）：空 = 到还款时间再提醒；管理员可单独提前设一个 */
+    var repayRemindAt: LocalDateTime? = null
     /** 待办跨天结束时间（null=单日） */
     var endAt: LocalDateTime? = null
     var remindAt: LocalDateTime? = null
     var reminded: Boolean = false
     /** 计划时间点的提醒是否已发送（与 remindAt 的提醒相互独立） */
     var remindedAtOccur: Boolean = false
-    /** 还款时间点的提醒是否已发送（仅账单） */
+    /** 还款提醒是否已发送（仅账单；按 repayRemindAt，没设则按 repayAt） */
     var remindedRepay: Boolean = false
     var status: RecordStatus? = null
     var settlement: Settlement? = null

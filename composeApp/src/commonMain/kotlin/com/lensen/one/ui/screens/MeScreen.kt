@@ -396,13 +396,17 @@ fun SettingsScreen(
 
         item { SettingsSection("版本更新") }
         item {
+            // 与上面「降为成员」同一套样式：左侧说明、右侧文字按钮
             Row(
-                Modifier.fillMaxWidth().padding(horizontal = 16.dp),
+                Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween,
             ) {
-                Text("当前版本 v${AppMeta.VERSION_NAME}", style = MaterialTheme.typography.bodyMedium)
-                Button(onClick = {
+                Text(
+                    "当前版本 v${AppMeta.VERSION_NAME}",
+                    style = MaterialTheme.typography.bodyMedium,
+                    modifier = Modifier.weight(1f),
+                )
+                TextButton(onClick = {
                     scope.launch {
                         safeCall(
                             setBusy = { checkingUpdate = it },

@@ -187,7 +187,8 @@ check "金额3位小数=400" "$(api PUT "/api/records/$ABID" "$TOKEN_A" '{"amoun
 check "非法结算状态=400" "$(api PUT "/api/records/$ABID" "$TOKEN_A" '{"settlement":"PAID"}' | jget "d['code']")" 40000
 check "被驳回的账单不可修改=400" "$(api PUT "/api/records/$SB3ID" "$TOKEN_A" '{"settlement":"SETTLED"}' | jget "d['code']")" 40000
 check "待办不可修改=400" "$(api PUT "/api/records/$TDID" "$TOKEN_A" '{"settlement":"SETTLED"}' | jget "d['code']")" 40000
-check "材料不存在=400" "$(api PUT "/api/records/$ABID" "$TOKEN_A" '{"imagePath":"209901/not-exist.png"}' | jget "d['code']")" 40000
+check "添加时材料不存在=400" "$(api POST /api/records "$TOKEN_A" "{\"type\":\"BILL\",\"relatedMemberId\":$STAFF_ID,\"channelId\":$HUA,\"amount\":\"1.00\",\"occurAt\":\"2026-12-01 09:00:00\",\"repayAt\":\"2026-12-21 09:00:00\",\"imagePath\":\"209901/not-exist.png\"}" | jget "d['code']")" 40000
+check "修改时材料不存在=400" "$(api PUT "/api/records/$ABID" "$TOKEN_A" '{"imagePath":"209901/not-exist.png"}' | jget "d['code']")" 40000
 check "移除材料" "$(api PUT "/api/records/$ABID" "$TOKEN_A" '{"removeImage":true}' | jget "d['data']['imagePath']")" "None"
 check "移除后图片接口=404" "$(curl -s -o /dev/null -w '%{http_code}' -H "Authorization: Bearer $TOKEN_A" "$BASE/api/records/$ABID/image")" 404
 check "旧结算接口仍可用(兼容旧版App)" "$(api PUT "/api/records/$ABID/settlement" "$TOKEN_A" '{"settled":false}' | jget "d['data']['settlement']")" "UNSETTLED"
@@ -198,6 +199,19 @@ check "成员看不到他人待审核账单=404" "$(api GET "/api/records/$PBID"
 check "成员拿不到他人待审核账单的图片=404" "$(curl -s -o /dev/null -w '%{http_code}' -H "Authorization: Bearer $TOKEN_S" "$BASE/api/records/$PBID/image")" 404
 check "提交人自己可看" "$(api GET "/api/records/$PBID" "$TOKEN_A2" "" | jget "d['code']")" 0
 check "管理员可看" "$(api GET "/api/records/$PBID" "$TOKEN_A" "" | jget "d['code']")" 0
+# 还款提醒时间：审批 / 直接添加 / 修改时都能单独设；成员端看不到
+SB4ID=$(api POST /api/records "$TOKEN_S" "{\"type\":\"BILL\",\"channelId\":$HUA,\"amount\":\"15.00\"}" | jget "d['data']['id']")
+AR=$(api POST "/api/records/$SB4ID/approve" "$TOKEN_A" "{\"repayAt\":\"2027-03-10 12:00:00\",\"channelId\":$HUA,\"repayRemindAt\":\"2027-03-09 09:00:00\"}")
+check "审批时设置还款提醒时间" "$(echo "$AR" | jget "d['data']['repayRemindAt']")" "2027-03-09 09:00:00"
+check "成员看不到还款提醒时间" "$(api GET "/api/records/$SB4ID" "$TOKEN_S" "" | jget "d['data']['repayRemindAt']")" "None"
+check "成员 me 返回自己的 personId（总览只看自己的账）" "$(api GET /api/auth/me "$TOKEN_S" "" | jget "d['data']['personId']")" "$(echo "$AP" | jget "d['data']['personId']")"
+DR=$(api POST /api/records "$TOKEN_A" "{\"type\":\"BILL\",\"relatedMemberId\":$STAFF_ID,\"channelId\":$HUA,\"amount\":\"16.00\",\"occurAt\":\"2027-03-01 09:00:00\",\"repayAt\":\"2027-03-20 09:00:00\",\"repayRemindAt\":\"2027-03-19 09:00:00\"}")
+check "直接添加时设置还款提醒时间" "$(echo "$DR" | jget "d['data']['repayRemindAt']")" "2027-03-19 09:00:00"
+check "过去的还款提醒时间=400" "$(api POST /api/records "$TOKEN_A" "{\"type\":\"BILL\",\"relatedMemberId\":$STAFF_ID,\"channelId\":$HUA,\"amount\":\"16.00\",\"occurAt\":\"2027-03-01 09:00:00\",\"repayAt\":\"2027-03-20 09:00:00\",\"repayRemindAt\":\"2026-01-01 09:00:00\"}" | jget "d['code']")" 40000
+check "修改：设置还款提醒时间" "$(api PUT "/api/records/$ABID" "$TOKEN_A" '{"repayRemindAt":"2027-02-01 09:00:00"}' | jget "d['data']['repayRemindAt']")" "2027-02-01 09:00:00"
+check "修改：同时设置和清除=400" "$(api PUT "/api/records/$ABID" "$TOKEN_A" '{"repayRemindAt":"2027-02-01 09:00:00","clearRepayRemind":true}' | jget "d['code']")" 40000
+check "修改：关闭还款提醒" "$(api PUT "/api/records/$ABID" "$TOKEN_A" '{"clearRepayRemind":true}' | jget "d['data']['repayRemindAt']")" "None"
+check "关闭后已落库" "$(api GET "/api/records/$ABID" "$TOKEN_A" "" | jget "d['data']['repayRemindAt']")" "None"
 
 echo "=== 11. 资料 / 改密 ==="
 # 重新登录拿全新令牌（贴近真实场景）

@@ -114,6 +114,34 @@ fun DateTimeRow(
     }
 }
 
+/** 「单独设置还款提醒」：默认关闭 = 到还款时间再提醒；打开后自己选提醒时间（调用方默认让它跟随还款时间） */
+@Composable
+internal fun RepayReminderPicker(
+    on: Boolean,
+    date: LocalDate,
+    hour: Int,
+    minute: Int,
+    onToggle: (Boolean) -> Unit,
+    onDate: (LocalDate) -> Unit,
+    onTime: (Int, Int) -> Unit,
+) {
+    FilterChip(selected = on, onClick = { onToggle(!on) }, label = { Text("单独设置还款提醒") })
+    if (on) {
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            DateField("提醒日期", date, onDate, Modifier.weight(1f))
+            TimeField(label = "提醒时间", hour = hour, minute = minute, onChange = onTime, modifier = Modifier.weight(1f))
+        }
+    }
+}
+
+/** 打开了「单独设置还款提醒」时提醒时间必须是未来时间，否则抛业务提示 */
+internal fun resolveRepayRemindAt(on: Boolean, date: LocalDate, hour: Int, minute: Int): String? {
+    if (!on) return null
+    val picked = DateUtil.at(date, hour, minute)
+    if (picked <= DateUtil.nowDateTimeString()) throw IllegalStateException("提醒时间需晚于当前时间")
+    return picked
+}
+
 /** 当前时刻的小时 / 分钟（服务端格式字符串 yyyy-MM-dd HH:mm:ss） */
 private fun currentHour() = DateUtil.nowDateTimeString().substring(11, 13).toInt()
 private fun currentMinute() = DateUtil.nowDateTimeString().substring(14, 16).toInt()
@@ -159,6 +187,13 @@ fun AddBillScreen(
     var repayDate by remember { mutableStateOf<LocalDate?>(null) }
     var repayHour by remember { mutableIntStateOf(12) }
     var repayMinute by remember { mutableIntStateOf(0) }
+    // 还款提醒：默认不单独设（到还款时间再提醒）
+    var repayRemindOn by remember { mutableStateOf(false) }
+    // 提醒时间默认跟随还款时间，单独改过之后才固定
+    var repayRemindCustomized by remember { mutableStateOf(false) }
+    var repayRemindDate by remember { mutableStateOf(DateUtil.today()) }
+    var repayRemindHour by remember { mutableIntStateOf(12) }
+    var repayRemindMinute by remember { mutableIntStateOf(0) }
     val scope = rememberCoroutineScope()
 
     val pickImage = rememberImagePicker { bytes, mime, name ->
@@ -196,7 +231,8 @@ fun AddBillScreen(
                         repayMinute,
                     )
                     if (repayAt < occurAt) throw IllegalStateException("还款时间不能早于转账时间")
-                    repo.addBillDirect(relatedMemberId, name, cid, amount, occurAt, repayAt, imagePath)
+                    val repayRemindAt = resolveRepayRemindAt(repayRemindOn, repayRemindDate, repayRemindHour, repayRemindMinute)
+                    repo.addBillDirect(relatedMemberId, name, cid, amount, occurAt, repayAt, imagePath, repayRemindAt)
                     onDone("已添加")
                 } else {
                     repo.submitBill(cid, amount, occurAt, imagePath)
@@ -266,10 +302,42 @@ fun AddBillScreen(
                         date = repayDate,
                         hour = repayHour,
                         minute = repayMinute,
-                        onDate = { repayDate = it },
+                        onDate = { date ->
+                            repayDate = date
+                            if (repayRemindOn && !repayRemindCustomized) repayRemindDate = date
+                        },
                         onTime = { hour, minute ->
                             repayHour = hour
                             repayMinute = minute
+                            if (repayRemindOn && !repayRemindCustomized) {
+                                repayRemindHour = hour
+                                repayRemindMinute = minute
+                            }
+                        },
+                    )
+                    RepayReminderPicker(
+                        on = repayRemindOn,
+                        date = repayRemindDate,
+                        hour = repayRemindHour,
+                        minute = repayRemindMinute,
+                        onToggle = { turnOn ->
+                            repayRemindOn = turnOn
+                            repayRemindCustomized = false
+                            // 打开时默认跟随还款时间
+                            if (turnOn) {
+                                repayRemindDate = repayDate ?: DateUtil.today()
+                                repayRemindHour = repayHour
+                                repayRemindMinute = repayMinute
+                            }
+                        },
+                        onDate = {
+                            repayRemindDate = it
+                            repayRemindCustomized = true
+                        },
+                        onTime = { hour, minute ->
+                            repayRemindHour = hour
+                            repayRemindMinute = minute
+                            repayRemindCustomized = true
                         },
                     )
                 }

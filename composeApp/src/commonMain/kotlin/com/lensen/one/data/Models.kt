@@ -19,6 +19,8 @@ data class MemberInfo(
     val tenantName: String,
     val chatId: String? = null,
     val joinCode: String? = null,
+    /** 账号对应的账目人物；账目总览按它认出自己的账，没有账过的账号为空 */
+    val personId: Long? = null,
 )
 
 @Serializable
@@ -63,6 +65,8 @@ data class RecordView(
     val endAt: String? = null,
     /** 账单还款时间：管理员审批或直接添加时填写；日历上这一天也显示事件 */
     val repayAt: String? = null,
+    /** 还款提醒时间：管理员单独设的；没设 = 到还款时间再提醒。成员端为 null */
+    val repayRemindAt: String? = null,
     val remindAt: String? = null,
     val isFuture: Boolean = false,
     val remark: String? = null,
@@ -128,6 +132,8 @@ data class CreateRecordBody(
     val occurAt: String? = null,
     /** 账单还款时间：直接添加必填；提交审核时由管理员审批填写 */
     val repayAt: String? = null,
+    /** 还款提醒时间（管理员直接添加时选填）：不填 = 到还款时间再提醒 */
+    val repayRemindAt: String? = null,
     val endAt: String? = null,
     val remindAt: String? = null,
     val imagePath: String? = null,
@@ -142,6 +148,8 @@ data class ApproveBody(
     val occurAt: String? = null,
     /** 还款时间（管理员必填） */
     val repayAt: String,
+    /** 还款提醒时间（选填）：不填 = 到还款时间再提醒 */
+    val repayRemindAt: String? = null,
     /** 不填则沿用提交时绑定的账号 */
     val personId: Long? = null,
     val channelId: Long,
@@ -159,6 +167,9 @@ data class UpdateBillBody(
     val amount: String? = null,
     val occurAt: String? = null,
     val repayAt: String? = null,
+    /** 单独设置的还款提醒时间；clearRepayRemind=true 表示关掉它，两者互斥 */
+    val repayRemindAt: String? = null,
+    val clearRepayRemind: Boolean? = null,
     /** SETTLED / UNSETTLED */
     val settlement: String? = null,
     /** 新材料（已上传后的存储路径）；与 removeImage 互斥 */

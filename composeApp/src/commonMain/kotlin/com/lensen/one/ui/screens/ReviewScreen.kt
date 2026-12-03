@@ -75,6 +75,13 @@ fun ReviewScreen(
     var repayDate by remember { mutableStateOf<LocalDate?>(null) }
     var repayHour by remember { mutableIntStateOf(12) }
     var repayMinute by remember { mutableIntStateOf(0) }
+    // 还款提醒：默认不单独设（到还款时间再提醒）
+    var repayRemindOn by remember { mutableStateOf(false) }
+    // 提醒时间默认跟随还款时间，单独改过之后才固定
+    var repayRemindCustomized by remember { mutableStateOf(false) }
+    var repayRemindDate by remember { mutableStateOf(DateUtil.today()) }
+    var repayRemindHour by remember { mutableIntStateOf(12) }
+    var repayRemindMinute by remember { mutableIntStateOf(0) }
     var approveAmount by remember { mutableStateOf("") }
     var approveChannel by remember { mutableStateOf<Long?>(null) }
     var rejectTarget by remember { mutableStateOf<RecordView?>(null) }
@@ -141,6 +148,8 @@ fun ReviewScreen(
                                     repayDate = null
                                     repayHour = 12
                                     repayMinute = 0
+                                    repayRemindOn = false
+                                    repayRemindCustomized = false
                                     approveError = null
                                 }) { Text("通过") }
                                 TextButton(onClick = { rejectTarget = record; rejectReason = ""; rejectError = false }) {
@@ -202,7 +211,11 @@ fun ReviewScreen(
                     )
                     Text("还款时间", style = MaterialTheme.typography.labelLarge)
                     DateField(
-                        "日期", repayDate, { repayDate = it; approveError = null },
+                        "日期", repayDate, { date ->
+                            repayDate = date
+                            approveError = null
+                            if (repayRemindOn && !repayRemindCustomized) repayRemindDate = date
+                        },
                         Modifier.fillMaxWidth(), placeholder = "请选择",
                     )
                     TimeField(
@@ -213,8 +226,41 @@ fun ReviewScreen(
                             repayHour = hour
                             repayMinute = minute
                             approveError = null
+                            if (repayRemindOn && !repayRemindCustomized) {
+                                repayRemindHour = hour
+                                repayRemindMinute = minute
+                            }
                         },
                         modifier = Modifier.fillMaxWidth(),
+                    )
+                    // 这个提醒时间是提醒「该还款了」，跟转账无关
+                    RepayReminderPicker(
+                        on = repayRemindOn,
+                        date = repayRemindDate,
+                        hour = repayRemindHour,
+                        minute = repayRemindMinute,
+                        onToggle = { turnOn ->
+                            repayRemindOn = turnOn
+                            repayRemindCustomized = false
+                            approveError = null
+                            // 打开时默认跟随还款时间
+                            if (turnOn) {
+                                repayRemindDate = repayDate ?: DateUtil.today()
+                                repayRemindHour = repayHour
+                                repayRemindMinute = repayMinute
+                            }
+                        },
+                        onDate = {
+                            repayRemindDate = it
+                            repayRemindCustomized = true
+                            approveError = null
+                        },
+                        onTime = { hour, minute ->
+                            repayRemindHour = hour
+                            repayRemindMinute = minute
+                            repayRemindCustomized = true
+                            approveError = null
+                        },
                     )
                     OutlinedTextField(
                         value = approveAmount,
@@ -229,12 +275,14 @@ fun ReviewScreen(
                     val amountText = approveAmount.trim()
                     val occurAt = DateUtil.at(approveDate, approveHour, approveMinute)
                     val picked = repayDate?.let { DateUtil.at(it, repayHour, repayMinute) }
+                    val remindPicked = if (repayRemindOn) DateUtil.at(repayRemindDate, repayRemindHour, repayRemindMinute) else null
                     approveError = when {
                         approveChannel == null -> "请选择渠道"
                         amountText.isNotEmpty() && !Regex("^\\d{1,10}(\\.\\d{1,2})?$").matches(amountText) ->
                             "金额需为大于 0 的数字，最多两位小数"
                         picked == null -> "请选择还款时间"
                         picked < occurAt -> "还款时间不能早于转账时间"
+                        remindPicked != null && remindPicked <= DateUtil.nowDateTimeString() -> "提醒时间需晚于当前时间"
                         else -> null
                     }
                     val cid = approveChannel
@@ -242,7 +290,7 @@ fun ReviewScreen(
                     if (approveError == null && cid != null && repayAt != null) {
                         scope.launch {
                             safeCall(setBusy, showMessage, onSessionExpired) {
-                                repo.approve(target.id, occurAt, repayAt, cid, amountText.takeIf { it.isNotEmpty() })
+                                repo.approve(target.id, occurAt, repayAt, cid, amountText.takeIf { it.isNotEmpty() }, remindPicked)
                                 showMessage("已通过并录入")
                                 approveTarget = null
                                 onChanged()

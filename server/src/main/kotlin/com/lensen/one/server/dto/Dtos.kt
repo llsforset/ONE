@@ -55,6 +55,8 @@ data class MemberInfo(
     val chatId: String? = null,
     /** 只有管理员可见（用于邀请新成员） */
     val joinCode: String?,
+    /** 账号对应的账目人物（账目总览按它认出自己的账）；没有账过的账号为空 */
+    val personId: Long? = null,
 )
 
 // ---------- 预设 ----------
@@ -91,6 +93,9 @@ data class RecordRequest(
     val occurAt: LocalDateTime? = null,
     /** 账单还款时间：管理员直接添加时必填；提交审核时忽略，由管理员审批时填写 */
     val repayAt: LocalDateTime? = null,
+    /** 还款提醒时间（直接添加时选填）：不填 = 到还款时间再提醒 */
+    @field:Future(message = "提醒时间必须是未来时间")
+    val repayRemindAt: LocalDateTime? = null,
     /** TODO 跨天结束时间（选填，与计划日期连成一片） */
     @field:Future(message = "结束时间必须是未来时间")
     val endAt: LocalDateTime? = null,
@@ -110,6 +115,9 @@ data class ApproveRequest(
     val occurAt: LocalDateTime? = null,
     /** 还款时间：管理员审批时填写 */
     @field:NotNull val repayAt: LocalDateTime,
+    /** 还款提醒时间（选填）：不填 = 到还款时间再提醒 */
+    @field:Future(message = "提醒时间必须是未来时间")
+    val repayRemindAt: LocalDateTime? = null,
     /** 不填则沿用提交时绑定的账号 */
     val personId: Long? = null,
     @field:NotNull val channelId: Long,
@@ -133,6 +141,10 @@ data class RecordUpdateRequest(
     val amount: BigDecimal? = null,
     val occurAt: LocalDateTime? = null,
     val repayAt: LocalDateTime? = null,
+    /** 单独设置的还款提醒时间；clearRepayRemind=true 表示关掉它（回到还款时间到点提醒），两者互斥 */
+    @field:Future(message = "提醒时间必须是未来时间")
+    val repayRemindAt: LocalDateTime? = null,
+    val clearRepayRemind: Boolean = false,
     /** SETTLED / UNSETTLED */
     val settlement: String? = null,
     /** 新材料（先走 /api/uploads 拿到存储路径）；不能与 removeImage 同时提交 */
@@ -154,6 +166,8 @@ data class RecordView(
     val occurAt: LocalDateTime?,
     val endAt: LocalDateTime? = null,
     val repayAt: LocalDateTime? = null,
+    /** 还款提醒时间；成员端不返回 */
+    val repayRemindAt: LocalDateTime? = null,
     val remindAt: LocalDateTime?,
     val isFuture: Boolean,
     val remark: String?,

@@ -19,7 +19,8 @@ data class StoredFile(val path: String, val mime: String)
 /**
  * 截图存储：本地磁盘（按月分目录 + UUID 随机文件名）。
  * 安全措施：扩展名/MIME 白名单、文件头魔数校验、大小限制、路径穿越防护。
- * 生产部署时目录应在应用目录之外并做好备份；随账目到期一并物理删除（无痕迹）。
+ * 生产部署时目录应在应用目录之外并做好备份；随账目到期一并物理删除（无痕迹）；
+ * 没有任何账目引用的上传文件（选了却没保存）由定时清理回收。
  */
 @Service
 class FileStorageService(@Value("\${app.upload-dir}") uploadDir: String) {
@@ -62,6 +63,24 @@ class FileStorageService(@Value("\${app.upload-dir}") uploadDir: String) {
     /** 物理删除文件（账目过期清理时连带删除，无痕迹） */
     fun delete(relativePath: String) {
         runCatching { Files.deleteIfExists(resolve(relativePath)) }
+    }
+
+    /** 清理没有任何账目引用的上传文件（选了材料却没保存表单的那一类），随每小时的过期清理一起跑。
+     *  只删上传超过 graceHours 的：刚上传、正要随表单保存的图不会被误删。返回删掉的个数。 */
+    fun deleteOrphans(referenced: Set<String>, graceHours: Long = 24): Int {
+        val cutoff = System.currentTimeMillis() - graceHours * 3_600_000
+        var deleted = 0
+        Files.walk(baseDir).use { stream ->
+            stream.filter { Files.isRegularFile(it) }.forEach { file ->
+                val rel = baseDir.relativize(file).joinToString("/")
+                if (rel !in referenced && Files.getLastModifiedTime(file).toMillis() < cutoff &&
+                    runCatching { Files.deleteIfExists(file) }.isSuccess
+                ) {
+                    deleted += 1
+                }
+            }
+        }
+        return deleted
     }
 
     fun mimeOf(relativePath: String): String =

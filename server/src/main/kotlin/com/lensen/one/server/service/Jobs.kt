@@ -33,8 +33,9 @@ class Jobs(
 ) {
     private val log = LoggerFactory.getLogger(Jobs::class.java)
 
-    /** 每分钟扫描三类提醒：① remind_at 提醒时间到点；② 计划时间 occur_at 到点；③ 账单还款时间到点（各推一次，互不影响）。
-     *  只提醒已生效的记录：待审核/被驳回的账单虽然带转账时间，但不提醒。 */
+    /** 每分钟扫描三类提醒：① remind_at 提醒时间到点；② 计划时间 occur_at 到点；③ 账单还款提醒到点（各推一次，互不影响）。
+     *  只提醒已生效的记录：待审核/被驳回的账单虽然带转账时间，但不提醒。
+     *  ③ 按单独设置的还款提醒时间（repay_remind_at）触发，没设就到还款时间再提醒。 */
     @Scheduled(fixedDelay = 60_000, initialDelay = 30_000)
     fun scanDueRecords() {
         val now = LocalDateTime.now()
@@ -54,13 +55,13 @@ class Jobs(
                 .le("occur_at", now)
                 .and { w -> w.eq("type", "TODO").or().eq("status", "APPROVED") }
         )
-        // ③ 账单还款时间到点
+        // ③ 账单还款提醒到点
         val dueRepay = recordMapper.selectList(
             QueryWrapper<Record>()
                 .eq("reminded_repay", false)
                 .eq("status", "APPROVED")
                 .isNotNull("repay_at")
-                .le("repay_at", now)
+                .apply("COALESCE(repay_remind_at, repay_at) <= {0}", now)
         )
         if (dueRemind.isEmpty() && dueOccur.isEmpty() && dueRepay.isEmpty()) return
         log.info(
@@ -128,7 +129,9 @@ class Jobs(
                 continue
             }
             val title = "ONE 还款提醒"
-            val content = describe(r, personNames, channelNames, fmt) + " · 已到还款时间"
+            // 单独设的提醒可能早于还款时间：提前提醒和到点提醒措辞分开
+            val due = r.repayAt?.let { !it.isAfter(now) } == true
+            val content = describe(r, personNames, channelNames, fmt) + if (due) " · 已到还款时间" else " · 快到还款时间了"
             if (repaymentNotifiees(r).any { pushService.sendToMember(it, title, content) }) {
                 r.remindedRepay = true
                 recordMapper.updateById(r)
@@ -183,6 +186,13 @@ class Jobs(
             deleted += recordMapper.deleteByIds(expired.map { it.id!! })
         }
         if (deleted > 0) log.info("过期清理：删除 {} 条账单", deleted)
+
+        // 选了材料却没保存表单的上传文件没有任何账目引用，没人删它，一起清掉
+        val referenced = recordMapper.selectObjs<String>(
+            QueryWrapper<Record>().select("image_path").isNotNull("image_path")
+        ).toSet()
+        val orphans = fileStorageService.deleteOrphans(referenced)
+        if (orphans > 0) log.info("过期清理：删除 {} 个未使用的上传文件", orphans)
     }
 
     /** 聊天记录 3 个月硬清理（会话本身保留）；客户端每次从服务端拉取，本地随服务器同步消失 */

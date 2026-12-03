@@ -74,10 +74,14 @@ import kotlinx.datetime.LocalDate
 import org.jetbrains.compose.resources.decodeToImageBitmap
 import kotlin.math.roundToLong
 
+/** 从哪个条目点进来：转账日条目 / 还款日条目 / 转账与还款同一天的合并条目（审核页进来看全部） */
+enum class BillEntry { TRANSFER, REPAY, BOTH }
+
 /**
  * 条目详情：日历「详情条目」、审核页、「我的提交」里的卡片点开进来。
- * - 账单：成员、以及还没生效（待审核/已驳回）的账单只读；管理员打开已审核的账单可以直接改——
- *   渠道、金额、转账/还款时间、结算状态、材料。结算状态只在这里改
+ * - 账单：成员、以及还没生效（待审核/已驳回）的账单只读；管理员打开已审核的账单可以直接改。
+ *   转账日条目和还款日条目各管各的：转账条目只有渠道、金额、转账时间、材料，不显示也改不了结算状态；
+ *   还款条目只有还款时间、还款提醒、结算状态。结算状态只在这里改
  * - 待办：只读
  */
 @Composable
@@ -85,6 +89,7 @@ fun RecordDetailScreen(
     repo: OneRepository,
     member: MemberInfo,
     recordId: Long,
+    entry: BillEntry = BillEntry.BOTH,
     onClose: () -> Unit,
     onChanged: () -> Unit,
     setBusy: (Boolean) -> Unit,
@@ -120,6 +125,7 @@ fun RecordDetailScreen(
                 else -> BillDetail(
                     repo = repo,
                     record = r,
+                    entry = entry,
                     editable = member.role == "ADMIN" && r.status == "APPROVED",
                     onSaved = {
                         record = it
@@ -184,6 +190,7 @@ private fun TodoDetail(record: RecordView) {
 private fun BillDetail(
     repo: OneRepository,
     record: RecordView,
+    entry: BillEntry,
     editable: Boolean,
     onSaved: (RecordView) -> Unit,
     setBusy: (Boolean) -> Unit,
@@ -195,6 +202,7 @@ private fun BillDetail(
         BillEditForm(
             repo = repo,
             record = record,
+            entry = entry,
             form = form,
             onSaved = { updated ->
                 form = BillForm(updated)
@@ -205,12 +213,14 @@ private fun BillDetail(
             onSessionExpired = onSessionExpired,
         )
     } else {
-        BillReadOnly(repo, record)
+        BillReadOnly(repo, record, entry)
     }
 }
 
+/** 只读的账目详情（成员、待审核/已驳回的账单）：转账条目不带还款与结算信息 */
 @Composable
-private fun BillReadOnly(repo: OneRepository, record: RecordView) {
+private fun BillReadOnly(repo: OneRepository, record: RecordView, entry: BillEntry) {
+    val showRepay = entry != BillEntry.TRANSFER
     DetailColumn {
         Surface(shape = RoundedCornerShape(12.dp), tonalElevation = 1.dp, modifier = Modifier.fillMaxWidth()) {
             Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -220,7 +230,7 @@ private fun BillReadOnly(repo: OneRepository, record: RecordView) {
                         TagText(record.channelName, MaterialTheme.colorScheme.primary)
                     }
                     Spacer(Modifier.weight(1f))
-                    SettlementBadge(record.settlement)
+                    if (showRepay) SettlementBadge(record.settlement)
                     StatusBadge(record.status)
                 }
                 Row(verticalAlignment = Alignment.CenterVertically) {
@@ -235,7 +245,8 @@ private fun BillReadOnly(repo: OneRepository, record: RecordView) {
             }
         }
         DetailRow("转账时间", record.occurAt?.take(16) ?: "待审核确定")
-        record.repayAt?.let { DetailRow("还款时间", it.take(16)) }
+        if (showRepay) record.repayAt?.let { DetailRow("还款时间", it.take(16)) }
+        if (showRepay) record.repayRemindAt?.let { DetailRow("还款提醒", it.take(16)) }
         DetailRow("提交人", record.submittedByName)
         record.createdAt?.let { DetailRow("提交时间", it.take(16)) }
         record.approvedByName?.let { DetailRow("审核人", it) }
@@ -249,7 +260,7 @@ private fun BillReadOnly(repo: OneRepository, record: RecordView) {
     }
 }
 
-/** 管理员修改表单的状态：从账单当前值初始化 */
+/** 修改表单的状态：从账单当前值初始化 */
 private class BillForm(record: RecordView) {
     private val occur = record.occurAt ?: DateUtil.nowDateTimeString()
     var channelId by mutableStateOf(record.channelId)
@@ -260,6 +271,14 @@ private class BillForm(record: RecordView) {
     var repayDate by mutableStateOf(record.repayAt?.let { LocalDate.parse(it.take(10)) })
     var repayHour by mutableIntStateOf(record.repayAt?.substring(11, 13)?.toInt() ?: 12)
     var repayMinute by mutableIntStateOf(record.repayAt?.substring(14, 16)?.toInt() ?: 0)
+    // 还款提醒：没单独设过 = 关（到还款时间再提醒）；打开后默认跟随还款时间，单独改过之后才固定
+    var remindOn by mutableStateOf(record.repayRemindAt != null)
+    var remindCustomized by mutableStateOf(record.repayRemindAt != null)
+    var remindDate by mutableStateOf(
+        record.repayRemindAt?.let { LocalDate.parse(it.take(10)) } ?: repayDate ?: occurDate,
+    )
+    var remindHour by mutableIntStateOf(record.repayRemindAt?.substring(11, 13)?.toInt() ?: repayHour)
+    var remindMinute by mutableIntStateOf(record.repayRemindAt?.substring(14, 16)?.toInt() ?: repayMinute)
     var settled by mutableStateOf(record.settlement == "SETTLED")
     /** 已上传材料的路径；新选的图片先放内存，保存时才上传 */
     var imagePath by mutableStateOf(record.imagePath)
@@ -269,17 +288,23 @@ private class BillForm(record: RecordView) {
     var removed by mutableStateOf(false)
 }
 
-/** 账单详情（管理员）：直接就是修改表单，改完点「保存」 */
+/**
+ * 账目详情（管理员）：直接就是修改表单，改完点「保存」。
+ * 转账条目只管渠道、金额、转账时间、材料；还款条目只管还款时间、还款提醒、结算状态；合并条目两组都有。
+ */
 @Composable
 private fun BillEditForm(
     repo: OneRepository,
     record: RecordView,
+    entry: BillEntry,
     form: BillForm,
     onSaved: (RecordView) -> Unit,
     setBusy: (Boolean) -> Unit,
     showMessage: (String) -> Unit,
     onSessionExpired: () -> Unit,
 ) {
+    val showTransfer = entry != BillEntry.REPAY
+    val showRepay = entry != BillEntry.TRANSFER
     var channels by remember { mutableStateOf<List<PresetView>>(emptyList()) }
     val scope = rememberCoroutineScope()
 
@@ -309,25 +334,33 @@ private fun BillEditForm(
                     form.repayMinute,
                 )
                 if (repayAt < occurAt) throw IllegalStateException("还款时间不能早于转账时间")
-
-                val uploaded = form.newBytes?.let {
-                    repo.uploadImage(it, form.newName ?: "shot.png", form.newMime ?: "image/png").path
+                val remindPicked = if (form.remindOn) DateUtil.at(form.remindDate, form.remindHour, form.remindMinute) else null
+                if (remindPicked != null && remindPicked <= DateUtil.nowDateTimeString()) {
+                    throw IllegalStateException("提醒时间需晚于当前时间")
                 }
+
+                val uploaded = if (showTransfer) {
+                    form.newBytes?.let { repo.uploadImage(it, form.newName ?: "shot.png", form.newMime ?: "image/png").path }
+                } else null
                 val sameAmount =
                     (amountText.toDoubleOrNull()?.let { (it * 100).roundToLong() } ?: -1L) == (record.amount * 100).roundToLong()
                 val settlement = if (form.settled) "SETTLED" else "UNSETTLED"
-                // 只传改动的字段
+                // 只传这个条目管得到、而且真的改了的字段
                 val body = UpdateBillBody(
-                    channelId = cid.takeIf { it != record.channelId },
-                    amount = amountText.takeIf { !sameAmount },
-                    occurAt = occurAt.takeIf { it != record.occurAt?.take(16) },
-                    repayAt = repayAt.takeIf { it != record.repayAt?.take(16) },
-                    settlement = settlement.takeIf { it != record.settlement },
+                    channelId = cid.takeIf { showTransfer && it != record.channelId },
+                    amount = amountText.takeIf { showTransfer && !sameAmount },
+                    occurAt = occurAt.takeIf { showTransfer && it != record.occurAt?.take(16) },
+                    repayAt = repayAt.takeIf { showRepay && it != record.repayAt?.take(16) },
+                    repayRemindAt = remindPicked?.takeIf { showRepay && it.take(16) != record.repayRemindAt?.take(16) },
+                    clearRepayRemind = (showRepay && remindPicked == null && record.repayRemindAt != null).takeIf { it },
+                    settlement = settlement.takeIf { showRepay && it != record.settlement },
                     imagePath = uploaded,
-                    removeImage = (form.removed && uploaded == null).takeIf { it },
+                    removeImage = (showTransfer && form.removed && uploaded == null).takeIf { it },
                 )
-                val changed = listOf(body.channelId, body.amount, body.occurAt, body.repayAt, body.settlement, body.imagePath)
-                    .any { it != null } || body.removeImage == true
+                val changed = listOf(
+                    body.channelId, body.amount, body.occurAt, body.repayAt,
+                    body.repayRemindAt, body.settlement, body.imagePath,
+                ).any { it != null } || body.removeImage == true
                 if (!changed) {
                     showMessage("没有改动")
                     return@safeCall
@@ -348,9 +381,23 @@ private fun BillEditForm(
             Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
                     TypeBadge(record.type)
+                    // 还款条目里渠道只是认账用，不能在这里改
+                    if (!showTransfer && record.channelName.isNotBlank() && record.channelName != "-") {
+                        TagText(record.channelName, MaterialTheme.colorScheme.primary)
+                    }
                     StatusBadge(record.status)
                 }
-                Text(record.personName, style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium)
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        record.personName,
+                        style = MaterialTheme.typography.bodyLarge,
+                        fontWeight = FontWeight.Medium,
+                        modifier = Modifier.weight(1f),
+                    )
+                    if (!showTransfer) {
+                        Text("¥${formatMoney(record.amount)}", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                    }
+                }
                 val audit = buildString {
                     append("提交人 ${record.submittedByName}")
                     record.approvedByName?.let { append(" · 审核人 $it") }
@@ -359,67 +406,107 @@ private fun BillEditForm(
             }
         }
 
-        DropdownField("渠道", channels.map { it.id to it.name }, form.channelId) { form.channelId = it }
+        if (showTransfer) {
+            DropdownField("渠道", channels.map { it.id to it.name }, form.channelId) { form.channelId = it }
 
-        OutlinedTextField(
-            value = form.amount,
-            onValueChange = { form.amount = it },
-            label = { Text("金额（元，最多两位小数）") },
-            modifier = Modifier.fillMaxWidth(),
-            singleLine = true,
-            isError = amountText.isNotEmpty() && !amountValid,
-            supportingText = {
-                if (amountText.isNotEmpty() && !amountValid) Text("例如：30000 或 30000.50")
-            },
-        )
+            OutlinedTextField(
+                value = form.amount,
+                onValueChange = { form.amount = it },
+                label = { Text("金额（元，最多两位小数）") },
+                modifier = Modifier.fillMaxWidth(),
+                singleLine = true,
+                isError = amountText.isNotEmpty() && !amountValid,
+                supportingText = {
+                    if (amountText.isNotEmpty() && !amountValid) Text("例如：30000 或 30000.50")
+                },
+            )
 
-        Text("转账时间", style = MaterialTheme.typography.labelLarge)
-        DateTimeRow(
-            date = form.occurDate,
-            hour = form.occurHour,
-            minute = form.occurMinute,
-            onDate = { form.occurDate = it },
-            onTime = { hour, minute ->
-                form.occurHour = hour
-                form.occurMinute = minute
-            },
-        )
-
-        Text("还款时间", style = MaterialTheme.typography.labelLarge)
-        DateTimeRow(
-            date = form.repayDate,
-            hour = form.repayHour,
-            minute = form.repayMinute,
-            onDate = { form.repayDate = it },
-            onTime = { hour, minute ->
-                form.repayHour = hour
-                form.repayMinute = minute
-            },
-        )
-
-        Text("结算状态", style = MaterialTheme.typography.labelLarge)
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            FilterChip(selected = form.settled, onClick = { form.settled = true }, label = { Text("已结算") })
-            FilterChip(selected = !form.settled, onClick = { form.settled = false }, label = { Text("未结算") })
+            Text("转账时间", style = MaterialTheme.typography.labelLarge)
+            DateTimeRow(
+                date = form.occurDate,
+                hour = form.occurHour,
+                minute = form.occurMinute,
+                onDate = { form.occurDate = it },
+                onTime = { hour, minute ->
+                    form.occurHour = hour
+                    form.occurMinute = minute
+                },
+            )
         }
 
-        FieldLabel("材料", optional = true)
-        when {
-            picked != null -> PickedImage(picked)
-            hasMaterial -> RecordImage(repo, record.id, record.imagePath)
-            else -> Text("无", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-        }
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-            OutlinedButton(onClick = { pickImage() }) {
-                Icon(Icons.Outlined.Add, contentDescription = null, modifier = Modifier.size(18.dp))
-                Spacer(Modifier.width(4.dp))
-                Text(if (hasMaterial) "更换材料" else "选择材料")
+        if (showRepay) {
+            Text("还款时间", style = MaterialTheme.typography.labelLarge)
+            DateTimeRow(
+                date = form.repayDate,
+                hour = form.repayHour,
+                minute = form.repayMinute,
+                onDate = { date ->
+                    form.repayDate = date
+                    if (form.remindOn && !form.remindCustomized) form.remindDate = date
+                },
+                onTime = { hour, minute ->
+                    form.repayHour = hour
+                    form.repayMinute = minute
+                    if (form.remindOn && !form.remindCustomized) {
+                        form.remindHour = hour
+                        form.remindMinute = minute
+                    }
+                },
+            )
+
+            // 提醒的是「该还款了」，与转账无关
+            RepayReminderPicker(
+                on = form.remindOn,
+                date = form.remindDate,
+                hour = form.remindHour,
+                minute = form.remindMinute,
+                onToggle = { turnOn ->
+                    form.remindOn = turnOn
+                    form.remindCustomized = false
+                    // 打开时默认跟随还款时间
+                    if (turnOn) {
+                        form.remindDate = form.repayDate ?: DateUtil.today()
+                        form.remindHour = form.repayHour
+                        form.remindMinute = form.repayMinute
+                    }
+                },
+                onDate = {
+                    form.remindDate = it
+                    form.remindCustomized = true
+                },
+                onTime = { hour, minute ->
+                    form.remindHour = hour
+                    form.remindMinute = minute
+                    form.remindCustomized = true
+                },
+            )
+
+            Text("结算状态", style = MaterialTheme.typography.labelLarge)
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                FilterChip(selected = form.settled, onClick = { form.settled = true }, label = { Text("已结算") })
+                FilterChip(selected = !form.settled, onClick = { form.settled = false }, label = { Text("未结算") })
             }
-            if (hasMaterial) {
-                TextButton(onClick = {
-                    form.newBytes = null
-                    form.removed = true
-                }) { Text("移除", color = MaterialTheme.colorScheme.error) }
+        }
+
+        if (showTransfer) {
+            FieldLabel("材料", optional = true)
+            when {
+                picked != null -> PickedImage(picked)
+                hasMaterial -> RecordImage(repo, record.id, record.imagePath)
+                else -> Text("无", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                OutlinedButton(onClick = { pickImage() }) {
+                    Icon(Icons.Outlined.Add, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(4.dp))
+                    Text(if (hasMaterial) "更换材料" else "选择材料")
+                }
+                if (hasMaterial) {
+                    TextButton(onClick = {
+                        form.newBytes = null
+                        form.removed = true
+                    }) { Text("移除", color = MaterialTheme.colorScheme.error) }
+                }
             }
         }
 

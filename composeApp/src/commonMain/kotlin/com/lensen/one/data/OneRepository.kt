@@ -83,7 +83,7 @@ class OneRepository(private val api: ApiClient) {
             ),
         ).data ?: throw ApiException(50000, "创建结果为空")
 
-    /** 管理员直接添加账单：关联人（已有账号或手写姓名）+ 渠道 + 金额 + 转账时间 + 还款时间，无需审核直接生效 */
+    /** 管理员直接添加账单：关联人（已有账号或手写姓名）+ 渠道 + 金额 + 转账时间 + 还款时间（+ 选填的还款提醒时间），无需审核直接生效 */
     suspend fun addBillDirect(
         relatedMemberId: Long?,
         personName: String?,
@@ -92,6 +92,7 @@ class OneRepository(private val api: ApiClient) {
         occurAt: String,
         repayAt: String,
         imagePath: String?,
+        repayRemindAt: String? = null,
     ): RecordView =
         api.post<RecordView, CreateRecordBody>(
             "/api/records",
@@ -103,6 +104,7 @@ class OneRepository(private val api: ApiClient) {
                 amount = amount,
                 occurAt = occurAt,
                 repayAt = repayAt,
+                repayRemindAt = repayRemindAt,
                 imagePath = imagePath?.takeIf { it.isNotBlank() },
             ),
         ).data ?: throw ApiException(50000, "创建结果为空")
@@ -125,13 +127,21 @@ class OneRepository(private val api: ApiClient) {
             ),
         ).data ?: throw ApiException(50000, "创建结果为空")
 
-    /** 审批通过：管理员填写还款时间，可修正转账时间、渠道、金额；关联人沿用提交时绑定的账号 */
-    suspend fun approve(id: Long, occurAt: String?, repayAt: String, channelId: Long, amount: String?): RecordView =
+    /** 审批通过：管理员填写还款时间（可单独设还款提醒时间），可修正转账时间、渠道、金额；关联人沿用提交时绑定的账号 */
+    suspend fun approve(
+        id: Long,
+        occurAt: String?,
+        repayAt: String,
+        channelId: Long,
+        amount: String?,
+        repayRemindAt: String? = null,
+    ): RecordView =
         api.post<RecordView, ApproveBody>(
             "/api/records/$id/approve",
             ApproveBody(
                 occurAt = occurAt?.takeIf { it.isNotBlank() },
                 repayAt = repayAt,
+                repayRemindAt = repayRemindAt,
                 channelId = channelId,
                 amount = amount?.takeIf { it.isNotBlank() },
             ),

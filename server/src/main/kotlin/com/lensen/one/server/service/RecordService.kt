@@ -61,13 +61,19 @@ class RecordService(
             given
         }
 
+        // 材料：必须是上传过且还在的文件（选了又没保存的上传会被定时清理掉）
+        val material = req.imagePath?.trim()?.takeIf { it.isNotEmpty() }
+        if (material != null && !Files.exists(fileStorageService.open(material))) {
+            throw ApiException(ErrorCode.BAD_REQUEST, "图片不存在，请重新上传")
+        }
+
         val record = Record().apply {
             memberId = SecurityUtils.memberId()
             this.type = type
             this.amount = amount
             reminded = false
-            imagePath = req.imagePath?.takeIf { it.isNotBlank() }
-            imageMime = imagePath?.let { fileStorageService.mimeOf(it) }
+            imagePath = material
+            imageMime = material?.let { fileStorageService.mimeOf(it) }
             remark = req.remark?.takeIf { it.isNotBlank() }
             if (type == RecordType.TODO) note = req.note?.trim()?.takeIf { it.isNotEmpty() }
         }
@@ -98,7 +104,9 @@ class RecordService(
                 record.repayAt = repayAt
                 record.remindAt = if (occurAt.isAfter(now)) (req.remindAt ?: occurAt) else null
                 record.remindedAtOccur = !occurAt.isAfter(now)
-                record.remindedRepay = !repayAt.isAfter(now)
+                // 还款提醒：没单独设时间就到还款时间再提醒
+                record.repayRemindAt = req.repayRemindAt
+                record.remindedRepay = !(req.repayRemindAt ?: repayAt).isAfter(now)
                 record.status = RecordStatus.APPROVED
                 record.settlement = Settlement.UNSETTLED
                 record.approvedBy = SecurityUtils.memberId()
@@ -157,7 +165,8 @@ class RecordService(
         record.reminded = false
         // 时间点已经过去的不再提醒（补录的历史转账不该审批完下一分钟就弹"已到期"）
         record.remindedAtOccur = !occurAt.isAfter(now)
-        record.remindedRepay = !req.repayAt.isAfter(now)
+        record.remindedRepay = !(req.repayRemindAt ?: req.repayAt).isAfter(now)
+        record.repayRemindAt = req.repayRemindAt
         record.remindAt = if (occurAt.isAfter(now)) (req.remindAt ?: occurAt) else null
         recordMapper.updateById(record)
         return toView(record, now)
@@ -206,6 +215,7 @@ class RecordService(
         val occurAt = req.occurAt ?: oldOccur
         val repayAt = req.repayAt ?: record.repayAt ?: occurAt
         if (repayAt.isBefore(occurAt)) throw ApiException(ErrorCode.BAD_REQUEST, "还款时间不能早于转账时间")
+        if (req.clearRepayRemind && req.repayRemindAt != null) throw ApiException(ErrorCode.BAD_REQUEST, "不能同时设置和清除还款提醒")
         req.amount?.let {
             if (it.signum() <= 0) throw ApiException(ErrorCode.BAD_REQUEST, "金额必须大于 0")
         }
@@ -235,10 +245,17 @@ class RecordService(
             record.remindedAtOccur = !occurAt.isAfter(now)
             record.occurAt = occurAt
         }
-        if (repayAt != record.repayAt) {
-            record.repayAt = repayAt
-            record.remindedRepay = !repayAt.isAfter(now)
+        // 还款提醒：单独设的时间优先，没设就到还款时间再提醒；提醒时间变了就重新判断要不要提醒
+        val oldTrigger = record.repayRemindAt ?: record.repayAt
+        var repayRemindCleared = false
+        if (req.clearRepayRemind && record.repayRemindAt != null) {
+            record.repayRemindAt = null
+            repayRemindCleared = true
         }
+        req.repayRemindAt?.let { record.repayRemindAt = it }
+        record.repayAt = repayAt
+        val trigger = record.repayRemindAt ?: repayAt
+        if (trigger != oldTrigger) record.remindedRepay = !trigger.isAfter(now)
         settlement?.let { record.settlement = it }
         val oldImage = record.imagePath
         var imageRemoved = false
@@ -256,12 +273,12 @@ class RecordService(
             }
         }
         recordMapper.updateById(record)
-        if (imageRemoved) {
-            // updateById 会跳过 null 字段，清空材料要显式置空
-            recordMapper.update(
-                null,
-                UpdateWrapper<Record>().eq("id", record.id).set("image_path", null).set("image_mime", null),
-            )
+        if (imageRemoved || repayRemindCleared) {
+            // updateById 会跳过 null 字段，清空材料 / 还款提醒要显式置空
+            val wrap = UpdateWrapper<Record>().eq("id", record.id)
+            if (imageRemoved) wrap.set("image_path", null).set("image_mime", null)
+            if (repayRemindCleared) wrap.set("repay_remind_at", null)
+            recordMapper.update(null, wrap)
         }
         return toView(record, now)
     }
@@ -526,6 +543,7 @@ class RecordService(
                 occurAt = r.occurAt,
                 endAt = r.endAt,
                 repayAt = if (showRepay) r.repayAt else null,
+                repayRemindAt = if (showRepay) r.repayRemindAt else null,
                 remindAt = r.remindAt,
                 isFuture = r.occurAt?.isAfter(now) == true,
                 remark = r.remark,

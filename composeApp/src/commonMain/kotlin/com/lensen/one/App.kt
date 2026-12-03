@@ -42,6 +42,7 @@ import com.lensen.one.ui.LoadingOverlay
 import com.lensen.one.ui.OneTheme
 import com.lensen.one.ui.screens.AddBillScreen
 import com.lensen.one.ui.screens.AddTodoScreen
+import com.lensen.one.ui.screens.BillEntry
 import com.lensen.one.ui.screens.CalendarScreen
 import com.lensen.one.ui.screens.ChatDetailScreen
 import com.lensen.one.ui.screens.ChatListScreen
@@ -133,7 +134,7 @@ private sealed interface Overlay {
     data object AddBill : Overlay
     data object AddTodo : Overlay
     data object Settings : Overlay
-    data class RecordDetail(val recordId: Long) : Overlay
+    data class RecordDetail(val recordId: Long, val entry: BillEntry = BillEntry.BOTH) : Overlay
 }
 
 @Composable
@@ -195,7 +196,8 @@ private fun MainScreen(
                     onAddBill = { overlay = Overlay.AddBill },
                     onAddTodo = { overlay = Overlay.AddTodo },
                     isAdmin = member.role == "ADMIN",
-                    onOpenRecord = { overlay = Overlay.RecordDetail(it) },
+                    ownPersonId = member.personId,
+                    onOpenRecord = { id, entry -> overlay = Overlay.RecordDetail(id, entry) },
                 )
                 MainTab.REVIEW -> ReviewScreen(
                     repo = repo,
@@ -205,7 +207,8 @@ private fun MainScreen(
                     showMessage = { showMessage(it) },
                     onSessionExpired = onLogout,
                     onChanged = { refreshTick++ },
-                    onOpenRecord = { overlay = Overlay.RecordDetail(it) },
+                    // 审核页的卡片不是日历条目，详情看全部
+                    onOpenRecord = { overlay = Overlay.RecordDetail(it, BillEntry.BOTH) },
                 )
                 MainTab.ME -> MeScreen(
                     repo = repo,
@@ -271,6 +274,7 @@ private fun MainScreen(
                     repo = repo,
                     member = member,
                     recordId = o.recordId,
+                    entry = o.entry,
                     onClose = { overlay = null },
                     onChanged = { refreshTick++ },
                     setBusy = { busy = it },

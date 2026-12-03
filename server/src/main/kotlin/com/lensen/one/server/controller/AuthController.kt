@@ -53,9 +53,7 @@ class AuthController(private val authService: AuthService) {
     /** 修改密码：校验原密码；成功后吊销全部刷新令牌（所有设备重新登录） */
     @PutMapping("/password")
     fun changePassword(@Valid @RequestBody req: PasswordBody): ApiResponse<Unit> {
-        println("ONE-DBG controller.changePassword entered")
         authService.changePassword(SecurityUtils.memberId(), req.oldPassword, req.newPassword)
-        println("ONE-DBG controller.changePassword done")
         return ApiResponse.ok()
     }
 }

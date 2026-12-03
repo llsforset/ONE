@@ -1,6 +1,8 @@
 package com.lensen.one.ui.screens
 
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -9,8 +11,10 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Close
@@ -88,7 +92,8 @@ private fun summarize(records: List<RecordView>, month: LocalDate): Pair<BillSta
 
 /**
  * 账目总览：本月转账了多少、本月应还款多少、应还款里已结算/未结算各多少，下面按人列出同样的数字。
- * 数据直接取自日历已加载的当月账单；成员端拿不到还款时间，只显示转账。
+ * 数据直接取自日历已加载的当月账单。管理员看全租户；成员只看自己名下的账，而且只有转账（拿不到还款时间）。
+ * 配色：转账靛蓝、应还款琥珀、已结算绿、未结算红，四种语义各一色。
  */
 @Composable
 fun BillOverviewScreen(
@@ -96,8 +101,12 @@ fun BillOverviewScreen(
     records: List<RecordView>,
     showRepay: Boolean,
     onClose: () -> Unit,
+    ownPersonId: Long? = null,
 ) {
-    val (total, persons) = remember(month, records) { summarize(records, month) }
+    val scoped = remember(records, showRepay, ownPersonId) {
+        if (showRepay) records else records.filter { it.type == "BILL" && it.personId == ownPersonId }
+    }
+    val (total, persons) = remember(month, scoped) { summarize(scoped, month) }
     Surface(modifier = Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
         Column(Modifier.fillMaxSize()) {
             Row(Modifier.fillMaxWidth().padding(8.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -140,11 +149,14 @@ fun BillOverviewScreen(
 
 @Composable
 private fun SummaryCard(total: BillStats, showRepay: Boolean) {
+    val one = OnePalette.colors
     Surface(shape = RoundedCornerShape(12.dp), tonalElevation = 1.dp, modifier = Modifier.fillMaxWidth()) {
         Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
             Row(Modifier.fillMaxWidth()) {
-                StatCell("本月转账", total.transferCount, total.transferCents, Modifier.weight(1f))
-                if (showRepay) StatCell("本月应还款", total.repayCount, total.repayCents, Modifier.weight(1f))
+                StatCell("本月转账", total.transferCount, total.transferCents, Modifier.weight(1f), one.overviewTransfer)
+                if (showRepay) {
+                    StatCell("本月应还款", total.repayCount, total.repayCents, Modifier.weight(1f), one.overviewRepay)
+                }
             }
             if (showRepay) {
                 HorizontalDivider()
@@ -154,20 +166,30 @@ private fun SummaryCard(total: BillStats, showRepay: Boolean) {
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
                 Row(Modifier.fillMaxWidth()) {
-                    StatCell("已结算", total.settledCount, total.settledCents, Modifier.weight(1f), OnePalette.colors.billSettled)
-                    StatCell("未结算", total.unsettledCount, total.unsettledCents, Modifier.weight(1f), OnePalette.colors.billUnsettled)
+                    StatCell("已结算", total.settledCount, total.settledCents, Modifier.weight(1f), one.billSettled)
+                    StatCell("未结算", total.unsettledCount, total.unsettledCents, Modifier.weight(1f), one.billUnsettled)
                 }
             }
         }
     }
 }
 
+/** 一个统计格：色点 + 彩色标签，笔数加粗，金额跟标签同色 */
 @Composable
-private fun StatCell(label: String, count: Int, cents: Long, modifier: Modifier = Modifier, tint: Color? = null) {
+private fun StatCell(label: String, count: Int, cents: Long, modifier: Modifier = Modifier, tint: Color) {
     Column(modifier) {
-        Text(label, style = MaterialTheme.typography.bodySmall, color = tint ?: MaterialTheme.colorScheme.onSurfaceVariant)
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            Box(Modifier.size(8.dp).background(tint, CircleShape))
+            Text(label, style = MaterialTheme.typography.bodySmall, color = tint)
+        }
         Text("$count 笔", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
-        Text("¥${formatAmount(cents)}", style = MaterialTheme.typography.bodyMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        Text(
+            "¥${formatAmount(cents)}",
+            style = MaterialTheme.typography.bodyMedium,
+            color = tint,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
     }
 }
 
@@ -176,26 +198,28 @@ private const val NAME_WEIGHT = 1.1f
 
 @Composable
 private fun TableHeader(showRepay: Boolean) {
+    val one = OnePalette.colors
     val labelStyle = MaterialTheme.typography.labelMedium
-    val color = MaterialTheme.colorScheme.onSurfaceVariant
+    val neutral = MaterialTheme.colorScheme.onSurfaceVariant
     Row(Modifier.fillMaxWidth()) {
-        Text("按人", style = labelStyle, color = color, modifier = Modifier.weight(if (showRepay) NAME_WEIGHT else 1f))
+        Text("按人", style = labelStyle, color = neutral, modifier = Modifier.weight(if (showRepay) NAME_WEIGHT else 1f))
         Text(
             "转账",
             style = labelStyle,
-            color = color,
+            color = one.overviewTransfer,
             textAlign = if (showRepay) TextAlign.Center else TextAlign.End,
             modifier = Modifier.weight(1f),
         )
         if (showRepay) {
-            Text("应还款", style = labelStyle, color = color, textAlign = TextAlign.Center, modifier = Modifier.weight(1f))
-            Text("结算", style = labelStyle, color = color, textAlign = TextAlign.Center, modifier = Modifier.weight(1f))
+            Text("应还款", style = labelStyle, color = one.overviewRepay, textAlign = TextAlign.Center, modifier = Modifier.weight(1f))
+            Text("结算", style = labelStyle, color = neutral, textAlign = TextAlign.Center, modifier = Modifier.weight(1f))
         }
     }
 }
 
 @Composable
 private fun PersonRow(row: PersonStats, showRepay: Boolean) {
+    val one = OnePalette.colors
     Row(Modifier.fillMaxWidth().padding(vertical = 8.dp)) {
         Text(
             row.name,
@@ -209,12 +233,13 @@ private fun PersonRow(row: PersonStats, showRepay: Boolean) {
             row.stats.transferCount,
             row.stats.transferCents,
             if (showRepay) Modifier.weight(1f) else Modifier,
+            one.overviewTransfer,
         )
         if (showRepay) {
-            CountAmountCell(row.stats.repayCount, row.stats.repayCents, Modifier.weight(1f))
+            CountAmountCell(row.stats.repayCount, row.stats.repayCents, Modifier.weight(1f), one.overviewRepay)
             Column(Modifier.weight(1f), horizontalAlignment = Alignment.CenterHorizontally) {
-                Text("已结 ${row.stats.settledCount}", style = MaterialTheme.typography.bodySmall, color = OnePalette.colors.billSettled)
-                Text("未结 ${row.stats.unsettledCount}", style = MaterialTheme.typography.bodySmall, color = OnePalette.colors.billUnsettled)
+                Text("已结 ${row.stats.settledCount}", style = MaterialTheme.typography.bodySmall, color = one.billSettled)
+                Text("未结 ${row.stats.unsettledCount}", style = MaterialTheme.typography.bodySmall, color = one.billUnsettled)
             }
         }
     }
@@ -222,9 +247,9 @@ private fun PersonRow(row: PersonStats, showRepay: Boolean) {
 }
 
 @Composable
-private fun CountAmountCell(count: Int, cents: Long, modifier: Modifier) {
+private fun CountAmountCell(count: Int, cents: Long, modifier: Modifier, tint: Color) {
     Column(modifier, horizontalAlignment = Alignment.CenterHorizontally) {
         Text("$count 笔", style = MaterialTheme.typography.bodyMedium)
-        Text("¥${formatAmount(cents)}", style = MaterialTheme.typography.bodySmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        Text("¥${formatAmount(cents)}", style = MaterialTheme.typography.bodySmall, color = tint, maxLines = 1, overflow = TextOverflow.Ellipsis)
     }
 }
