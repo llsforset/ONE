@@ -389,6 +389,10 @@ fun formatAmount(cents: Long): String {
     return "$grouped.${((cents % 100 + 100) % 100).toString().padStart(2, '0')}"
 }
 
+/** 有点击行为时整张卡可点（打开条目详情），否则不响应 */
+private fun Modifier.clickableIf(onClick: (() -> Unit)?): Modifier =
+    if (onClick == null) this else clickable(onClick = onClick)
+
 /** 账单卡片：标签=账单+渠道；右侧=结算徽章（已审核左边）+ 审批状态 + 金额。
  *  转账日与还款日各显示一张：repayment=true 为还款日的那张（标签「还款」）。 */
 @Composable
@@ -398,11 +402,17 @@ fun RecordCard(
     repayment: Boolean = false,
     /** 结算状态只属于还款那一条；日历里的转账卡不显示 */
     showSettlement: Boolean = true,
+    /** 点击整张卡（打开条目详情） */
+    onClick: (() -> Unit)? = null,
 ) {
     val settled = record.settlement == "SETTLED"
     // 还款相关的标记与日历一致：待还款红、已还款绿
     val repayColor = if (settled) OnePalette.colors.billSettled else OnePalette.colors.billUnsettled
-    Surface(shape = RoundedCornerShape(12.dp), tonalElevation = 1.dp, modifier = Modifier.fillMaxWidth()) {
+    Surface(
+        shape = RoundedCornerShape(12.dp),
+        tonalElevation = 1.dp,
+        modifier = Modifier.fillMaxWidth().clickableIf(onClick),
+    ) {
         Row(modifier = Modifier.padding(12.dp), verticalAlignment = Alignment.Top) {
             Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -466,8 +476,12 @@ fun RecordCard(
 
 /** 待办卡片（独立模板）：名称 + 描述 + 日期，无金额与审批状态 */
 @Composable
-fun TodoCard(record: RecordView, trailing: (@Composable () -> Unit)? = null) {
-    Surface(shape = RoundedCornerShape(12.dp), tonalElevation = 1.dp, modifier = Modifier.fillMaxWidth()) {
+fun TodoCard(record: RecordView, trailing: (@Composable () -> Unit)? = null, onClick: (() -> Unit)? = null) {
+    Surface(
+        shape = RoundedCornerShape(12.dp),
+        tonalElevation = 1.dp,
+        modifier = Modifier.fillMaxWidth().clickableIf(onClick),
+    ) {
         Row(modifier = Modifier.padding(12.dp), verticalAlignment = Alignment.Top) {
             Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {

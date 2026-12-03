@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # ONE server 冒烟测试
 # 覆盖：认证/租户隔离/权限/账单提交(渠道+金额+转账日期，截图选填，人物=账号)/管理员直接添加(关联人+转账/还款时间)/审批填还款时间/
+#       账目详情页修改(渠道/金额/转账还款时间/结算状态/材料，仅管理员、仅已审核账单)/
 #       日历转账日+还款日都有事件(仅管理员可见还款日)/审核分配/待审核可见性/聊天/待办隐私/用户管理/参数校验
 set -u
 BASE=${SERVER_URL:-http://127.0.0.1:8090}
@@ -167,6 +168,36 @@ SOLO_TOK=$(echo "$RT" | jget "d['data']['accessToken']")
 check "唯一管理员降级被拒" "$(api PUT "/api/members/$SOLO_ID/role" "$SOLO_TOK" "{\"role\":\"MEMBER\"}" | jget "d['code']")" 40000
 check "关联其它租户的账号=400" "$(api POST /api/records "$TOKEN_A" "{\"type\":\"BILL\",\"relatedMemberId\":$SOLO_ID,\"channelId\":$HUA,\"amount\":\"1.00\",\"occurAt\":\"2026-12-01 09:00:00\",\"repayAt\":\"2026-12-21 09:00:00\",\"imagePath\":\"$IMG_A\"}" | jget "d['code']")" 40000
 check "跨租户账号直接添加不落库" "$(api GET "/api/records?month=2026-12" "$TOKEN_A" "" | python3 -c "import json,sys,decimal; print(sum(1 for x in json.load(sys.stdin, parse_float=decimal.Decimal)['data'] if x['type']=='BILL' and decimal.Decimal(str(x['amount']))==decimal.Decimal('1.00')))")" "0"
+
+echo "=== 10b. 账目详情页：管理员修改已审核账单（PUT /api/records/{id}） ==="
+XYK=$(echo "$CHS" | python3 -c "import json,sys; print([x['id'] for x in json.load(sys.stdin)['data'] if x['name']=='信用卡'][0])")
+TDID=$(echo "$TD" | jget "d['data']['id']")
+check "成员修改账单=403" "$(api PUT "/api/records/$ABID" "$TOKEN_S" '{"settlement":"SETTLED"}' | jget "d['code']")" 40301
+check "跨租户修改=404" "$(api PUT "/api/records/$ABID" "$SOLO_TOK" '{"settlement":"SETTLED"}' | jget "d['code']")" 40400
+UB=$(api PUT "/api/records/$ABID" "$TOKEN_A" "{\"settlement\":\"SETTLED\",\"repayAt\":\"2026-12-25 10:00:00\",\"amount\":\"29999.50\",\"channelId\":$XYK}")
+check "修改结算状态" "$(echo "$UB" | jget "d['data']['settlement']")" "SETTLED"
+check "修改还款时间" "$(echo "$UB" | jget "d['data']['repayAt']")" "2026-12-25 10:00:00"
+check "修改金额" "$(echo "$UB" | jget "d['data']['amount']")" "29999.50"
+check "修改渠道" "$(echo "$UB" | jget "d['data']['channelName']")" "信用卡"
+check "未传字段保持不变(转账时间)" "$(echo "$UB" | jget "d['data']['occurAt']")" "2026-12-01 09:00:00"
+check "修改结果已落库" "$(api GET "/api/records/$ABID" "$TOKEN_A" "" | jget "d['data']['settlement']")" "SETTLED"
+check "还款早于转账=400" "$(api PUT "/api/records/$ABID" "$TOKEN_A" '{"repayAt":"2026-11-30 00:00:00"}' | jget "d['code']")" 40000
+check "金额为0=400" "$(api PUT "/api/records/$ABID" "$TOKEN_A" '{"amount":"0"}' | jget "d['code']")" 40000
+check "金额3位小数=400" "$(api PUT "/api/records/$ABID" "$TOKEN_A" '{"amount":"1.234"}' | jget "d['code']")" 40000
+check "非法结算状态=400" "$(api PUT "/api/records/$ABID" "$TOKEN_A" '{"settlement":"PAID"}' | jget "d['code']")" 40000
+check "被驳回的账单不可修改=400" "$(api PUT "/api/records/$SB3ID" "$TOKEN_A" '{"settlement":"SETTLED"}' | jget "d['code']")" 40000
+check "待办不可修改=400" "$(api PUT "/api/records/$TDID" "$TOKEN_A" '{"settlement":"SETTLED"}' | jget "d['code']")" 40000
+check "材料不存在=400" "$(api PUT "/api/records/$ABID" "$TOKEN_A" '{"imagePath":"209901/not-exist.png"}' | jget "d['code']")" 40000
+check "移除材料" "$(api PUT "/api/records/$ABID" "$TOKEN_A" '{"removeImage":true}' | jget "d['data']['imagePath']")" "None"
+check "移除后图片接口=404" "$(curl -s -o /dev/null -w '%{http_code}' -H "Authorization: Bearer $TOKEN_A" "$BASE/api/records/$ABID/image")" 404
+check "旧结算接口仍可用(兼容旧版App)" "$(api PUT "/api/records/$ABID/settlement" "$TOKEN_A" '{"settled":false}' | jget "d['data']['settlement']")" "UNSETTLED"
+# 可见性：成员只能看自己的记录和租户内已生效的账单
+PBID=$(api POST /api/records "$TOKEN_A2" "{\"type\":\"BILL\",\"channelId\":$HUA,\"amount\":\"5.00\"}" | jget "d['data']['id']")
+check "成员可看租户内已审核账单详情" "$(api GET "/api/records/$ABID" "$TOKEN_S" "" | jget "d['code']")" 0
+check "成员看不到他人待审核账单=404" "$(api GET "/api/records/$PBID" "$TOKEN_S" "" | jget "d['code']")" 40400
+check "成员拿不到他人待审核账单的图片=404" "$(curl -s -o /dev/null -w '%{http_code}' -H "Authorization: Bearer $TOKEN_S" "$BASE/api/records/$PBID/image")" 404
+check "提交人自己可看" "$(api GET "/api/records/$PBID" "$TOKEN_A2" "" | jget "d['code']")" 0
+check "管理员可看" "$(api GET "/api/records/$PBID" "$TOKEN_A" "" | jget "d['code']")" 0
 
 echo "=== 11. 资料 / 改密 ==="
 # 重新登录拿全新令牌（贴近真实场景）

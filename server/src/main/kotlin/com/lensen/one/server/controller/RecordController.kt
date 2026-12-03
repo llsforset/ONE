@@ -5,6 +5,7 @@ import com.lensen.one.server.common.ApiResponse
 import com.lensen.one.server.common.ErrorCode
 import com.lensen.one.server.dto.ApproveRequest
 import com.lensen.one.server.dto.RecordRequest
+import com.lensen.one.server.dto.RecordUpdateRequest
 import com.lensen.one.server.dto.RecordView
 import com.lensen.one.server.dto.SettlementBody
 import com.lensen.one.server.dto.RejectRequest
@@ -60,10 +61,10 @@ class RecordController(
     @GetMapping("/{id}")
     fun detail(@PathVariable id: Long): ApiResponse<RecordView> = ApiResponse.ok(recordService.detail(id))
 
-    /** 账目截图（鉴权后按归属访问，不支持无凭证直链） */
+    /** 账目材料（鉴权后按可见性访问，不支持无凭证直链） */
     @GetMapping("/{id}/image")
     fun image(@PathVariable id: Long, response: HttpServletResponse) {
-        val record = recordService.getEntity(id)
+        val record = recordService.readable(id)
         val path = record.imagePath ?: throw ApiException(ErrorCode.NOT_FOUND)
         val file = fileStorageService.open(path)
         response.contentType = fileStorageService.mimeOf(path)
@@ -75,6 +76,11 @@ class RecordController(
     fun create(@Valid @RequestBody req: RecordRequest): ApiResponse<RecordView> =
         ApiResponse.ok(recordService.create(req))
 
+    /** 管理员修改已审核账单（账目详情页）：渠道、金额、转账/还款时间、结算状态、材料 */
+    @PutMapping("/{id}")
+    fun update(@PathVariable id: Long, @Valid @RequestBody req: RecordUpdateRequest): ApiResponse<RecordView> =
+        ApiResponse.ok(recordService.update(id, req))
+
     /** 审批通过（管理员）：补日期并可修正内容 */
     @PostMapping("/{id}/approve")
     fun approve(@PathVariable id: Long, @Valid @RequestBody req: ApproveRequest): ApiResponse<RecordView> =
@@ -85,7 +91,7 @@ class RecordController(
     fun reject(@PathVariable id: Long, @Valid @RequestBody req: RejectRequest): ApiResponse<RecordView> =
         ApiResponse.ok(recordService.reject(id, req.reason))
 
-    /** 结算状态切换（仅管理员，仅已审核账单） */
+    /** 结算状态切换（仅管理员，仅已审核账单）；新版 App 改走 PUT /{id}，这里保留给旧版 App */
     @PutMapping("/{id}/settlement")
     fun setSettlement(@PathVariable id: Long, @RequestBody req: SettlementBody): ApiResponse<RecordView> =
         ApiResponse.ok(recordService.setSettlement(id, req.settled))

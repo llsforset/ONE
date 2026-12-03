@@ -47,6 +47,7 @@ import com.lensen.one.ui.screens.ChatDetailScreen
 import com.lensen.one.ui.screens.ChatListScreen
 import com.lensen.one.ui.screens.LoginScreen
 import com.lensen.one.ui.screens.MeScreen
+import com.lensen.one.ui.screens.RecordDetailScreen
 import com.lensen.one.ui.screens.ReviewScreen
 import com.lensen.one.ui.screens.SettingsScreen
 import kotlinx.coroutines.launch
@@ -132,6 +133,7 @@ private sealed interface Overlay {
     data object AddBill : Overlay
     data object AddTodo : Overlay
     data object Settings : Overlay
+    data class RecordDetail(val recordId: Long) : Overlay
 }
 
 @Composable
@@ -193,6 +195,7 @@ private fun MainScreen(
                     onAddBill = { overlay = Overlay.AddBill },
                     onAddTodo = { overlay = Overlay.AddTodo },
                     isAdmin = member.role == "ADMIN",
+                    onOpenRecord = { overlay = Overlay.RecordDetail(it) },
                 )
                 MainTab.REVIEW -> ReviewScreen(
                     repo = repo,
@@ -202,6 +205,7 @@ private fun MainScreen(
                     showMessage = { showMessage(it) },
                     onSessionExpired = onLogout,
                     onChanged = { refreshTick++ },
+                    onOpenRecord = { overlay = Overlay.RecordDetail(it) },
                 )
                 MainTab.ME -> MeScreen(
                     repo = repo,
@@ -262,6 +266,16 @@ private fun MainScreen(
                     onLogout = onLogout,
                     onChanged = { refreshTick++ },
                     onThemeChanged = onThemeChanged,
+                )
+                is Overlay.RecordDetail -> RecordDetailScreen(
+                    repo = repo,
+                    member = member,
+                    recordId = o.recordId,
+                    onClose = { overlay = null },
+                    onChanged = { refreshTick++ },
+                    setBusy = { busy = it },
+                    showMessage = { showMessage(it) },
+                    onSessionExpired = onLogout,
                 )
             }
 

@@ -143,9 +143,13 @@ class OneRepository(private val api: ApiClient) {
 
     suspend fun deleteRecord(id: Long) = api.delete<Unit>("/api/records/$id")
 
-    suspend fun setSettlement(id: Long, settled: Boolean) {
-        api.put<Unit, SetSettlementBody>("/api/records/$id/settlement", SetSettlementBody(settled))
-    }
+    /** 条目详情（账目 / 待办） */
+    suspend fun record(id: Long): RecordView =
+        api.get<RecordView>("/api/records/$id").data ?: throw ApiException(50000, "记录不存在")
+
+    /** 管理员修改已审核账单：只传改动的字段（渠道、金额、转账/还款时间、结算状态、材料） */
+    suspend fun updateBill(id: Long, body: UpdateBillBody): RecordView =
+        api.put<RecordView, UpdateBillBody>("/api/records/$id", body).data ?: throw ApiException(50000, "保存结果为空")
 
     suspend fun uploadImage(bytes: ByteArray, fileName: String, mime: String): UploadView =
         api.uploadImage(bytes, fileName, mime)

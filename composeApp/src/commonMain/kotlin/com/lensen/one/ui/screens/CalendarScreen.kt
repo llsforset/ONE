@@ -99,7 +99,8 @@ private fun rowHeightFor(lanes: Int): Dp =
  *   结算状态只挂在还款那一条上；还款日不在转账当天的，单独一条「还款」。成员端不展示还款日，只看得到转账日
  * - 待办：紫色横条显示名称；跨天待办连成一条直线
  * - 事件按天找空位逐行紧挨堆叠，不留空行
- * - 点格子查看下方「详情条目」；右下角双入口：记代办 / 账目审核；顶部「账目总览」看本月与按人的统计
+ * - 点格子查看下方「详情条目」；点条目打开条目详情（管理员可在账目详情里改结算状态等）；右下角双入口：记代办 / 账目审核；
+ *   顶部「账目总览」看本月与按人的统计
  */
 @Composable
 fun CalendarScreen(
@@ -111,6 +112,7 @@ fun CalendarScreen(
     onAddBill: () -> Unit,
     onAddTodo: () -> Unit,
     isAdmin: Boolean = false,
+    onOpenRecord: (Long) -> Unit = {},
 ) {
     var month by remember { mutableStateOf(DateUtil.today()) }
     var selected by remember { mutableStateOf(DateUtil.today()) }
@@ -229,10 +231,15 @@ fun CalendarScreen(
                 LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     items(dayList, key = { it.key }) {
                         if (it.record.type == "TODO") {
-                            TodoCard(it.record)
+                            TodoCard(it.record, onClick = { onOpenRecord(it.record.id) })
                         } else {
                             // 结算状态只挂在还款那一条上
-                            RecordCard(it.record, repayment = it.repay, showSettlement = it.repayDay)
+                            RecordCard(
+                                it.record,
+                                repayment = it.repay,
+                                showSettlement = it.repayDay,
+                                onClick = { onOpenRecord(it.record.id) },
+                            )
                         }
                     }
                 }

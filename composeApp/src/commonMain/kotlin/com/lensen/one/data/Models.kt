@@ -152,11 +152,22 @@ data class ApproveBody(
 @Serializable
 data class RejectBody(val reason: String)
 
+/** 管理员修改已审核账单：只传改动的字段，不传的保持不变 */
 @Serializable
-data class RetentionBody(val months: Int)
+data class UpdateBillBody(
+    val channelId: Long? = null,
+    val amount: String? = null,
+    val occurAt: String? = null,
+    val repayAt: String? = null,
+    /** SETTLED / UNSETTLED */
+    val settlement: String? = null,
+    /** 新材料（已上传后的存储路径）；与 removeImage 互斥 */
+    val imagePath: String? = null,
+    val removeImage: Boolean? = null,
+)
 
 @Serializable
-data class SetSettlementBody(val settled: Boolean)
+data class RetentionBody(val months: Int)
 
 @Serializable
 data class ProfileBody(val displayName: String)

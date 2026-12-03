@@ -59,7 +59,7 @@ import kotlinx.datetime.LocalDate
 import kotlinx.datetime.plus
 
 @Composable
-private fun FormHeader(title: String, onClose: () -> Unit) {
+fun FormHeader(title: String, onClose: () -> Unit) {
     Row(modifier = Modifier.fillMaxWidth().padding(8.dp), verticalAlignment = Alignment.CenterVertically) {
         IconButton(onClick = onClose) {
             Icon(Icons.Outlined.Close, contentDescription = "关闭")
@@ -70,7 +70,7 @@ private fun FormHeader(title: String, onClose: () -> Unit) {
 
 /** 分组标题；选填项在标题右边标注 */
 @Composable
-private fun FieldLabel(text: String, optional: Boolean = false) {
+fun FieldLabel(text: String, optional: Boolean = false) {
     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
         Text(text, style = MaterialTheme.typography.labelLarge)
         if (optional) {
@@ -101,7 +101,7 @@ private val BillDateChips = listOf("今天" to 0, "昨天" to -1, "前天" to -2
 
 /** 日期 + 时间两个选择框并排 */
 @Composable
-private fun DateTimeRow(
+fun DateTimeRow(
     date: LocalDate?,
     hour: Int,
     minute: Int,

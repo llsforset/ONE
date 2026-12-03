@@ -11,7 +11,6 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.FilterChip
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Tab
@@ -50,6 +49,7 @@ import kotlinx.datetime.LocalDate
  * 审核：成员看自己的提交项；管理员分「待审核 / 已审核」。
  * 待审核可见性由审核分配决定；审核完成后所有管理员可见。
  * 审批时管理员确认转账时间并填写还款时间（可修正渠道、金额）；这笔账的归属就是提交人的账号，不需要再选。
+ * 点卡片打开条目详情：结算状态等修改在账目详情里做，不在这一页。
  */
 @Composable
 fun ReviewScreen(
@@ -60,6 +60,7 @@ fun ReviewScreen(
     showMessage: (String) -> Unit,
     onSessionExpired: () -> Unit,
     onChanged: () -> Unit,
+    onOpenRecord: (Long) -> Unit,
 ) {
     val isAdmin = member.role == "ADMIN"
     var adminTab by remember { mutableIntStateOf(0) }
@@ -81,8 +82,6 @@ fun ReviewScreen(
     var rejectError by remember { mutableStateOf(false) }
     // 审批弹窗内的校验提示
     var approveError by remember { mutableStateOf<String?>(null) }
-    var settleTarget by remember { mutableStateOf<RecordView?>(null) }
-    var settleTo by remember { mutableStateOf(true) }
     val scope = rememberCoroutineScope()
 
     LaunchedEffect(adminTab, refreshTick) {
@@ -148,9 +147,8 @@ fun ReviewScreen(
                                     Text("驳回", color = MaterialTheme.colorScheme.error)
                                 }
                             }
-                        }) else ({
-                            TextButton(onClick = { settleTarget = record }) { Text("结算") }
-                        }),
+                        }) else null,
+                        onClick = { onOpenRecord(record.id) },
                     )
                 }
             }
@@ -163,7 +161,7 @@ fun ReviewScreen(
                 modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                items(mine, key = { it.id }) { RecordCard(it) }
+                items(mine, key = { it.id }) { RecordCard(it, onClick = { onOpenRecord(it.id) }) }
             }
         }
     }
@@ -288,46 +286,6 @@ fun ReviewScreen(
                 }) { Text("确认驳回") }
             },
             dismissButton = { TextButton(onClick = { rejectTarget = null }) { Text("取消") } },
-        )
-    }
-
-    settleTarget?.let { target ->
-        AlertDialog(
-            onDismissRequest = { settleTarget = null },
-            title = { Text("结算状态") },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text(
-                        "${target.personName} · ¥${formatMoney(target.amount)} · ${target.occurAt?.take(10) ?: ""}",
-                        style = MaterialTheme.typography.bodyMedium,
-                    )
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        FilterChip(
-                            selected = settleTo,
-                            onClick = { settleTo = true },
-                            label = { Text("已结算") },
-                        )
-                        FilterChip(
-                            selected = !settleTo,
-                            onClick = { settleTo = false },
-                            label = { Text("未结算") },
-                        )
-                    }
-                }
-            },
-            confirmButton = {
-                TextButton(onClick = {
-                    scope.launch {
-                        safeCall(setBusy, showMessage, onSessionExpired) {
-                            repo.setSettlement(target.id, settleTo)
-                            showMessage("已标记为" + if (settleTo) "已结算" else "未结算")
-                            settleTarget = null
-                            onChanged()
-                        }
-                    }
-                }) { Text("保存") }
-            },
-            dismissButton = { TextButton(onClick = { settleTarget = null }) { Text("取消") } },
         )
     }
 }

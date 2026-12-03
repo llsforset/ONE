@@ -126,6 +126,20 @@ data class RejectRequest(
     val reason: String,
 )
 
+/** 管理员修改已审核账单（PUT /api/records/{id}）：不传的字段保持不变；金额必须大于 0，在 RecordService 里校验 */
+data class RecordUpdateRequest(
+    val channelId: Long? = null,
+    @field:Digits(integer = 10, fraction = 2, message = "金额最多 10 位整数、2 位小数")
+    val amount: BigDecimal? = null,
+    val occurAt: LocalDateTime? = null,
+    val repayAt: LocalDateTime? = null,
+    /** SETTLED / UNSETTLED */
+    val settlement: String? = null,
+    /** 新材料（先走 /api/uploads 拿到存储路径）；不能与 removeImage 同时提交 */
+    val imagePath: String? = null,
+    val removeImage: Boolean = false,
+)
+
 data class RecordView(
     val id: Long,
     val type: String,

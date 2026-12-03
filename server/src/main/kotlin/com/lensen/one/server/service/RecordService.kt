@@ -1,10 +1,12 @@
 package com.lensen.one.server.service
 
 import com.baomidou.mybatisplus.core.conditions.query.QueryWrapper
+import com.baomidou.mybatisplus.core.conditions.update.UpdateWrapper
 import com.lensen.one.server.common.ApiException
 import com.lensen.one.server.common.ErrorCode
 import com.lensen.one.server.dto.ApproveRequest
 import com.lensen.one.server.dto.RecordRequest
+import com.lensen.one.server.dto.RecordUpdateRequest
 import com.lensen.one.server.dto.RecordView
 import com.lensen.one.server.entity.Person
 import com.lensen.one.server.entity.Record
@@ -22,6 +24,7 @@ import com.lensen.one.server.push.PushService
 import org.springframework.dao.DuplicateKeyException
 import org.springframework.stereotype.Service
 import org.springframework.transaction.annotation.Transactional
+import java.nio.file.Files
 import java.time.DateTimeException
 import java.time.LocalDateTime
 import java.time.YearMonth
@@ -188,6 +191,82 @@ class RecordService(
     }
 
     /**
+     * 管理员修改已审核账单（账目详情页）：渠道、金额、转账/还款时间、结算状态、材料，不传的保持不变。
+     * 时间改动后重算提醒：默认跟随转账时间的提醒一起挪，已经过去的时间点不再提醒。
+     */
+    @Transactional
+    fun update(id: Long, req: RecordUpdateRequest): RecordView {
+        requireAdmin()
+        val record = recordMapper.selectById(id) ?: throw ApiException(ErrorCode.NOT_FOUND)
+        if (record.type != RecordType.BILL) throw ApiException(ErrorCode.BAD_REQUEST, "仅账单可修改")
+        if (record.status != RecordStatus.APPROVED) throw ApiException(ErrorCode.BAD_REQUEST, "仅已审核通过的账单可修改")
+
+        val now = LocalDateTime.now()
+        val oldOccur = record.occurAt ?: now
+        val occurAt = req.occurAt ?: oldOccur
+        val repayAt = req.repayAt ?: record.repayAt ?: occurAt
+        if (repayAt.isBefore(occurAt)) throw ApiException(ErrorCode.BAD_REQUEST, "还款时间不能早于转账时间")
+        req.amount?.let {
+            if (it.signum() <= 0) throw ApiException(ErrorCode.BAD_REQUEST, "金额必须大于 0")
+        }
+        val settlement = req.settlement?.let { raw ->
+            try {
+                Settlement.valueOf(raw.trim().uppercase())
+            } catch (_: IllegalArgumentException) {
+                throw ApiException(ErrorCode.BAD_REQUEST, "结算状态仅支持 SETTLED / UNSETTLED")
+            }
+        }
+        val newImage = req.imagePath?.trim()?.takeIf { it.isNotEmpty() }
+        if (newImage != null && req.removeImage) throw ApiException(ErrorCode.BAD_REQUEST, "不能同时更换和移除材料")
+        if (newImage != null && newImage != record.imagePath && !Files.exists(fileStorageService.open(newImage))) {
+            throw ApiException(ErrorCode.BAD_REQUEST, "材料不存在，请重新上传")
+        }
+
+        req.channelId?.let { record.channelId = requireChannel(it).id }
+        req.amount?.let { record.amount = it }
+        if (occurAt != oldOccur) {
+            // 提醒时间默认跟随转账时间：没有单独设过的跟着一起挪
+            val customized = record.remindAt != null && record.remindAt != oldOccur
+            val remindAt = if (customized) record.remindAt else occurAt.takeIf { it.isAfter(now) }
+            if (remindAt != record.remindAt) {
+                record.remindAt = remindAt
+                record.reminded = false
+            }
+            record.remindedAtOccur = !occurAt.isAfter(now)
+            record.occurAt = occurAt
+        }
+        if (repayAt != record.repayAt) {
+            record.repayAt = repayAt
+            record.remindedRepay = !repayAt.isAfter(now)
+        }
+        settlement?.let { record.settlement = it }
+        val oldImage = record.imagePath
+        var imageRemoved = false
+        when {
+            newImage != null && newImage != oldImage -> {
+                oldImage?.let { fileStorageService.delete(it) }
+                record.imagePath = newImage
+                record.imageMime = fileStorageService.mimeOf(newImage)
+            }
+            req.removeImage && oldImage != null -> {
+                fileStorageService.delete(oldImage)
+                record.imagePath = null
+                record.imageMime = null
+                imageRemoved = true
+            }
+        }
+        recordMapper.updateById(record)
+        if (imageRemoved) {
+            // updateById 会跳过 null 字段，清空材料要显式置空
+            recordMapper.update(
+                null,
+                UpdateWrapper<Record>().eq("id", record.id).set("image_path", null).set("image_mime", null),
+            )
+        }
+        return toView(record, now)
+    }
+
+    /**
      * 待审核列表（仅管理员）。
      * 可见性：被指派成员的提交只有其对应审核管理员可见；未指派成员的提交所有管理员可见。
      */
@@ -287,15 +366,21 @@ class RecordService(
         return toViews((bills + todos).sortedWith(compareBy({ it.occurAt }, { it.id })), now)
     }
 
-    fun detail(id: Long): RecordView =
-        toView(
-            recordMapper.selectById(id) ?: throw ApiException(ErrorCode.NOT_FOUND),
-            now(),
-        )
+    /** 记录详情（条目详情页） */
+    fun detail(id: Long): RecordView = toView(readable(id), now())
 
-    /** 校验归属后返回账目实体（图片下载用） */
-    fun getEntity(id: Long): Record =
-        recordMapper.selectById(id) ?: throw ApiException(ErrorCode.NOT_FOUND)
+    /**
+     * 校验可见性后返回记录实体（详情 / 图片下载用）。
+     * 跨租户已被租户插件拦截（查不到即 404）；成员只能读自己的记录，以及租户内已生效（已审核）的账单。
+     */
+    fun readable(id: Long): Record {
+        val record = recordMapper.selectById(id) ?: throw ApiException(ErrorCode.NOT_FOUND)
+        val effectiveBill = record.type == RecordType.BILL && record.status == RecordStatus.APPROVED
+        if (!SecurityUtils.isAdmin() && record.memberId != SecurityUtils.memberId() && !effectiveBill) {
+            throw ApiException(ErrorCode.NOT_FOUND)
+        }
+        return record
+    }
 
     fun delete(id: Long) {
         val record = recordMapper.selectById(id) ?: throw ApiException(ErrorCode.NOT_FOUND)
