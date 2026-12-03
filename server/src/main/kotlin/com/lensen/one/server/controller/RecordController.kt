@@ -33,8 +33,8 @@ class RecordController(
 
     /**
      * 查询账目：
-     * - month=yyyy-MM → 日历月视图（已通过账单 + 自己的待办）
-     * - future=true   → 未来账单/待办列表
+     * - month=yyyy-MM → 日历月视图（已通过账单：管理员全租户、成员只有自己名下的 + 自己的待办）
+     * - future=true   → 未来账单/待办列表（账单同样只有自己名下的，管理员除外）
      * - pending=true  → 待审核列表（仅管理员，按审核分配过滤）
      * - reviewed=true → 已审核列表（仅管理员，全部可见）
      * - mine=true     → 我的提交（含审批状态与驳回原因）

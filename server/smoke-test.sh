@@ -2,7 +2,7 @@
 # ONE server 冒烟测试
 # 覆盖：认证/租户隔离/权限/账单提交(渠道+金额+转账日期，截图选填，人物=账号)/管理员直接添加(关联人+转账/还款时间)/审批填还款时间/
 #       账目详情页修改(渠道/金额/转账还款时间/结算状态/材料，仅管理员、仅已审核账单)/
-#       日历转账日+还款日都有事件(仅管理员可见还款日)/审核分配/待审核可见性/聊天/待办隐私/用户管理/参数校验
+#       日历转账日+还款日都有事件(仅管理员可见还款日)/成员只看自己的账单/审核分配/待审核可见性/聊天/待办隐私/用户管理/参数校验
 set -u
 BASE=${SERVER_URL:-http://127.0.0.1:8090}
 SUF=$$
@@ -148,6 +148,17 @@ MP2=$(api POST /api/records "$TOKEN_A" "{\"type\":\"BILL\",\"personName\":\"李�
 check "同名手写关联人复用同一人物" "$(echo "$MP2" | jget "d['data']['personId']")" "$(echo "$MP" | jget "d['data']['personId']")"
 check "没有任何关联人的账单仍走提交审核" "$(api POST /api/records "$TOKEN_A" "{\"type\":\"BILL\",\"channelId\":$HUA,\"amount\":\"66.00\"}" | jget "d['data']['status']")" "PENDING"
 
+echo "=== 8b. 成员只看自己的账单（日历、未来列表、详情、图片都只限自己名下的） ==="
+IMG_O=$(up "$TOKEN_A" "$TMP.png" image/png | jget "d['data']['path']")
+OID=$(api POST /api/records "$TOKEN_A" "{\"type\":\"BILL\",\"personName\":\"王五$SUF\",\"channelId\":$HUA,\"amount\":\"77.00\",\"occurAt\":\"2026-12-05 09:00:00\",\"repayAt\":\"2026-12-25 09:00:00\",\"imagePath\":\"$IMG_O\"}" | jget "d['data']['id']")
+check "管理员的12月日历有别人名下的账单" "$(api GET "/api/records?month=2026-12" "$TOKEN_A" "" | python3 -c "import json,sys; ids={x['id'] for x in json.load(sys.stdin)['data'] if x['type']=='BILL'}; print({$MPID,$OID} <= ids)")" "True"
+check "成员的12月日历只有自己名下的账单" "$(api GET "/api/records?month=2026-12" "$TOKEN_S" "" | python3 -c "import json,sys; ids={x['id'] for x in json.load(sys.stdin)['data'] if x['type']=='BILL'}; print(ids=={$SBID,$SB2ID,$ABID})")" "True"
+check "成员的未来列表没有别人的账单" "$(api GET "/api/records?future=true" "$TOKEN_S" "" | python3 -c "import json,sys; ids={x['id'] for x in json.load(sys.stdin)['data'] if x['type']=='BILL'}; print(ids <= {$SBID,$SB2ID,$ABID})")" "True"
+check "成员看不到别人名下已审核账单的详情=404" "$(api GET "/api/records/$OID" "$TOKEN_S" "" | jget "d['code']")" 40400
+check "成员拿不到别人名下账单的图片=404" "$(curl -s -o /dev/null -w '%{http_code}' -H "Authorization: Bearer $TOKEN_S" "$BASE/api/records/$OID/image")" 404
+check "管理员能看别人名下账单的图片" "$(curl -s -o /dev/null -w '%{http_code}' -H "Authorization: Bearer $TOKEN_A" "$BASE/api/records/$OID/image")" 200
+check "挂在自己账号下的账单(管理员直接添加)成员能看" "$(api GET "/api/records/$ABID" "$TOKEN_S" "" | jget "d['code']")" 0
+
 echo "=== 9. 参数校验 ==="
 check "金额3位小数被拒" "$(api POST /api/records "$TOKEN_S" "{\"type\":\"BILL\",\"channelId\":$HUA,\"amount\":\"123.456\",\"imagePath\":\"$IMG\"}" | jget "d['code']")" 40000
 check "账单金额为0被拒" "$(api POST /api/records "$TOKEN_S" "{\"type\":\"BILL\",\"channelId\":$HUA,\"amount\":\"0.00\"}" | jget "d['code']")" 40000
@@ -192,9 +203,9 @@ check "修改时材料不存在=400" "$(api PUT "/api/records/$ABID" "$TOKEN_A" 
 check "移除材料" "$(api PUT "/api/records/$ABID" "$TOKEN_A" '{"removeImage":true}' | jget "d['data']['imagePath']")" "None"
 check "移除后图片接口=404" "$(curl -s -o /dev/null -w '%{http_code}' -H "Authorization: Bearer $TOKEN_A" "$BASE/api/records/$ABID/image")" 404
 check "旧结算接口仍可用(兼容旧版App)" "$(api PUT "/api/records/$ABID/settlement" "$TOKEN_A" '{"settled":false}' | jget "d['data']['settlement']")" "UNSETTLED"
-# 可见性：成员只能看自己的记录和租户内已生效的账单
+# 可见性：成员只能看自己的记录（自己提交的，或挂在自己账号人物下的），别人名下的账单即使已审核也不行
 PBID=$(api POST /api/records "$TOKEN_A2" "{\"type\":\"BILL\",\"channelId\":$HUA,\"amount\":\"5.00\"}" | jget "d['data']['id']")
-check "成员可看租户内已审核账单详情" "$(api GET "/api/records/$ABID" "$TOKEN_S" "" | jget "d['code']")" 0
+check "成员看不到别人名下已审核账单(手写人物)=404" "$(api GET "/api/records/$MPID" "$TOKEN_S" "" | jget "d['code']")" 40400
 check "成员看不到他人待审核账单=404" "$(api GET "/api/records/$PBID" "$TOKEN_S" "" | jget "d['code']")" 40400
 check "成员拿不到他人待审核账单的图片=404" "$(curl -s -o /dev/null -w '%{http_code}' -H "Authorization: Bearer $TOKEN_S" "$BASE/api/records/$PBID/image")" 404
 check "提交人自己可看" "$(api GET "/api/records/$PBID" "$TOKEN_A2" "" | jget "d['code']")" 0

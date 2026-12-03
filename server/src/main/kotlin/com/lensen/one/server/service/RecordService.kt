@@ -332,12 +332,13 @@ class RecordService(
         val end = ym.plusMonths(1).atDay(1).atStartOfDay()
         val me = SecurityUtils.memberId()
         // 账单：管理员能看到还款日，转账日或还款日任一落在本月即返回，两个日期在日历上各显示一个事件；
-        // 成员端不展示还款日期，只按转账日返回
+        // 成员端不展示还款日期，只按转账日返回，而且只有自己名下的账单
         val includeRepay = SecurityUtils.isAdmin()
         val bills = recordMapper.selectList(
             QueryWrapper<Record>()
                 .eq("type", RecordType.BILL.name)
                 .eq("status", RecordStatus.APPROVED.name)
+                .ownBillsOnly()
                 .and { w ->
                     if (includeRepay) {
                         w.and { q -> q.ge("occur_at", start).lt("occur_at", end) }
@@ -361,7 +362,7 @@ class RecordService(
         return toViews((bills + todos).sortedWith(compareBy({ it.occurAt }, { it.id })), now())
     }
 
-    /** 未来列表：未来账单（租户内已通过） + 自己的待办 */
+    /** 未来列表：未来账单（租户内已通过；成员只有自己名下的） + 自己的待办 */
     fun futureList(): List<RecordView> {
         val now = LocalDateTime.now()
         val me = SecurityUtils.memberId()
@@ -370,6 +371,7 @@ class RecordService(
                 .eq("type", RecordType.BILL.name)
                 .eq("status", RecordStatus.APPROVED.name)
                 .gt("occur_at", now)
+                .ownBillsOnly()
         )
         val todos = recordMapper.selectList(
             QueryWrapper<Record>()
@@ -388,12 +390,11 @@ class RecordService(
 
     /**
      * 校验可见性后返回记录实体（详情 / 图片下载用）。
-     * 跨租户已被租户插件拦截（查不到即 404）；成员只能读自己的记录，以及租户内已生效（已审核）的账单。
+     * 跨租户已被租户插件拦截（查不到即 404）；成员只能读自己的记录，别人名下的账单即使已审核也读不到。
      */
     fun readable(id: Long): Record {
         val record = recordMapper.selectById(id) ?: throw ApiException(ErrorCode.NOT_FOUND)
-        val effectiveBill = record.type == RecordType.BILL && record.status == RecordStatus.APPROVED
-        if (!SecurityUtils.isAdmin() && record.memberId != SecurityUtils.memberId() && !effectiveBill) {
+        if (!SecurityUtils.isAdmin() && !isOwnRecord(record)) {
             throw ApiException(ErrorCode.NOT_FOUND)
         }
         return record
@@ -424,6 +425,29 @@ class RecordService(
     private fun requirePerson(personId: Long?) =
         personMapper.selectById(personId ?: throw ApiException(ErrorCode.BAD_REQUEST, "请选择人物"))
             ?: throw ApiException(ErrorCode.BAD_REQUEST, "人物不存在")
+
+    /**
+     * 成员只能看自己的账单：自己提交的，或挂在自己账号人物下的（管理员直接添加给他的）。
+     * 管理员看全租户，不加条件。
+     */
+    private fun QueryWrapper<Record>.ownBillsOnly(): QueryWrapper<Record> {
+        if (SecurityUtils.isAdmin()) return this
+        val me = SecurityUtils.memberId()
+        val personId = personMapper.selectOne(QueryWrapper<Person>().eq("member_id", me))?.id
+        and { w ->
+            w.eq("member_id", me)
+            if (personId != null) w.or { q -> q.eq("person_id", personId) }
+        }
+        return this
+    }
+
+    /** 是不是当前成员自己的记录：自己提交的，或挂在自己账号人物下的账单 */
+    private fun isOwnRecord(record: Record): Boolean {
+        val me = SecurityUtils.memberId()
+        if (record.memberId == me) return true
+        val personId = record.personId ?: return false
+        return personMapper.selectById(personId)?.memberId == me
+    }
 
     /**
      * 账号对应的「人物」：每个账号在本租户内只对应一条，首次使用时自动建立。

@@ -40,6 +40,7 @@ import com.lensen.one.data.OneRepository
 import com.lensen.one.data.TokenStore
 import com.lensen.one.ui.LoadingOverlay
 import com.lensen.one.ui.OneTheme
+import com.lensen.one.ui.applySystemBarsTheme
 import com.lensen.one.ui.screens.AddBillScreen
 import com.lensen.one.ui.screens.AddTodoScreen
 import com.lensen.one.ui.screens.BillEntry
@@ -57,6 +58,8 @@ import kotlinx.coroutines.launch
 fun App() {
     val tokenStore = remember { TokenStore() }
     var darkMode by remember { mutableStateOf(tokenStore.readDarkTheme() ?: false) }
+    // 系统状态栏 / 导航栏的图标颜色跟着 App 的深浅色走（应用内开关可能和系统设置不一致）
+    LaunchedEffect(darkMode) { applySystemBarsTheme(darkMode) }
     OneTheme(darkTheme = darkMode) {
         val repo = remember { OneRepository(ApiClient(tokenStore)) }
         var member by remember { mutableStateOf<MemberInfo?>(null) }
