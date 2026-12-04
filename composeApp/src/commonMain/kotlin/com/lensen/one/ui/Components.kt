@@ -348,7 +348,10 @@ private fun MonthPickerDialog(
                         }
                     }
                 }
-                DateUtil.monthGrid(viewMonth).chunked(7).forEach { week ->
+                // 最后一行要补齐 7 格：月末最后几天后面用空位占着，每一天才落在自己的星期列上。
+                // 不补的话这一行只剩几个格子，被拉开铺满整行，最后几天看着就乱了
+                DateUtil.monthGrid(viewMonth).chunked(7).forEach { days ->
+                    val week = if (days.size < 7) days + List(7 - days.size) { null } else days
                     Row(Modifier.fillMaxWidth()) {
                         week.forEach { date ->
                             Box(Modifier.weight(1f).aspectRatio(1f), contentAlignment = Alignment.Center) {
@@ -495,10 +498,11 @@ fun RecordCard(
                 if (repayment) {
                     // 还款只到日期：几点几分没有意义，卡片上不显示
                     Text(text = "还款 ${record.repayAt?.take(10) ?: ""}", style = MaterialTheme.typography.bodySmall, color = muted)
-                    Text(text = "转账 ${record.occurAt?.take(16) ?: ""}", style = MaterialTheme.typography.bodySmall, color = muted)
+                    Text(text = "转账 ${record.occurAt?.take(10) ?: ""}", style = MaterialTheme.typography.bodySmall, color = muted)
                 } else {
+                    // 转账也只到日期：表单里已经不选几点几分了
                     Text(
-                        text = record.occurAt?.let { "转账 ${it.take(16)}" } ?: "转账日期待审核确定",
+                        text = record.occurAt?.let { "转账 ${it.take(10)}" } ?: "转账日期待审核确定",
                         style = MaterialTheme.typography.bodySmall,
                         color = muted,
                     )

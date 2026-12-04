@@ -107,9 +107,6 @@ private fun DateQuickChips(
     }
 }
 
-/** 账单的转账时间通常就是最近几天 */
-private val BillDateChips = listOf("今天" to 0, "昨天" to -1, "前天" to -2)
-
 /** 日期 + 时间两个选择框并排 */
 @Composable
 fun DateTimeRow(
@@ -234,10 +231,11 @@ private fun FormBody(content: @Composable () -> Unit) {
 
 /**
  * 记一笔，按角色分成两个视图：
- * - 普通用户（提交账单）：渠道 + 金额 + 转账时间（默认当前时刻）+ 材料（选填）→ 提交审核；
- *   这笔账自动归属提交人的账号，还款时间由管理员审批时填写
- * - 管理员（记一笔）：关联人（选已有账号或直接手写）+ 渠道 + 金额 + 转账时间 + 还款日期
+ * - 普通用户（提交账单）：渠道 + 金额 + 转账日期（默认今天）+ 材料（选填）→ 提交审核；
+ *   这笔账自动归属提交人的账号，还款日期由管理员审批时填写
+ * - 管理员（记一笔）：关联人（选已有账号或直接手写）+ 渠道 + 金额 + 转账日期 + 还款日期
  *   （+ 选填的还款提醒，平时收着）+ 材料（选填）→ 直接保存
+ * 账目只到天：转账、还款都不选几点几分（服务端存的是带时刻的时间，时刻在内部取一个合理的值，表单里不露出来）
  * 校验是行内的：一次把所有没填对的字段标红，顺序和表单从上到下一致；材料在校验通过之后才上传。
  */
 @Composable
@@ -258,12 +256,11 @@ fun AddBillScreen(
     var imageBytes by remember { mutableStateOf<ByteArray?>(null) }
     var imageName by remember { mutableStateOf<String?>(null) }
     var imageMime by remember { mutableStateOf<String?>(null) }
-    // 转账时间：默认当前时刻
+    // 转账日期默认今天。服务端要的是带时刻的时间，而账目只到天：时刻取打开表单时的钟点
+    // （不取固定的中午：早上记今天的账就成了「未来时间」，到点提醒会被触发）。表单里不露出来
     val initHour = remember { currentHour() }
     val initMinute = remember { currentMinute() }
     var occurDate by remember { mutableStateOf(DateUtil.today()) }
-    var occurHour by remember { mutableIntStateOf(initHour) }
-    var occurMinute by remember { mutableIntStateOf(initMinute) }
     // 管理员专用：关联人 + 还款日期
     var personText by remember { mutableStateOf("") }
     var relatedMemberId by remember { mutableStateOf<Long?>(null) }
@@ -295,7 +292,7 @@ fun AddBillScreen(
 
     val amount = amountText.trim()
     val amountValid = Regex("^\\d{1,10}(\\.\\d{1,2})?$").matches(amount) && (amount.toDoubleOrNull() ?: 0.0) > 0
-    val occurAt = DateUtil.at(occurDate, occurHour, occurMinute)
+    val occurAt = DateUtil.at(occurDate, initHour, initMinute)
 
     // 各字段的错误，顺序和表单从上到下一致
     val personError = if (isAdmin && relatedMemberId == null && personText.isBlank()) "请选择或填写关联人" else null
@@ -313,8 +310,7 @@ fun AddBillScreen(
     val errors = listOfNotNull(if (isAdmin) personError else null, channelError, amountError, repayError, remindError)
 
     val dirty = personText.isNotEmpty() || relatedMemberId != null || channelId != null || amountText.isNotEmpty() ||
-        imageBytes != null || occurDate != DateUtil.today() || occurHour != initHour || occurMinute != initMinute ||
-        repayDate != null || remindOn
+        imageBytes != null || occurDate != DateUtil.today() || repayDate != null || remindOn
 
     /** 提醒时间回到「跟随还款时间」 */
     fun syncRemind() {
@@ -402,17 +398,10 @@ fun AddBillScreen(
                     },
                 )
 
-                Text("转账时间", style = MaterialTheme.typography.labelLarge)
-                DateQuickChips(BillDateChips) { occurDate = it }
-                DateTimeRow(
-                    date = occurDate,
-                    hour = occurHour,
-                    minute = occurMinute,
-                    onDate = { occurDate = it },
-                    onTime = { hour, minute ->
-                        occurHour = hour
-                        occurMinute = minute
-                    },
+                // 账目只到日期：不选几点几分，也不放「今天 / 昨天」这类快捷项
+                DateField(
+                    "转账日期", occurDate, { occurDate = it },
+                    modifier = Modifier.fillMaxWidth(),
                 )
 
                 if (isAdmin) {

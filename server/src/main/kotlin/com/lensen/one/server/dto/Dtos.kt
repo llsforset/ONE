@@ -39,6 +39,13 @@ data class RefreshRequest(
     @field:NotBlank val refreshToken: String,
 )
 
+/** 顺着长连接推给 App 的一条通知；conversationId 非空时点通知直接进到那个会话 */
+data class PushNotice(
+    val title: String,
+    val content: String,
+    val conversationId: String? = null,
+)
+
 data class TokenResponse(
     val accessToken: String,
     val refreshToken: String,

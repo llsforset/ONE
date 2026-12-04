@@ -406,7 +406,7 @@ private fun EntrySwitch(label: String, onClick: () -> Unit) {
 private fun TransferReadOnly(repo: OneRepository, record: RecordView, onSwitchEntry: (BillEntry) -> Unit) {
     DetailColumn {
         BillHead(record, showSettlement = true)
-        DetailRow("转账时间", record.occurAt?.take(16) ?: "待审核确定")
+        DetailRow("转账日期", record.occurAt?.take(10) ?: "待审核确定")
         DetailRow("提交人", record.submittedByName)
         record.createdAt?.let { DetailRow("提交时间", it.take(16)) }
         record.approvedByName?.let { DetailRow("审核人", it) }
@@ -429,7 +429,7 @@ private fun RepayReadOnly(record: RecordView, onSwitchEntry: (BillEntry) -> Unit
         BillHead(record, showRepayment = true)
         DetailRow("还款日期", record.repayAt?.take(10) ?: "待审核确定")
         record.repayRemindAt?.let { DetailRow("还款提醒", it.take(16)) }
-        DetailRow("转账时间", record.occurAt?.take(16) ?: "")
+        DetailRow("转账日期", record.occurAt?.take(10) ?: "")
         record.rejectReason?.let {
             Text("驳回原因：$it", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
         }
@@ -443,8 +443,9 @@ private class TransferForm(record: RecordView) {
     var channelId by mutableStateOf(record.channelId)
     var amount by mutableStateOf(formatMoney(record.amount))
     var occurDate by mutableStateOf(LocalDate.parse(occur.take(10)))
-    var occurHour by mutableIntStateOf(occur.substring(11, 13).toInt())
-    var occurMinute by mutableIntStateOf(occur.substring(14, 16).toInt())
+
+    /** 账目只到日期：时刻不让人改，保存时原样带着 */
+    val occurTime = occur.substring(11)
     /** 结算状态属于转账日条目 */
     var settled by mutableStateOf(record.settlement == "SETTLED")
     /** 已上传材料的路径；新选的图片先放内存，保存时才上传 */
@@ -460,7 +461,7 @@ private class TransferForm(record: RecordView) {
         val amountChanged = !amountValid ||
             (amount.trim().toDoubleOrNull()?.let { (it * 100).roundToLong() } ?: -1L) != (record.amount * 100).roundToLong()
         // 服务端的时间都是 yyyy-MM-dd HH:mm:ss，两边用同一种格式比
-        val occurChanged = DateUtil.at(occurDate, occurHour, occurMinute) != record.occurAt
+        val occurChanged = DateUtil.at(occurDate).take(10) + " " + occurTime != record.occurAt
         return channelId != record.channelId || amountChanged || occurChanged ||
             settled != (record.settlement == "SETTLED") || newBytes != null || removed
     }
@@ -500,7 +501,7 @@ private fun TransferEditForm(
 
     val amountText = form.amount.trim()
     val amountValid = Regex("^\\d{1,10}(\\.\\d{1,2})?$").matches(amountText) && (amountText.toDoubleOrNull() ?: 0.0) > 0
-    val occurAt = DateUtil.at(form.occurDate, form.occurHour, form.occurMinute)
+    val occurAt = DateUtil.at(form.occurDate).take(10) + " " + form.occurTime
     val dirty = form.differsFrom(record, amountValid)
 
     // 各字段的错误，顺序和表单从上到下一致
@@ -577,17 +578,8 @@ private fun TransferEditForm(
             },
         )
 
-        Text("转账时间", style = MaterialTheme.typography.labelLarge)
-        DateTimeRow(
-            date = form.occurDate,
-            hour = form.occurHour,
-            minute = form.occurMinute,
-            onDate = { form.occurDate = it },
-            onTime = { hour, minute ->
-                form.occurHour = hour
-                form.occurMinute = minute
-            },
-        )
+        // 账目只到日期：不选几点几分
+        DateField("转账日期", form.occurDate, { form.occurDate = it }, Modifier.fillMaxWidth())
 
         Text("结算状态", style = MaterialTheme.typography.labelLarge)
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {

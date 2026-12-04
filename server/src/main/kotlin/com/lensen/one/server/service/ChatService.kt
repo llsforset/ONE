@@ -13,6 +13,7 @@ import com.lensen.one.server.mapper.ConversationReadMapper
 import com.lensen.one.server.mapper.MemberMapper
 import com.lensen.one.server.mapper.MessageMapper
 import com.lensen.one.server.push.PushService
+import com.lensen.one.server.push.pushAfterCommit
 import com.lensen.one.server.security.SecurityUtils
 import org.springframework.stereotype.Service
 import org.springframework.transaction.annotation.Transactional
@@ -179,8 +180,16 @@ class ChatService(
 
         memberMapper.selectById(peerId)?.let { peer ->
             val senderName = memberMapper.selectById(me)?.displayName ?: "好友"
-            // 通知只提示「谁发来消息」，绝不带内容（隐私）
-            pushService.sendToMember(peer, "ONE 新消息", "$senderName 给你发了一条消息")
+            // 通知只提示「谁发来消息」，绝不带内容（隐私）；点开通知直接进到这个会话。
+            // 等事务提交后再推：对方收到通知就来拉新消息，提交前推的话还拉不到
+            pushAfterCommit {
+                pushService.sendToMember(
+                    peer,
+                    "ONE 新消息",
+                    "$senderName 给你发了一条消息",
+                    clickData = mapOf("conversationId" to conversationId.toString()),
+                )
+            }
         }
         return MessageView(
             id = message.id!!,

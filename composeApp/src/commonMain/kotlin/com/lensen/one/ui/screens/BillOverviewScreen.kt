@@ -88,8 +88,53 @@ private class PersonStats(val key: String, val name: String, val stats: BillStat
 private fun keyOf(r: RecordView): String = r.personId?.toString() ?: "name:${r.personName}"
 private fun keyOf(o: OutstandingView): String = o.personId?.toString() ?: "name:${o.personName}"
 
-/** 点了某个人之后看到的那一页：是这个人「当前未还」的那几笔，还是他在本月的账 */
-private class Drill(val key: String, val name: String, val outstandingOnly: Boolean)
+/** 本月账单里的一类。点汇总里的状态格、表格里的某一格进来时，按它筛 */
+private enum class Bucket(val label: String) {
+    ALL("全部"),
+    TRANSFER("转账"),
+    REPAY("应还款"),
+    SETTLED("已结算"),
+    UNSETTLED("未结算"),
+    REPAID("已还款"),
+    UNPAID("未还款"),
+}
+
+/** 这些类看的是还款日条目：卡片是还款那一条，带「标记已还」；其余是转账日条目，带「标记已结」 */
+private val repayBuckets = setOf(Bucket.REPAY, Bucket.REPAID, Bucket.UNPAID)
+
+/**
+ * 点进去看到的那一页：
+ * - outstandingOnly：某个人「当前未还」的那几笔（不分月份，已审核 + 未还款）
+ * - 其余：本月的账单里的某一类（bucket），可以再限定到某一个人（personKey 为空 = 不限人）
+ */
+private class Drill(
+    val title: String,
+    val subtitle: String,
+    val outstandingOnly: Boolean = false,
+    val personKey: String? = null,
+    val bucket: Bucket = Bucket.ALL,
+)
+
+/** 本月的账单属不属于这一类（scoped 里本来就是当月的账单，「全部」不用再筛） */
+private fun RecordView.inBucket(bucket: Bucket, month: LocalDate): Boolean {
+    if (type != "BILL") return false
+    val prefix = DateUtil.monthKey(month)
+    val transfer = occurAt?.startsWith(prefix) == true
+    val repay = repayAt?.startsWith(prefix) == true
+    return when (bucket) {
+        Bucket.ALL -> true
+        Bucket.TRANSFER -> transfer
+        Bucket.REPAY -> repay
+        Bucket.SETTLED -> transfer && settlement == "SETTLED"
+        Bucket.UNSETTLED -> transfer && settlement != "SETTLED"
+        Bucket.REPAID -> repay && repayment == "REPAID"
+        Bucket.UNPAID -> repay && repayment != "REPAID"
+    }
+}
+
+/** 某个人那一页的标题：全部账单用名字，某一类写成「名字 · 类别」 */
+private fun drillTitle(name: String, bucket: Bucket): String =
+    if (bucket == Bucket.ALL) name else "$name · ${bucket.label}"
 
 /**
  * 按月统计，并按人汇总：
@@ -142,10 +187,11 @@ private fun summarize(records: List<RecordView>, month: LocalDate): Pair<BillSta
 
 /**
  * 账目总览：
- * - 顶部是本月的数字：转了多少、应还款多少；转账里已结算 / 未结算各多少，应还款里已还款 / 未还款各多少
+ * - 顶部是本月的数字：转了多少、应还款多少；转账里已结算 / 未结算各多少，应还款里已还款 / 未还款各多少。
+ *   四个状态格都能点进去看具体是哪几笔（和「当前未还」一样是账单卡片，可以直接改状态）
  * - 「当前未还」：每个人手上还没还的账（已审核 + 未还款，不分月份，和结算状态无关），其中几笔已经过了还款日；
  *   点一个人看他具体是哪几笔，卡片上可以直接「标记已结」「标记已还」
- * - 「本月按人」：本月转账 / 应还款 / 还款的明细，点一个人看他本月的账
+ * - 「本月按人」：本月转账 / 应还款 / 还款的明细。点名字看他这个月全部的账，点某一格只看那一列的账
  * 管理员看全租户；成员只看自己名下的账，而且只有转账（拿不到还款时间和状态）。
  * 配色克制：数字用常规文字色，转账跟日历上的转账条同一个灰蓝，已结/未结、已还/未还沿用绿/红，没有笔数的淡显。
  */
@@ -247,14 +293,14 @@ fun BillOverviewScreen(
                 }
                 Column {
                     Text(
-                        if (current != null) current.name else "账目总览",
+                        if (current != null) current.title else "账目总览",
                         style = MaterialTheme.typography.titleLarge,
                         fontWeight = FontWeight.Bold,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
                     Text(
-                        if (current != null && current.outstandingOnly) "当前未还" else "${month.year} 年 ${month.monthNumber} 月",
+                        if (current != null) current.subtitle else "${month.year} 年 ${month.monthNumber} 月",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
@@ -262,11 +308,17 @@ fun BillOverviewScreen(
             }
 
             if (current != null) {
+                // 这一页是还款日条目（卡片带「标记已还」）还是转账日条目（卡片带「标记已结」）
+                val repayment = current.outstandingOnly || current.bucket in repayBuckets
                 val bills = remember(current, scopedUnpaid, scoped) {
                     (if (current.outstandingOnly) scopedUnpaid else scoped)
-                        .filter { it.type == "BILL" && keyOf(it) == current.key }
-                        // 最新的在前
-                        .sortedByDescending { it.occurAt ?: "" }
+                        .filter {
+                            it.type == "BILL" &&
+                                (current.personKey == null || keyOf(it) == current.personKey) &&
+                                (current.outstandingOnly || it.inBucket(current.bucket, month))
+                        }
+                        // 最新的在前：按还款日条目看的按还款日期排，其余按转账日期
+                        .sortedByDescending { if (current.bucket in repayBuckets) it.repayAt ?: "" else it.occurAt ?: "" }
                 }
                 LazyColumn(
                     modifier = Modifier.fillMaxSize(),
@@ -274,11 +326,15 @@ fun BillOverviewScreen(
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     item {
+                        val total = formatAmount(bills.sumOf { (it.amount * 100).roundToLong() })
                         Text(
-                            if (current.outstandingOnly) {
-                                "共 ${bills.size} 笔 · ¥${formatAmount(bills.sumOf { (it.amount * 100).roundToLong() })}"
-                            } else {
-                                "${month.monthNumber} 月的账单 ${bills.size} 笔，按转账时间从新到旧"
+                            when {
+                                // 某个人当前未还的那几笔
+                                current.outstandingOnly -> "共 ${bills.size} 笔 · ¥$total"
+                                // 某个人本月的全部账单
+                                current.bucket == Bucket.ALL -> "${month.monthNumber} 月的账单 ${bills.size} 笔，按转账时间从新到旧"
+                                // 某一类账：所有人的，或某个人的
+                                else -> "共 ${bills.size} 笔 · ¥$total · 按日期从新到旧"
                             },
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -288,7 +344,11 @@ fun BillOverviewScreen(
                     if (bills.isEmpty()) {
                         item {
                             Text(
-                                if (current.outstandingOnly) "都已还清" else "这个月没有账单",
+                                when {
+                                    current.outstandingOnly -> "都已还清"
+                                    current.bucket == Bucket.ALL -> "这个月没有账单"
+                                    else -> "这个月没有${current.bucket.label}的账单"
+                                },
                                 style = MaterialTheme.typography.bodyMedium,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 modifier = Modifier.padding(vertical = 12.dp),
@@ -296,9 +356,7 @@ fun BillOverviewScreen(
                         }
                     }
                     items(bills, key = { it.id }) { r ->
-                        // 一张卡是一个条目、一个按钮：从「当前未还」点进来的是还款日条目（标记已还），
-                        // 从本月账单点进来的是转账日条目（标记已结）
-                        val repayment = current.outstandingOnly
+                        // 一张卡是一个条目、一个按钮（repayment 见上面取数处的说明）
                         val approved = isAdmin && r.status == "APPROVED"
                         RecordCard(
                             r,
@@ -334,7 +392,11 @@ fun BillOverviewScreen(
                         }
                     }
                     if (persons.isNotEmpty()) {
-                        item { SummaryCard(total, showRepay) }
+                        item {
+                            SummaryCard(total, showRepay) { bucket ->
+                                drill = Drill(bucket.label, "${month.year} 年 ${month.monthNumber} 月", bucket = bucket)
+                            }
+                        }
                     }
 
                     // 当前未还：所有人都有（成员看到的是自己名下的）
@@ -381,7 +443,9 @@ fun BillOverviewScreen(
                                         }
                                     }
                                     outstanding.forEach { o ->
-                                        PersonOutstandingRow(o) { drill = Drill(keyOf(o), o.personName, outstandingOnly = true) }
+                                        PersonOutstandingRow(o) {
+                                            drill = Drill(o.personName, "当前未还", outstandingOnly = true, personKey = keyOf(o))
+                                        }
                                     }
                                 }
                             }
@@ -389,10 +453,17 @@ fun BillOverviewScreen(
                     }
 
                     if (persons.isNotEmpty()) {
-                        item { SectionTitle("本月按人", "点一个人看他这个月的账") }
+                        item { SectionTitle("本月按人", "点名字看他这个月的账，点某一格只看那一列") }
                         item { TableHeader(showRepay) }
                         items(persons, key = { it.key }) { p ->
-                            PersonRow(p, showRepay) { drill = Drill(p.key, p.name, outstandingOnly = false) }
+                            PersonRow(p, showRepay) { bucket ->
+                                drill = Drill(
+                                    drillTitle(p.name, bucket),
+                                    "${month.year} 年 ${month.monthNumber} 月",
+                                    personKey = p.key,
+                                    bucket = bucket,
+                                )
+                            }
                         }
                     }
                     item { Spacer(Modifier.height(24.dp)) }
@@ -412,7 +483,7 @@ private fun SectionTitle(text: String, sub: String) {
 }
 
 @Composable
-private fun SummaryCard(total: BillStats, showRepay: Boolean) {
+private fun SummaryCard(total: BillStats, showRepay: Boolean, onStatus: (Bucket) -> Unit) {
     val one = OnePalette.colors
     Surface(shape = RoundedCornerShape(12.dp), tonalElevation = 1.dp, modifier = Modifier.fillMaxWidth()) {
         Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -424,40 +495,54 @@ private fun SummaryCard(total: BillStats, showRepay: Boolean) {
             }
             if (showRepay) {
                 HorizontalDivider()
-                // 结算状态属于转账日条目
+                // 结算状态属于转账日条目；还款状态属于还款日条目。四个状态格都能点进去看是哪几笔
                 Text(
-                    "转账里",
+                    "转账",
                     style = MaterialTheme.typography.labelMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
                 Row(Modifier.fillMaxWidth()) {
-                    StatCell("已结算", total.settledCount, total.settledCents, Modifier.weight(1f), one.billSettled)
-                    StatCell("未结算", total.unsettledCount, total.unsettledCents, Modifier.weight(1f), one.billUnsettled)
+                    StatCell("已结算", total.settledCount, total.settledCents, Modifier.weight(1f), one.billSettled) { onStatus(Bucket.SETTLED) }
+                    StatCell("未结算", total.unsettledCount, total.unsettledCents, Modifier.weight(1f), one.billUnsettled) { onStatus(Bucket.UNSETTLED) }
                 }
-                // 还款状态属于还款日条目
                 Text(
-                    "应还款里",
+                    "应还款",
                     style = MaterialTheme.typography.labelMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
                 Row(Modifier.fillMaxWidth()) {
-                    StatCell("已还款", total.repaidCount, total.repaidCents, Modifier.weight(1f), one.billSettled)
-                    StatCell("未还款", total.unpaidCount, total.unpaidCents, Modifier.weight(1f), one.billUnsettled)
+                    StatCell("已还款", total.repaidCount, total.repaidCents, Modifier.weight(1f), one.billSettled) { onStatus(Bucket.REPAID) }
+                    StatCell("未还款", total.unpaidCount, total.unpaidCents, Modifier.weight(1f), one.billUnsettled) { onStatus(Bucket.UNPAID) }
                 }
             }
         }
     }
 }
 
-/** 一个统计格：色点 + 标签（tint 为空就是中性灰），笔数和金额用常规文字色 */
+/**
+ * 一个统计格：色点 + 标签（tint 为空就是中性灰），笔数和金额用常规文字色。
+ * 传了 onClick 就能点进去看明细（没有笔数时点进去也是空的，不给点）
+ */
 @Composable
-private fun StatCell(label: String, count: Int, cents: Long, modifier: Modifier = Modifier, tint: Color?) {
+private fun StatCell(
+    label: String,
+    count: Int,
+    cents: Long,
+    modifier: Modifier = Modifier,
+    tint: Color?,
+    onClick: (() -> Unit)? = null,
+) {
     val muted = MaterialTheme.colorScheme.onSurfaceVariant
     val accent = tint ?: muted
-    Column(modifier) {
+    val open = onClick?.takeIf { count > 0 }
+    Column(modifier.clickable(enabled = open != null) { open?.invoke() }) {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
             Box(Modifier.size(8.dp).background(accent, CircleShape))
             Text(label, style = MaterialTheme.typography.bodySmall, color = accent)
+            // 能点的格子带一个小箭头，和「当前未还」那几行一个意思
+            if (open != null) {
+                Icon(Icons.Outlined.ChevronRight, contentDescription = null, modifier = Modifier.size(14.dp), tint = muted)
+            }
         }
         Text(
             "$count 笔",
@@ -546,26 +631,35 @@ private fun TableHeader(showRepay: Boolean) {
     }
 }
 
-/** 本月按人的一行，整行可点 */
+/** 点进去的入口：没有笔数的格子不给点（点进去也是空的） */
+private fun openIf(count: Int, onDrill: () -> Unit): (() -> Unit)? = onDrill.takeIf { count > 0 }
+
+/** 本月按人的一行：名字（和行尾的箭头）看他这个月全部的账，各格只看那一列的账 */
 @Composable
-private fun PersonRow(row: PersonStats, showRepay: Boolean, onClick: () -> Unit) {
-    Row(Modifier.fillMaxWidth().clickable(onClick = onClick).padding(vertical = 8.dp)) {
+private fun PersonRow(row: PersonStats, showRepay: Boolean, onDrill: (Bucket) -> Unit) {
+    Row(Modifier.fillMaxWidth().padding(vertical = 8.dp)) {
         Text(
             row.name,
             style = MaterialTheme.typography.bodyMedium,
             fontWeight = FontWeight.Medium,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.weight(if (showRepay) NAME_WEIGHT else 1f),
+            modifier = Modifier
+                .weight(if (showRepay) NAME_WEIGHT else 1f)
+                .clickable { onDrill(Bucket.ALL) },
         )
         CountAmountCell(
             row.stats.transferCount,
             row.stats.transferCents,
             if (showRepay) Modifier.weight(CELL_WEIGHT) else Modifier,
             amountColor = OnePalette.colors.billTransfer,
+            onClick = openIf(row.stats.transferCount) { onDrill(Bucket.TRANSFER) },
         )
         if (showRepay) {
-            CountAmountCell(row.stats.repayCount, row.stats.repayCents, Modifier.weight(CELL_WEIGHT))
+            CountAmountCell(
+                row.stats.repayCount, row.stats.repayCents, Modifier.weight(CELL_WEIGHT),
+                onClick = openIf(row.stats.repayCount) { onDrill(Bucket.REPAY) },
+            )
             // 还款列：已还、未还各一笔数 + 金额
             Row(Modifier.weight(CELL_WEIGHT * 2)) {
                 CountAmountCell(
@@ -574,6 +668,7 @@ private fun PersonRow(row: PersonStats, showRepay: Boolean, onClick: () -> Unit)
                     Modifier.weight(CELL_WEIGHT),
                     labelColor = OnePalette.colors.billSettled,
                     prefix = "已还",
+                    onClick = openIf(row.stats.repaidCount) { onDrill(Bucket.REPAID) },
                 )
                 CountAmountCell(
                     row.stats.unpaidCount,
@@ -581,13 +676,14 @@ private fun PersonRow(row: PersonStats, showRepay: Boolean, onClick: () -> Unit)
                     Modifier.weight(CELL_WEIGHT),
                     labelColor = OnePalette.colors.billUnsettled,
                     prefix = "未还",
+                    onClick = openIf(row.stats.unpaidCount) { onDrill(Bucket.UNPAID) },
                 )
             }
         }
         Icon(
             Icons.Outlined.ChevronRight,
             contentDescription = null,
-            modifier = Modifier.size(18.dp),
+            modifier = Modifier.size(18.dp).clickable { onDrill(Bucket.ALL) },
             tint = MaterialTheme.colorScheme.onSurfaceVariant,
         )
     }
@@ -596,7 +692,7 @@ private fun PersonRow(row: PersonStats, showRepay: Boolean, onClick: () -> Unit)
 
 /**
  * 表格单元：第一行笔数（带 prefix 时「已还 2 笔」，用 labelColor 着色），第二行金额（amountColor 为空就是常规文字色）。
- * 没有笔数时整格淡显，不让一排「未还 0」抢眼。
+ * 没有笔数时整格淡显，不让一排「未还 0」抢眼。传了 onClick 就能点进去看这一格的账。
  */
 @Composable
 private fun CountAmountCell(
@@ -606,11 +702,15 @@ private fun CountAmountCell(
     labelColor: Color? = null,
     amountColor: Color? = null,
     prefix: String? = null,
+    onClick: (() -> Unit)? = null,
 ) {
     val muted = MaterialTheme.colorScheme.onSurfaceVariant
     val has = count > 0
     val amount = "¥${formatAmount(cents)}"
-    Column(modifier, horizontalAlignment = Alignment.CenterHorizontally) {
+    Column(
+        modifier.then(if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier),
+        horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
         Text(
             if (prefix != null) "$prefix $count 笔" else "$count 笔",
             style = MaterialTheme.typography.bodySmall,

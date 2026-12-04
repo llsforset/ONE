@@ -5,7 +5,7 @@
 # 不进冒烟的：同一个响应里逐字段回显、同一个校验在不同接口各测一遍、已经下线的功能。
 # 相关联的几项合成一项比元组，失败时照样看得出是哪个字段不对。
 # 覆盖：认证/租户隔离/权限/账单提交→审批/驳回/直接添加/账目详情修改/审核分配/成员只看自己的账单/待办隐私/
-#       待办编辑·完成·重复/聊天与已读/当前未还/保留期/角色管理
+#       待办编辑·完成·重复/聊天与已读/长连接推送/当前未还/保留期/角色管理
 set -u
 BASE=${SERVER_URL:-http://127.0.0.1:8090}
 SUF=$$
@@ -182,7 +182,16 @@ echo "=== 13. 聊天 ==="
 CS=$(api POST /api/chat/conversations "$TOKEN_S" "{\"peerChatId\":\"$CHAT_A\"}")
 CONV=$(echo "$CS" | jget "d['data']['id']")
 check "成员按chatId建会话" "$(echo "$CS" | jget "d['code']")" 0
+# 长连接推送：管理员开着一条连接，成员发消息，通知要顺着连接推下来（系统通知靠的就是它）
+curl -s -N -m 8 -H "Authorization: Bearer $TOKEN_A" "$BASE/api/push/stream" > "$TMP.sse" 2>/dev/null &
+SSE_PID=$!
+# 连上后服务端会发一行「connected」注释；等它到（最多 3 秒）
+for i in 1 2 3 4 5 6; do [ -s "$TMP.sse" ] && break; sleep 0.5; done
+check "长连接建立" "$(head -c 40 "$TMP.sse" | tr -d '\n')" ":connected"
 api POST /api/chat/messages "$TOKEN_S" "{\"conversationId\":$CONV,\"content\":\"这周转你5000，查收\"}" >/dev/null
+sleep 1
+check "聊天通知顺着长连接推到对方" "$(grep -c "event:notice" "$TMP.sse"):$(grep -c "给你发了一条消息" "$TMP.sse"):$(grep -c "\"conversationId\":\"$CONV\"" "$TMP.sse")" "1:1:1"
+kill $SSE_PID 2>/dev/null; wait $SSE_PID 2>/dev/null
 check "管理员拉到消息，内容正确" "$(api GET "/api/chat/messages?conversationId=$CONV&sinceId=0" "$TOKEN_A" "" | jget "d['data'][0]['content']")" "这周转你5000，查收"
 check "非参与者查看=404" "$(api GET "/api/chat/messages?conversationId=$CONV&sinceId=0" "$TOKEN_A2" "" | jget "d['code']")" 40400
 

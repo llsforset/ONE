@@ -1,5 +1,6 @@
 package com.lensen.one.ui.screens
 
+import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -9,6 +10,7 @@ import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -17,6 +19,8 @@ import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
@@ -30,8 +34,9 @@ import androidx.compose.material.icons.outlined.ExpandLess
 import androidx.compose.material.icons.outlined.ExpandMore
 import androidx.compose.material.icons.outlined.Schedule
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.ExtendedFloatingActionButton
-import androidx.compose.material3.FloatingActionButtonDefaults
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -47,8 +52,11 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -71,6 +79,7 @@ import kotlinx.datetime.DateTimeUnit
 import kotlinx.datetime.LocalDate
 import kotlinx.datetime.minus
 import kotlinx.datetime.plus
+import kotlin.math.abs
 
 // 事件颜色：转账日的条看结算状态（未结算红 / 已结算绿），还款日的条看还款状态（未还款红 / 已还款绿），
 // 两个状态各管各的。成员端拿不到状态和还款时间：只有转账条，而且是中性灰蓝。待办横条=紫
@@ -86,27 +95,57 @@ private fun colorBillTransfer() = OnePalette.colors.billTransfer
 @Composable
 private fun colorTodoBar() = Color(0xFFB65CD6)
 
-// 右下角按钮的透明度：半透明、不带阴影（阴影会透过半透明按钮发灰）
-private const val FAB_ALPHA = 0.75f
+// 事件条排版：日期数字下方起排，每行高 15、行距 2，紧挨堆叠。
+// 比最初（起点 22、条高 16、行高 84）压矮了一点，给月历下面的「详情条目」腾空间
+/** 星期标题行的高度 */
+private val WEEKDAY_HEIGHT = 40.dp
 
-/** 右下角两个按钮并排时占的高度（按钮 56 + 下边距 16 + 和卡片隔开 16）：列表底部留出这么多，最后一张卡才不会被压住 */
-private val FAB_AREA_HEIGHT = 88.dp
-
-@Composable
-private fun fabElevation() = FloatingActionButtonDefaults.elevation(
-    defaultElevation = 0.dp,
-    pressedElevation = 0.dp,
-    focusedElevation = 0.dp,
-    hoveredElevation = 0.dp,
-)
-
-// 事件条排版：日期数字下方起排，每行高 16、行距 2，紧挨堆叠
-private val BAR_TOP = 22.dp
-private val BAR_HEIGHT = 16.dp
+private val BAR_TOP = 20.dp
+private val BAR_HEIGHT = 15.dp
 private val BAR_GAP = 2.dp
-private val ROW_HEIGHT = 84.dp // 容纳 3 行
+private val ROW_HEIGHT = 74.dp // 容纳 3 行
 
-/** 行高随行数加高：3 行以内 84，4 行 96 */
+/**
+ * 盯着竖直方向的拖动：往上（往下）拖过 threshold 时各回调一次，一次拖动里只回调一次。
+ * 只看不拦——在 Initial 阶段读事件、不消费，下面的格子点击、列表滚动、下拉刷新照常响应
+ */
+private fun Modifier.onVerticalDrag(
+    threshold: Dp = 48.dp,
+    onSwipeUp: () -> Unit = {},
+    onSwipeDown: () -> Unit = {},
+): Modifier = pointerInput(threshold, onSwipeUp, onSwipeDown) {
+    val limit = threshold.toPx()
+    awaitEachGesture {
+        val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+        var fired = false
+        while (true) {
+            val event = awaitPointerEvent(PointerEventPass.Initial)
+            val change = event.changes.firstOrNull() ?: break
+            if (!change.pressed) break
+            val dy = change.position.y - down.position.y
+            val dx = change.position.x - down.position.x
+            // 主要是竖直方向才算
+            if (!fired && abs(dy) > limit && abs(dy) > abs(dx) * 1.5f) {
+                fired = true
+                if (dy < 0) onSwipeUp() else onSwipeDown()
+            }
+        }
+    }
+}
+
+/**
+ * 月历里的一行（星期标题或某一周）：visible 为 false 时高度动画收到 0。
+ * 里面的内容始终保持自己的高度、从顶部开始画，多出来的裁掉——所以收起、展开时看到的是被「卷」进去的过程
+ */
+@Composable
+private fun GridCell(visible: Boolean, height: Dp, content: @Composable () -> Unit) {
+    val shown by animateDpAsState(if (visible) height else 0.dp, label = "gridCell")
+    Box(Modifier.fillMaxWidth().height(shown).clipToBounds()) {
+        Box(Modifier.height(height)) { content() }
+    }
+}
+
+/** 行高随行数加高：3 行以内 74，4 行 90 */
 private fun rowHeightFor(lanes: Int): Dp =
     maxOf(ROW_HEIGHT, BAR_TOP + BAR_HEIGHT * lanes + BAR_GAP * (lanes - 1) + 4.dp)
 
@@ -118,7 +157,9 @@ private fun rowHeightFor(lanes: Int): Dp =
  * - 待办：紫色横条显示名称；跨天待办连成一条直线；重复待办按规则在每一天各出一次，完成了的那一次变淡
  * - 事件按天找空位逐行紧挨堆叠，不留空行
  * - 点格子查看下方「详情条目」；点条目打开条目详情；还款日卡片上可以直接「标记已结」；
- *   右下角双入口：记待办 / 记一笔；顶部「账目总览」看本月与按人的统计
+ *   底部固定操作条双入口：记待办 / 记一笔（不悬浮、不压卡片）；顶部「账目总览」看本月与按人的统计
+ * - 按住往上滑（在月历上或在下面的详情列表上都行）：月历收缩成一行，只留选中的那一天所在的那一周
+ *   （默认选中的是今天），下面的详情跟着顶上来、照常滚动；这个状态下在月历上按住往下滑就复原
  */
 @Composable
 fun CalendarScreen(
@@ -140,8 +181,10 @@ fun CalendarScreen(
     var records by remember { mutableStateOf<List<RecordView>>(emptyList()) }
     var refreshing by remember { mutableStateOf(false) }
     var showOverview by remember { mutableStateOf(false) }
-    /** 「详情条目」展开成整页（月历收起）：一天的条目多、或者要看被右下角按钮挡住的那部分时用 */
+    /** 「详情条目」展开成整页（月历收起）：一天的条目多、月历下面那一小条看不过来时用 */
     var listExpanded by remember { mutableStateOf(false) }
+    /** 月历收缩成一行（选中日期所在的那一周）：给下面的详情腾地方 */
+    var collapsed by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
 
     LaunchedEffect(month, refreshTick) {
@@ -251,9 +294,14 @@ fun CalendarScreen(
     val lanesNeeded = (layouts.maxOfOrNull { w -> w.maxOfOrNull { it.second } ?: -1 } ?: -1) + 1
     val rowHeight = rowHeightFor(minOf(lanesNeeded, maxLanes))
 
+    // 收缩成一行时留哪一周：选中日期所在的那一周（selected 一直有值，默认是今天）
+    val selectedIndex = weeks.indexOfFirst { week -> week.any { it == selected } }.coerceAtLeast(0)
+
     Box(Modifier.fillMaxSize()) {
-        // 展开着详情列表时，返回键先收起列表，而不是退出 App
-        BackHandler(enabled = listExpanded) { listExpanded = false }
+        // 展开着详情列表时返回键先收起列表、收缩着月历时先复原，而不是退出 App
+        BackHandler(enabled = listExpanded || collapsed) {
+            if (listExpanded) listExpanded = false else collapsed = false
+        }
         Column(Modifier.fillMaxSize().padding(horizontal = 16.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
                 IconButton(onClick = { month = DateUtil.addMonths(month, -1); selected = month }) {
@@ -289,23 +337,35 @@ fun CalendarScreen(
 
             // 展开详情列表时月历收起，列表占满剩下的高度
             if (!listExpanded) {
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                    listOf("一", "二", "三", "四", "五", "六", "日").forEach { d ->
-                        Box(Modifier.size(40.dp), contentAlignment = Alignment.Center) {
-                            Text(d, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        // 月历上按住往上滑：收缩成一行；收缩状态下按住往下滑：复原
+                        .onVerticalDrag(onSwipeUp = { collapsed = true }, onSwipeDown = { collapsed = false }),
+                ) {
+                    // 收缩时星期标题和其余几周的高度收到 0，选中的那一周留着：下面的详情平滑地顶上来
+                    GridCell(visible = !collapsed, height = WEEKDAY_HEIGHT) {
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                            listOf("一", "二", "三", "四", "五", "六", "日").forEach { d ->
+                                Box(Modifier.size(40.dp), contentAlignment = Alignment.Center) {
+                                    Text(d, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                }
+                            }
                         }
                     }
-                }
 
-                weeks.forEachIndexed { i, week ->
-                    WeekRow(
-                        week = week,
-                        placed = layouts[i],
-                        maxLanes = maxLanes,
-                        rowHeight = rowHeight,
-                        selected = selected,
-                        onSelect = { it?.let { selected = it } },
-                    )
+                    weeks.forEachIndexed { i, week ->
+                        GridCell(visible = !collapsed || i == selectedIndex, height = rowHeight) {
+                            WeekRow(
+                                week = week,
+                                placed = layouts[i],
+                                maxLanes = maxLanes,
+                                rowHeight = rowHeight,
+                                selected = selected,
+                                onSelect = { it?.let { selected = it } },
+                            )
+                        }
+                    }
                 }
             }
 
@@ -348,7 +408,7 @@ fun CalendarScreen(
                 if (records.isEmpty()) {
                     Text(
                         if (isAdmin) {
-                            "本月还没有账目和待办。点右下角「记一笔」或「记待办」开始"
+                            "本月还没有账目和待办。点下方「记一笔」或「记待办」开始"
                         } else {
                             "这个月还没有与你相关的账目。管理员登记与你相关的账单后会显示在这里；你也可以自己提交账单，审核通过后记入日历"
                         },
@@ -362,6 +422,8 @@ fun CalendarScreen(
                         ) { Text("提交账单") }
                     }
                 }
+                // 没有列表的时候，把底部操作条压到最下面
+                Spacer(Modifier.weight(1f))
             } else {
                 PullToRefreshBox(
                     isRefreshing = refreshing,
@@ -379,11 +441,15 @@ fun CalendarScreen(
                             }
                         }
                     },
-                    modifier = Modifier.fillMaxWidth().weight(1f, fill = false),
+                    // 撑满到操作条为止的剩余高度：操作条才会一直贴在底部（卡片少的时候也是）。
+                    // 列表上按住往上滑也把月历收成一行，详情能多露出一些，列表自己照常滚动
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .weight(1f)
+                        .onVerticalDrag(onSwipeUp = { collapsed = true }),
                 ) {
                     LazyColumn(
-                        // 底部让出右下角两个按钮的高度：卡片多的时候最后一张能滚到按钮上方
-                        contentPadding = PaddingValues(bottom = FAB_AREA_HEIGHT),
+                        contentPadding = PaddingValues(bottom = 8.dp),
                         verticalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
                         items(dayList, key = { it.key }) {
@@ -412,32 +478,44 @@ fun CalendarScreen(
                     }
                 }
             }
-        }
 
-        // 两个按钮并排放：竖着叠起来会压住月历下面第一张卡右下角的状态按钮
-        Row(
-            modifier = Modifier.align(Alignment.BottomEnd).padding(16.dp),
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
-        ) {
-            ExtendedFloatingActionButton(
-                onClick = onAddTodo,
-                modifier = Modifier.width(136.dp),
-                containerColor = OnePalette.colors.todoFabContainer.copy(alpha = FAB_ALPHA),
-                contentColor = OnePalette.colors.todoFabContent,
-                elevation = fabElevation(),
-                icon = { Icon(Icons.Outlined.Edit, contentDescription = null) },
-                text = { Text("记待办") },
-            )
-            ExtendedFloatingActionButton(
-                onClick = onAddBill,
-                modifier = Modifier.width(136.dp),
-                containerColor = OnePalette.colors.billFabContainer.copy(alpha = FAB_ALPHA),
-                contentColor = OnePalette.colors.billFabContent,
-                elevation = fabElevation(),
-                icon = { Icon(Icons.Outlined.Add, contentDescription = null) },
-                // 成员是提交给管理员审核，不叫「记一笔」
-                text = { Text(if (isAdmin) "记一笔" else "提交账单") },
-            )
+            // 底部操作条：固定在底栏上方、不随列表滚动，所以不会压住卡片
+            // （之前是悬浮在右下角的两个按钮，会挡住月历下面第二张卡的右下角）
+            HorizontalDivider(thickness = 0.5.dp, color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
+            Row(
+                modifier = Modifier.fillMaxWidth().padding(top = 10.dp, bottom = 10.dp),
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                Button(
+                    onClick = onAddTodo,
+                    modifier = Modifier.weight(1f).height(48.dp),
+                    shape = RoundedCornerShape(24.dp),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = OnePalette.colors.todoFabContainer,
+                        contentColor = OnePalette.colors.todoFabContent,
+                    ),
+                    contentPadding = PaddingValues(horizontal = 12.dp),
+                ) {
+                    Icon(Icons.Outlined.Edit, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text("记待办")
+                }
+                Button(
+                    onClick = onAddBill,
+                    modifier = Modifier.weight(1f).height(48.dp),
+                    shape = RoundedCornerShape(24.dp),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = OnePalette.colors.billFabContainer,
+                        contentColor = OnePalette.colors.billFabContent,
+                    ),
+                    contentPadding = PaddingValues(horizontal = 12.dp),
+                ) {
+                    Icon(Icons.Outlined.Add, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(6.dp))
+                    // 成员是提交给管理员审核，不叫「记一笔」
+                    Text(if (isAdmin) "记一笔" else "提交账单")
+                }
+            }
         }
     }
 }

@@ -12,6 +12,7 @@ import org.springframework.web.bind.annotation.ExceptionHandler
 import org.springframework.web.bind.annotation.RestControllerAdvice
 import org.springframework.web.method.annotation.MethodArgumentTypeMismatchException
 import org.springframework.web.multipart.MaxUploadSizeExceededException
+import org.springframework.web.context.request.async.AsyncRequestNotUsableException
 import org.springframework.web.servlet.resource.NoResourceFoundException
 
 /**
@@ -60,6 +61,15 @@ class GlobalExceptionHandler {
     fun handleIntegrity(e: DataIntegrityViolationException): ResponseEntity<ApiResponse<Unit>> {
         log.warn("数据完整性冲突: {}", e.message)
         return of(ErrorCode.BAD_REQUEST, "数据约束冲突，请检查输入")
+    }
+
+    /**
+     * 对端已经断开、响应写不出去了（典型的是长连接那边的 App 掉线）：没有什么可返回的，
+     * 也不是服务端的错，不记日志，更不要走下面的「未处理异常」
+     */
+    @ExceptionHandler(AsyncRequestNotUsableException::class)
+    fun handleClientGone(e: AsyncRequestNotUsableException) {
+        log.debug("对端已断开: {}", e.message)
     }
 
     @ExceptionHandler(Exception::class)

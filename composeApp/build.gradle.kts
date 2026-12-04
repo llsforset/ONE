@@ -67,6 +67,8 @@ kotlin {
                 // Ktor 默认依赖 OkHttp 5.x（要求 compileSdk 37），这里锁定 4.12
                 implementation(libs.ktor.client.okhttp)
                 implementation("com.squareup.okhttp3:okhttp") { version { strictly("4.12.0") } }
+                // 消息通知的长连接（SSE）：PushConnectionService 用，版本和 OkHttp 引擎保持一致
+                implementation("com.squareup.okhttp3:okhttp-sse") { version { strictly("4.12.0") } }
             }
         }
 
@@ -94,8 +96,8 @@ android {
         applicationId = "com.lensen.one"
         minSdk = libs.versions.androidMinSdk.get().toInt()
         targetSdk = libs.versions.androidTargetSdk.get().toInt()
-        versionCode = 6
-        versionName = "1.1.2"
+        versionCode = 8
+        versionName = "1.2.0"
     }
 
     packaging {

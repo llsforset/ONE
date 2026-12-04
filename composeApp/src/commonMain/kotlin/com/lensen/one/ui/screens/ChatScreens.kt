@@ -38,6 +38,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -59,6 +60,7 @@ import com.lensen.one.data.ConversationView
 import com.lensen.one.data.MemberInfo
 import com.lensen.one.data.MessageView
 import com.lensen.one.data.OneRepository
+import com.lensen.one.data.PushEvents
 import com.lensen.one.data.SessionExpiredException
 import com.lensen.one.ui.DateUtil
 import com.lensen.one.ui.EmptyHint
@@ -72,7 +74,7 @@ import kotlinx.coroutines.launch
 
 /**
  * 消息：会话列表。先显示本地缓存再联网刷新，之后每 6 秒静默刷新一次（新消息、未读数不用切页签就能看到），
- * 也支持下拉刷新。会话永久保留，消息 3 个月自动清理。
+ * 长连接推来通知时马上刷新；也支持下拉刷新。会话永久保留，消息 3 个月自动清理。
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -95,6 +97,21 @@ fun ChatListScreen(
     var newError by remember { mutableStateOf<String?>(null) }
     val scope = rememberCoroutineScope()
 
+    /** 静默刷新：失败不提示，会话过期才回登录页 */
+    suspend fun refreshQuietly() {
+        try {
+            val fresh = repo.conversations(member.id)
+            conversations = fresh
+            onUnread(fresh.sumOf { it.unread })
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: SessionExpiredException) {
+            onSessionExpired()
+        } catch (e: Exception) {
+            AppLog.d("chat", "poll-fail ${e::class.simpleName}: ${e.message}")
+        }
+    }
+
     LaunchedEffect(refreshTick) {
         loadOr(onSessionExpired, showMessage, "chat-list") {
             repo.conversations(member.id).also { conversations = it }
@@ -104,18 +121,13 @@ fun ChatListScreen(
         // 轮询：静默刷新，失败不提示，会话过期才回登录页
         while (true) {
             delay(6_000)
-            try {
-                val fresh = repo.conversations(member.id)
-                conversations = fresh
-                onUnread(fresh.sumOf { it.unread })
-            } catch (e: CancellationException) {
-                throw e
-            } catch (_: SessionExpiredException) {
-                onSessionExpired()
-            } catch (e: Exception) {
-                AppLog.d("chat", "poll-fail ${e::class.simpleName}: ${e.message}")
-            }
+            refreshQuietly()
         }
+    }
+
+    // 长连接推来通知：马上刷新，不用等下一次轮询
+    LaunchedEffect(member.id) {
+        PushEvents.notices.collect { refreshQuietly() }
     }
 
     fun createConversation() {
@@ -265,7 +277,9 @@ private sealed interface ChatRow {
 }
 
 /**
- * 聊天详情：打开时先显示本地缓存里的记录并全量刷新，之后每 3 秒增量轮询。
+ * 聊天详情：打开时先显示本地缓存里的记录并全量刷新，之后每 3 秒增量轮询；
+ * 长连接推来这个会话的新消息时马上拉一次（这时不弹系统通知，人正在看）。
+ * 退到后台后不再拉：新消息留着未读，回来时再拉。
  * 键盘弹出时整个页面（标题栏 + 消息 + 输入框）一起让到键盘上方。
  */
 @Composable
@@ -285,6 +299,8 @@ fun ChatDetailScreen(
     var readId by remember { mutableLongStateOf(0L) }
     val listState = rememberLazyListState()
     val scope = rememberCoroutineScope()
+
+    val inForeground by PushEvents.inForeground.collectAsState()
 
     /** full=true 全量拉取并以服务端为准；否则只取 lastId 之后的新消息 */
     suspend fun poll(full: Boolean) {
@@ -311,11 +327,28 @@ fun ChatDetailScreen(
         }
     }
 
-    LaunchedEffect(Unit) {
+    // 只在前台拉（回到前台时先全量对一遍）：在后台也拉的话，新消息会被当成「看过了」标掉已读，
+    // 人其实没看到，角标却没了
+    LaunchedEffect(inForeground) {
+        if (!inForeground) return@LaunchedEffect
         loadOr(onSessionExpired, showMessage, "chat-detail") { poll(full = true) }
         while (true) {
             delay(3000)
             pollQuietly()
+        }
+    }
+
+    // 告诉长连接服务「这个会话正开着」：它收到这个会话的通知时不弹系统通知，改由这里马上拉新消息。
+    // App 在后台时这个会话不算「开着看」，通知照常弹
+    LaunchedEffect(conversation.id) {
+        PushEvents.visibleConversation.value = conversation.id
+        try {
+            PushEvents.notices.collect { notice ->
+                if (notice.conversationId?.toLongOrNull() == conversation.id && inForeground) pollQuietly()
+            }
+        } finally {
+            // 只清掉自己设的那个：中间可能已经被别的会话页面换掉了
+            PushEvents.visibleConversation.compareAndSet(conversation.id, null)
         }
     }
 

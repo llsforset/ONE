@@ -199,8 +199,15 @@ class Jobs(
         val isTodo = record.type.name == "TODO"
         val what = if (isTodo) "待办「${record.title ?: record.remark ?: ""}」" else "账单"
         val whenLabel = if (isTodo) "计划" else "转账"
-        val repay = record.repayAt?.let { "，还款 ${it.format(fmt)}" } ?: ""
-        return "$what（$person · $channel · ¥${record.amount.toPlainString()}）$whenLabel ${record.occurAt?.format(fmt)}$repay"
+        // 账目只到天：转账、还款不带几点几分（待办有具体的时刻，照常带）
+        val whenFmt = if (isTodo) fmt else DAY_FMT
+        val repay = record.repayAt?.let { "，还款 ${it.format(whenFmt)}" } ?: ""
+        return "$what（$person · $channel · ¥${record.amount.toPlainString()}）$whenLabel ${record.occurAt?.format(whenFmt)}$repay"
+    }
+
+    private companion object {
+        /** 提醒文案里账目的转账 / 还款日期 */
+        val DAY_FMT: DateTimeFormatter = DateTimeFormatter.ofPattern("MM-dd")
     }
 
     /** 每小时清理：按各租户保留期硬删除过期「账单」（待办 TODO 永久保存，不清理）。

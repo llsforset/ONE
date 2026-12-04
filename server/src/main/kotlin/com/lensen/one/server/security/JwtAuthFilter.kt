@@ -2,6 +2,7 @@ package com.lensen.one.server.security
 
 import com.lensen.one.server.mapper.MemberMapper
 import io.jsonwebtoken.JwtException
+import jakarta.servlet.DispatcherType
 import jakarta.servlet.FilterChain
 import jakarta.servlet.http.HttpServletRequest
 import jakarta.servlet.http.HttpServletResponse
@@ -17,11 +18,34 @@ class JwtAuthFilter(
     private val memberMapper: MemberMapper,
 ) : OncePerRequestFilter() {
 
+    /**
+     * 这个过滤器对「异步派发」也要执行。长连接（SSE）结束时容器会做一次异步派发，把请求重新过一遍过滤链，
+     * 过滤器默认跳过它，那一次就因为没有登录身份被拒。
+     * 派发时也不能重新解析请求头里的令牌：长连接开着的那段时间令牌（15 分钟）早就过期了。
+     * 所以第一次认出身份时把它存在这次请求里，派发时直接沿用
+     */
+    override fun shouldNotFilterAsyncDispatch(): Boolean = false
+
     override fun doFilterInternal(
         request: HttpServletRequest,
         response: HttpServletResponse,
         filterChain: FilterChain,
     ) {
+        if (request.dispatcherType == DispatcherType.ASYNC) {
+            val auth = request.getAttribute(AUTH_ATTR) as? UsernamePasswordAuthenticationToken
+            if (auth != null) {
+                SecurityContextHolder.getContext().authentication = auth
+                (auth.principal as? MemberPrincipal)?.tenantId?.let { TenantContext.set(it) }
+            }
+            try {
+                filterChain.doFilter(request, response)
+            } finally {
+                TenantContext.clear()
+                SecurityContextHolder.clearContext()
+            }
+            return
+        }
+
         val token = request.getHeader("Authorization")
             ?.takeIf { it.startsWith("Bearer ") }
             ?.substring(7)
@@ -37,6 +61,7 @@ class JwtAuthFilter(
                         listOf(SimpleGrantedAuthority("ROLE_${member.role.name}")),
                     )
                     SecurityContextHolder.getContext().authentication = auth
+                    request.setAttribute(AUTH_ATTR, auth)
                     TenantContext.set(member.tenantId)
                 }
             } catch (_: JwtException) {
@@ -52,5 +77,10 @@ class JwtAuthFilter(
             TenantContext.clear()
             SecurityContextHolder.clearContext()
         }
+    }
+
+    private companion object {
+        /** 这次请求一开始认出来的登录身份，异步派发时沿用 */
+        const val AUTH_ATTR = "com.lensen.one.auth"
     }
 }

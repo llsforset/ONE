@@ -9,9 +9,3 @@ data class JwtProperties(
     var accessTtlMinutes: Long = 15,
     var refreshTtlDays: Long = 7,
 )
-
-@ConfigurationProperties(prefix = "app.push.jpush")
-data class JPushProperties(
-    var appkey: String = "",
-    var masterSecret: String = "",
-)

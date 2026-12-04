@@ -56,6 +56,7 @@ import com.lensen.one.data.MemberInfo
 import com.lensen.one.data.OneRepository
 import com.lensen.one.data.RetentionView
 import com.lensen.one.ui.FieldError
+import com.lensen.one.ui.NotificationSettingItem
 import com.lensen.one.ui.PasswordField
 import com.lensen.one.ui.PlainNextKeyboard
 import com.lensen.one.ui.SearchKeyboard
@@ -367,6 +368,8 @@ fun SettingsScreen(
                 }
                 HorizontalDivider(modifier = Modifier.padding(horizontal = 16.dp))
             }
+            // 通知权限没给、或省电策略还管着这个 App 时才显示；正常时什么都不显示
+            item { NotificationSettingItem() }
 
             if (isAdmin) {
                 item { SettingsSection("用户管理") }

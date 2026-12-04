@@ -25,6 +25,7 @@ import com.lensen.one.server.mapper.RecordMapper
 import com.lensen.one.server.mapper.ReviewAssignmentMapper
 import com.lensen.one.server.security.SecurityUtils
 import com.lensen.one.server.push.PushService
+import com.lensen.one.server.push.pushAfterCommit
 import org.springframework.dao.DuplicateKeyException
 import org.springframework.stereotype.Service
 import org.springframework.transaction.annotation.Transactional
@@ -141,9 +142,12 @@ class RecordService(
             }
         }
 
+        // 租户列平时由租户插件自动填进 SQL，实体对象里不会带上值；下面通知审核人要按它找管理员，这里显式写上
+        // （和插件填的是同一个值；insert 里已经有了这一列，插件不会再加一次）
+        record.tenantId = SecurityUtils.principal().tenantId
         recordMapper.insert(record)
 
-        // 成员提交待审核 → 通知对应的审核管理员（未指派则通知全部管理员）；真推送在阶段3接入
+        // 成员提交待审核 → 通知对应的审核管理员（未指派则通知全部管理员）
         if (record.status == RecordStatus.PENDING) notifyReviewers(record)
 
         return toView(record, now)
@@ -710,12 +714,15 @@ class RecordService(
             ?.let { adminId -> admins.filter { it.id == adminId }.ifEmpty { admins } }
             ?: admins
         val submitterName = memberMapper.selectById(record.memberId)?.displayName ?: "#${record.memberId}"
-        targets.forEach { admin ->
-            pushService.sendToMember(
-                admin,
-                "ONE 审核提醒",
-                "有新的账单提交待您审核（提交人：$submitterName）",
-            )
+        // 等事务提交后再推：管理员收到通知就来拉待审核列表，提交前推的话还拉不到
+        pushAfterCommit {
+            targets.forEach { admin ->
+                pushService.sendToMember(
+                    admin,
+                    "ONE 审核提醒",
+                    "有新的账单提交待您审核（提交人：$submitterName）",
+                )
+            }
         }
     }
 

@@ -44,9 +44,6 @@ class ApiClient(val tokenStore: TokenStore) {
     @PublishedApi
     internal val json = Json { ignoreUnknownKeys = true; explicitNulls = false }
 
-    /** 并发 401 时只允许一个协程刷新令牌 */
-    private val refreshMutex = Mutex()
-
     private val client = HttpClient {
         install(ContentNegotiation) { json(json) }
         install(HttpTimeout) {
@@ -225,4 +222,13 @@ class ApiClient(val tokenStore: TokenStore) {
                 }
             }
         }
+
+    companion object {
+        /**
+         * 续签的锁必须全 App 共用，不能每个 ApiClient 各拿一把：界面和长连接服务各有一个 ApiClient，
+         * 各锁各的会同时拿同一个旧令牌去续签，服务端把第二次当成「令牌被盗」，吊销这个账号的全部登录。
+         * 共用一把锁时，后来的等前者续完，直接用新令牌重试
+         */
+        private val refreshMutex = Mutex()
+    }
 }

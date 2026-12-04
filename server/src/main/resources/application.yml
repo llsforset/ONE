@@ -55,11 +55,6 @@ app:
     secret: ${JWT_SECRET}
     access-ttl-minutes: 15
     refresh-ttl-days: 7
-  push:
-    jpush:
-      appkey: ${JPUSH_APPKEY:}
-      master-secret: ${JPUSH_MASTER_SECRET:}
-
 logging:
   level:
     com.lensen.one: INFO

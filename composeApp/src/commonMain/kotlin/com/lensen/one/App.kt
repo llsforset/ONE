@@ -24,6 +24,7 @@ import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -40,11 +41,15 @@ import com.lensen.one.data.ApiClient
 import com.lensen.one.data.ConversationView
 import com.lensen.one.data.MemberInfo
 import com.lensen.one.data.OneRepository
+import com.lensen.one.data.PushEvents
+import com.lensen.one.data.PushManager
 import com.lensen.one.data.RecordView
 import com.lensen.one.data.TokenStore
 import com.lensen.one.ui.BackHandler
 import com.lensen.one.ui.LoadingOverlay
+import com.lensen.one.ui.NotificationPermissionRequest
 import com.lensen.one.ui.OneTheme
+import com.lensen.one.ui.exitApp
 import com.lensen.one.ui.ThemeMode
 import com.lensen.one.ui.applySystemBarsTheme
 import com.lensen.one.ui.screens.AddBillScreen
@@ -61,6 +66,7 @@ import com.lensen.one.ui.screens.SettingsScreen
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlin.time.Clock
 
 @Composable
 fun App() {
@@ -111,6 +117,7 @@ fun App() {
                 onLogout = {
                     tokenStore.clear()
                     repo.clearCache()
+                    PushManager.onLoggedOut()
                     member = null
                 },
                 onMemberUpdated = { member = it },
@@ -131,7 +138,10 @@ fun App() {
                     bootTick++
                 }) { Text("重试") }
             }
-            else -> LoginScreen(repo, tokenStore, onLoggedIn = { member = it })
+            else -> LoginScreen(repo, tokenStore, onLoggedIn = {
+                member = it
+                PushManager.onLoggedIn()
+            })
         }
     }
 }
@@ -154,6 +164,9 @@ private sealed interface Overlay {
     /** date = 待办「哪一天的那一次」（重复待办点开的是某一次）；账单为 null。默认看转账日条目 */
     data class RecordDetail(val recordId: Long, val entry: BillEntry = BillEntry.TRANSFER, val date: String? = null) : Overlay
 }
+
+/** 「再按一次返回退出」的时间窗口 */
+private const val EXIT_WINDOW_MS = 2_000L
 
 /** 静默取数：失败返回 null（角标这类后台刷新不该弹错误） */
 private suspend fun <T> quiet(block: suspend () -> T): T? = try {
@@ -187,13 +200,40 @@ private fun MainScreen(
     // 「有事待处理」的角标：消息未读数；管理员 = 待审核笔数，成员 = 被驳回的提交数
     var unreadTotal by remember { mutableIntStateOf(0) }
     var reviewBadge by remember { mutableIntStateOf(0) }
+    // 长连接推来通知时加一：把下面角标的轮询重新从头跑一遍，角标立刻刷新
+    var badgeTick by remember { mutableIntStateOf(0) }
 
     fun showMessage(text: String) {
         scope.launch { snackbar.showSnackbar(text) }
     }
 
+    // 安卓 13 起发系统通知要用户同意：登录后问一次
+    NotificationPermissionRequest()
+
+    // 长连接推来通知（新消息、审核提醒、还款提醒）：角标不用等下一个 30 秒
+    LaunchedEffect(member.id) {
+        PushEvents.notices.collect { badgeTick++ }
+    }
+
+    // 点了系统通知（App 没开时冷启动、或开着时回到前台）：切到「消息」并打开那个会话
+    LaunchedEffect(member.id) {
+        PushEvents.openConversation.collect { id ->
+            if (id == null) return@collect
+            PushEvents.openConversation.value = null
+            tab = MainTab.CHAT
+            // 正填着表单 / 看着别的详情时不打断他：只把页签切过去，等他自己关掉当前页
+            val busyElsewhere = overlay != null && overlay !is Overlay.Chat
+            val conversation = quiet { repo.conversations(member.id).firstOrNull { it.id == id } }
+            when {
+                busyElsewhere -> {}
+                conversation != null -> overlay = Overlay.Chat(conversation)
+                else -> showMessage("这个会话暂时打不开，请稍后再试")
+            }
+        }
+    }
+
     // 角标的后台刷新：不在对应页签时每 30 秒静默拉一次；页签内的页面加载完也会回报
-    LaunchedEffect(tab) {
+    LaunchedEffect(tab, badgeTick) {
         while (true) {
             if (tab != MainTab.CHAT) {
                 quiet { repo.conversations(member.id).sumOf { it.unread } }?.let { unreadTotal = it }
@@ -204,6 +244,30 @@ private fun MainScreen(
                 }?.let { reviewBadge = it }
             }
             delay(30_000)
+        }
+    }
+
+    // 主页面上按返回不直接退到桌面：先提示「再按一次返回退出」，EXIT_WINDOW_MS 内再按一次才真的退出。
+    // 换了页签、开关了覆盖页之后提示作废，免得顺手按一下就被带出 App。
+    // 这个处理器要排在页签内容之前：日历收起详情列表这类页面自己的返回处理排在它后面（后注册的先响应）
+    var exitArmedAt by remember { mutableLongStateOf(0L) }
+    LaunchedEffect(tab, overlay) { exitArmedAt = 0L }
+    BackHandler(enabled = overlay == null) {
+        val now = Clock.System.now().toEpochMilliseconds()
+        if (now - exitArmedAt < EXIT_WINDOW_MS) {
+            exitArmedAt = 0L
+            exitApp()
+        } else {
+            exitArmedAt = now
+            scope.launch { snackbar.showSnackbar("再按一次返回退出") }
+            // 时间窗口一过提示也收走：提示还在的时候按下去却又不退出，会像是坏了
+            scope.launch {
+                delay(EXIT_WINDOW_MS)
+                if (exitArmedAt == now) {
+                    exitArmedAt = 0L
+                    snackbar.currentSnackbarData?.dismiss()
+                }
+            }
         }
     }
 

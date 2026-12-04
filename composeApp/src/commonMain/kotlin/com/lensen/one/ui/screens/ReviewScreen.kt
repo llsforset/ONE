@@ -43,7 +43,6 @@ import com.lensen.one.ui.DropdownField
 import com.lensen.one.ui.FieldError
 import com.lensen.one.ui.EmptyHint
 import com.lensen.one.ui.RecordCard
-import com.lensen.one.ui.TimeField
 import com.lensen.one.ui.dialogCall
 import com.lensen.one.ui.formatMoney
 import com.lensen.one.ui.loadOr
@@ -58,7 +57,7 @@ private val AmountPattern = Regex("^\\d{1,10}(\\.\\d{1,2})?$")
 /**
  * 审核：管理员分「待审核 / 已审核」，底部页签叫「审核」；成员看自己的提交，页签叫「我的提交」。
  * 待审核可见性由审核分配决定；审核完成后所有管理员可见。
- * 审批时管理员确认转账时间并填还款日期（可修正渠道、金额；还款提醒平时收着，需要时再单独设）；
+ * 审批时管理员确认转账日期并填还款日期（可修正渠道、金额；还款提醒平时收着，需要时再单独设）；
  * 这笔账的归属就是提交人的账号，不需要再选。
  * 点卡片打开条目详情（转账日条目）。已审核列表里一张卡是一整笔账：结算状态、还款状态都显示，
  * 卡片上可以直接「标记已结」「标记已还」，两个状态互相独立。
@@ -307,14 +306,8 @@ fun ReviewScreen(
                         onSelect = { approveChannel = it },
                         error = if (approveSubmitted) channelError else null,
                     )
-                    Text("转账时间", style = MaterialTheme.typography.labelLarge)
-                    // 弹窗比页面窄，日期和时间上下排，不然日期会被截断
-                    DateField("日期", approveDate, { approveDate = it }, Modifier.fillMaxWidth())
-                    TimeField(
-                        label = "时间", hour = approveHour, minute = approveMinute,
-                        onChange = { hour, minute -> approveHour = hour; approveMinute = minute },
-                        modifier = Modifier.fillMaxWidth(),
-                    )
+                    // 账目只到日期：时刻沿用提交时的，不在表单里露出来
+                    DateField("转账日期", approveDate, { approveDate = it }, Modifier.fillMaxWidth())
                     // 还款只到日期：几点几分没有意义，默认记在中午 12 点（到还款时间提醒管理员）
                     DateField(
                         "还款日期", repayDate, { date ->
