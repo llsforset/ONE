@@ -120,8 +120,9 @@ fun ChatListScreen(
 
     fun createConversation() {
         val id = peerChatId.trim()
-        if (!Regex("^[A-Z0-9]{8}$").matches(id)) {
-            newError = "聊天 ID 是 8 位字母或数字"
+        // 自动生成的聊天 ID 是 8 位，但也可能有专门指定的短 ID（比如 000），所以放宽到 3–8 位
+        if (!Regex("^[A-Z0-9]{3,8}$").matches(id)) {
+            newError = "聊天 ID 是 3 到 8 位字母或数字"
             return
         }
         scope.launch {
@@ -229,7 +230,7 @@ fun ChatListScreen(
                     label = { Text("对方的聊天 ID") },
                     isError = newError != null,
                     supportingText = {
-                        Text(newError ?: "8 位字母或数字，在对方的「我」页可以复制", color = if (newError != null) MaterialTheme.colorScheme.error else Color.Unspecified)
+                        Text(newError ?: "3 到 8 位字母或数字，在对方的「我」页可以复制", color = if (newError != null) MaterialTheme.colorScheme.error else Color.Unspecified)
                     },
                     singleLine = true,
                     keyboardOptions = PlainNextKeyboard.copy(imeAction = ImeAction.Done),

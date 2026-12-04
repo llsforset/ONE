@@ -3,6 +3,7 @@ package com.lensen.one.server.controller
 import com.lensen.one.server.common.ApiResponse
 import org.springframework.beans.factory.annotation.Value
 import org.springframework.core.io.FileSystemResource
+import org.springframework.http.HttpHeaders
 import org.springframework.http.MediaType
 import org.springframework.http.ResponseEntity
 import org.springframework.web.bind.annotation.GetMapping
@@ -55,6 +56,8 @@ class AppUpdateController(@Value("\${app.update-dir:./app-latest}") updateDir: S
         }
         return ResponseEntity.ok()
             .contentType(MediaType.parseMediaType("application/vnd.android.package-archive"))
+            // 不带文件名的话，浏览器会按网址最后一段把它存成「download」
+            .header(HttpHeaders.CONTENT_DISPOSITION, "attachment; filename=\"ONE.apk\"")
             .body(FileSystemResource(apk))
     }
 }

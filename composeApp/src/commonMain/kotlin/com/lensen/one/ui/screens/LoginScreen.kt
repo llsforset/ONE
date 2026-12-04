@@ -76,65 +76,72 @@ fun LoginScreen(repo: OneRepository, tokenStore: TokenStore, onLoggedIn: (Member
 
     // 登录页不在 Scaffold 里，得自己铺主题背景：不铺的话深色模式下透出窗口的浅色底，状态栏的白字也看不见
     Surface(modifier = Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
-    Box(Modifier.fillMaxSize()) {
-        // 键盘弹出时内容在剩余空间里居中（窗口不再被系统上移，得自己让位）；小屏放不下可以滚。
-        // 滚动容器里 Arrangement.Center 不起作用，所以给内容一个「至少一屏高」的下限
-        BoxWithConstraints(
-            Modifier
-                .fillMaxSize()
-                .navigationBarsPadding()
-                .imePadding()
-                .verticalScroll(rememberScrollState()),
-        ) {
-            Column(
-                modifier = Modifier.fillMaxWidth().heightIn(min = maxHeight).padding(24.dp),
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.Center,
+        Box(Modifier.fillMaxSize()) {
+            // 整块内容竖向居中；键盘弹出时在剩余空间里居中（窗口不再被系统上移，得自己让位），小屏放不下可以滚。
+            // 滚动容器里 Arrangement.Center 不起作用，所以要给内容一个「至少一屏高」的下限。
+            // 这一屏的高度必须在滚动容器**外面**量：放在里面量到的是无限大，下限等于没设，内容就贴顶了
+            BoxWithConstraints(
+                Modifier
+                    .fillMaxSize()
+                    .navigationBarsPadding()
+                    .imePadding()
             ) {
-                Text("ONE", style = MaterialTheme.typography.displaySmall, fontWeight = FontWeight.Bold)
-                Text(
-                    "ALL IN ONE",
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.padding(top = 4.dp, bottom = 32.dp),
-                )
-
-                Column(modifier = Modifier.widthIn(max = 420.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                    OutlinedTextField(
-                        value = username,
-                        onValueChange = { username = it },
-                        label = { Text("用户名") },
-                        modifier = Modifier.fillMaxWidth(),
-                        singleLine = true,
-                        keyboardOptions = PlainNextKeyboard,
-                    )
-                    PasswordField(
-                        value = password,
-                        onValueChange = { password = it },
-                        label = "密码",
-                        modifier = Modifier.fillMaxWidth(),
-                        onDone = { if (!busy && username.isNotBlank() && password.isNotBlank()) submit() },
-                    )
-                    error?.let {
-                        Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
-                    }
-                    Button(
-                        onClick = { submit() },
-                        modifier = Modifier.fillMaxWidth().height(48.dp),
-                        enabled = !busy && username.isNotBlank() && password.isNotBlank(),
+                // 这里量到的是扣掉导航栏和键盘之后的可见高度
+                val viewportHeight = maxHeight
+                Column(
+                    modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState()),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                ) {
+                    Column(
+                        modifier = Modifier.fillMaxWidth().heightIn(min = viewportHeight).padding(24.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.Center,
                     ) {
-                        Text("登录")
+                        Text("ONE", style = MaterialTheme.typography.displaySmall, fontWeight = FontWeight.Bold)
+                        Text(
+                            "ALL IN ONE",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(top = 4.dp, bottom = 32.dp),
+                        )
+
+                        Column(modifier = Modifier.widthIn(max = 420.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                            OutlinedTextField(
+                                value = username,
+                                onValueChange = { username = it },
+                                label = { Text("用户名") },
+                                modifier = Modifier.fillMaxWidth(),
+                                singleLine = true,
+                                keyboardOptions = PlainNextKeyboard,
+                            )
+                            PasswordField(
+                                value = password,
+                                onValueChange = { password = it },
+                                label = "密码",
+                                modifier = Modifier.fillMaxWidth(),
+                                onDone = { if (!busy && username.isNotBlank() && password.isNotBlank()) submit() },
+                            )
+                            error?.let {
+                                Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
+                            }
+                            Button(
+                                onClick = { submit() },
+                                modifier = Modifier.fillMaxWidth().height(48.dp),
+                                enabled = !busy && username.isNotBlank() && password.isNotBlank(),
+                            ) {
+                                Text("登录")
+                            }
+                            Text(
+                                "账号由管理员统一创建。忘记密码或需要开通，请联系管理员",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.align(Alignment.CenterHorizontally).padding(top = 8.dp),
+                            )
+                        }
                     }
-                    Text(
-                        "账号由管理员统一创建。忘记密码或需要开通，请联系管理员",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.align(Alignment.CenterHorizontally).padding(top = 8.dp),
-                    )
                 }
             }
+            LoadingOverlay(busy)
         }
-        LoadingOverlay(busy)
-    }
     }
 }
