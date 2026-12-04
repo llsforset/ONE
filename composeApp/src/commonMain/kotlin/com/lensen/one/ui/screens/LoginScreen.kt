@@ -2,15 +2,22 @@ package com.lensen.one.ui.screens
 
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -27,6 +34,8 @@ import com.lensen.one.data.MemberInfo
 import com.lensen.one.data.OneRepository
 import com.lensen.one.data.TokenStore
 import com.lensen.one.ui.LoadingOverlay
+import com.lensen.one.ui.PasswordField
+import com.lensen.one.ui.PlainNextKeyboard
 import com.lensen.one.ui.safeCall
 import kotlinx.coroutines.launch
 
@@ -65,53 +74,67 @@ fun LoginScreen(repo: OneRepository, tokenStore: TokenStore, onLoggedIn: (Member
         }
     }
 
+    // 登录页不在 Scaffold 里，得自己铺主题背景：不铺的话深色模式下透出窗口的浅色底，状态栏的白字也看不见
+    Surface(modifier = Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
     Box(Modifier.fillMaxSize()) {
-        Column(
-            modifier = Modifier.fillMaxSize().padding(24.dp),
-            horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.Center,
+        // 键盘弹出时内容在剩余空间里居中（窗口不再被系统上移，得自己让位）；小屏放不下可以滚。
+        // 滚动容器里 Arrangement.Center 不起作用，所以给内容一个「至少一屏高」的下限
+        BoxWithConstraints(
+            Modifier
+                .fillMaxSize()
+                .navigationBarsPadding()
+                .imePadding()
+                .verticalScroll(rememberScrollState()),
         ) {
-            Text("ONE", style = MaterialTheme.typography.displaySmall, fontWeight = FontWeight.Bold)
-            Text(
-                "ALL IN ONE",
-                style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.padding(top = 4.dp, bottom = 32.dp),
-            )
-
-            Column(modifier = Modifier.widthIn(max = 420.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                OutlinedTextField(
-                    value = username,
-                    onValueChange = { username = it },
-                    label = { Text("用户名") },
-                    modifier = Modifier.fillMaxWidth(),
-                    singleLine = true,
-                )
-                OutlinedTextField(
-                    value = password,
-                    onValueChange = { password = it },
-                    label = { Text("密码") },
-                    modifier = Modifier.fillMaxWidth(),
-                    singleLine = true,
-                )
-                error?.let {
-                    Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
-                }
-                Button(
-                    onClick = { submit() },
-                    modifier = Modifier.fillMaxWidth().height(48.dp),
-                    enabled = !busy && username.isNotBlank() && password.isNotBlank(),
-                ) {
-                    Text("登录")
-                }
+            Column(
+                modifier = Modifier.fillMaxWidth().heightIn(min = maxHeight).padding(24.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.Center,
+            ) {
+                Text("ONE", style = MaterialTheme.typography.displaySmall, fontWeight = FontWeight.Bold)
                 Text(
-                    "账号由管理员统一创建，如需开通请联系管理员",
-                    style = MaterialTheme.typography.bodySmall,
+                    "ALL IN ONE",
+                    style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.align(Alignment.CenterHorizontally).padding(top = 8.dp),
+                    modifier = Modifier.padding(top = 4.dp, bottom = 32.dp),
                 )
+
+                Column(modifier = Modifier.widthIn(max = 420.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    OutlinedTextField(
+                        value = username,
+                        onValueChange = { username = it },
+                        label = { Text("用户名") },
+                        modifier = Modifier.fillMaxWidth(),
+                        singleLine = true,
+                        keyboardOptions = PlainNextKeyboard,
+                    )
+                    PasswordField(
+                        value = password,
+                        onValueChange = { password = it },
+                        label = "密码",
+                        modifier = Modifier.fillMaxWidth(),
+                        onDone = { if (!busy && username.isNotBlank() && password.isNotBlank()) submit() },
+                    )
+                    error?.let {
+                        Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
+                    }
+                    Button(
+                        onClick = { submit() },
+                        modifier = Modifier.fillMaxWidth().height(48.dp),
+                        enabled = !busy && username.isNotBlank() && password.isNotBlank(),
+                    ) {
+                        Text("登录")
+                    }
+                    Text(
+                        "账号由管理员统一创建。忘记密码或需要开通，请联系管理员",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.align(Alignment.CenterHorizontally).padding(top = 8.dp),
+                    )
+                }
             }
         }
         LoadingOverlay(busy)
+    }
     }
 }

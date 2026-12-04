@@ -3,6 +3,7 @@ package com.lensen.one.server.mapper
 import com.baomidou.mybatisplus.core.mapper.BaseMapper
 import com.lensen.one.server.entity.Channel
 import com.lensen.one.server.entity.Conversation
+import com.lensen.one.server.entity.ConversationRead
 import com.lensen.one.server.entity.Member
 import com.lensen.one.server.entity.Message
 import com.lensen.one.server.entity.Person
@@ -31,3 +32,5 @@ interface ReviewAssignmentMapper : BaseMapper<ReviewAssignment>
 interface ConversationMapper : BaseMapper<Conversation>
 
 interface MessageMapper : BaseMapper<Message>
+
+interface ConversationReadMapper : BaseMapper<ConversationRead>

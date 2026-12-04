@@ -4,7 +4,7 @@ package com.lensen.one.data
 actual class TokenStore actual constructor() {
 
     private var session: StoredSession? = null
-    private var darkTheme: Boolean? = null
+    private var themeMode: String? = null
 
     actual fun read(): StoredSession? = session
 
@@ -16,9 +16,9 @@ actual class TokenStore actual constructor() {
         session = null
     }
 
-    actual fun readDarkTheme(): Boolean? = darkTheme
+    actual fun readThemeMode(): String? = themeMode
 
-    actual fun writeDarkTheme(value: Boolean) {
-        darkTheme = value
+    actual fun writeThemeMode(mode: String) {
+        themeMode = mode
     }
 }

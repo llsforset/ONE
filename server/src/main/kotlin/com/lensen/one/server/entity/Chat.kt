@@ -46,3 +46,17 @@ class Message {
     var content: String = ""
     var createdAt: LocalDateTime? = null
 }
+
+/** 会话已读位置：每人每个会话一条，记已读到的最后一条消息 id */
+@TableName("conversation_read")
+class ConversationRead {
+    @TableId(type = IdType.AUTO)
+    var id: Long? = null
+
+    @TableField(insertStrategy = FieldStrategy.NEVER, updateStrategy = FieldStrategy.NEVER)
+    var tenantId: Long? = null
+    var conversationId: Long = 0
+    var memberId: Long = 0
+    var lastReadId: Long = 0
+    var updatedAt: LocalDateTime? = null
+}

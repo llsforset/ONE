@@ -64,4 +64,65 @@ object DateUtil {
 
     private fun isLeapYear(year: Int): Boolean =
         (year % 4 == 0 && year % 100 != 0) || year % 400 == 0
+
+    // ---------- 待办重复 ----------
+
+    /** 服务端格式字符串的日期部分；解析不了返回 null */
+    fun dateOf(dateTime: String): LocalDate? =
+        runCatching { LocalDate.parse(dateTime.take(10)) }.getOrNull()
+
+    /**
+     * 重复待办：锚点（第一次）之后第 k 次的起始时刻，时刻部分保持不变。
+     * 按锚点算而不是逐次累加：31 号的每月重复落在 2 月是 28/29 号，3 月还是 31 号。
+     */
+    fun repeatAt(anchor: String, rule: String, k: Int): String {
+        val date = dateOf(anchor) ?: return anchor
+        if (k == 0) return anchor
+        val hour = anchor.substring(11, 13).toInt()
+        val minute = anchor.substring(14, 16).toInt()
+        val unit = when (rule) {
+            "DAILY" -> DateTimeUnit.DAY
+            "WEEKLY" -> DateTimeUnit.WEEK
+            "MONTHLY" -> DateTimeUnit.MONTH
+            "YEARLY" -> DateTimeUnit.YEAR
+            else -> return anchor
+        }
+        return format(date.plus(k, unit), hour, minute, 0)
+    }
+
+    // ---------- 聊天里的时间显示 ----------
+
+    /** 会话列表用：今天只显示时刻，昨天显示「昨天」，一周内显示星期，更早显示日期 */
+    fun relativeTime(dateTime: String): String {
+        val date = dateOf(dateTime) ?: return dateTime.take(16)
+        val days = (today().toEpochDays() - date.toEpochDays()).toInt()
+        return when {
+            days == 0 -> dateTime.take(16).takeLast(5)
+            days == 1 -> "昨天"
+            days in 2..6 -> weekdayName(date)
+            date.year == today().year -> "${date.monthNumber}月${date.dayOfMonth}日"
+            else -> "${date.year}-${date.monthNumber.pad()}-${date.dayOfMonth.pad()}"
+        }
+    }
+
+    /** 聊天详情里的日期分隔线 */
+    fun dayLabel(date: LocalDate): String {
+        val days = (today().toEpochDays() - date.toEpochDays()).toInt()
+        return when {
+            days == 0 -> "今天"
+            days == 1 -> "昨天"
+            date.year == today().year -> "${date.monthNumber}月${date.dayOfMonth}日 ${weekdayName(date)}"
+            else -> "${date.year}年${date.monthNumber}月${date.dayOfMonth}日"
+        }
+    }
+
+    private fun weekdayName(date: LocalDate): String = when (date.dayOfWeek) {
+        DayOfWeek.MONDAY -> "周一"
+        DayOfWeek.TUESDAY -> "周二"
+        DayOfWeek.WEDNESDAY -> "周三"
+        DayOfWeek.THURSDAY -> "周四"
+        DayOfWeek.FRIDAY -> "周五"
+        DayOfWeek.SATURDAY -> "周六"
+        DayOfWeek.SUNDAY -> "周日"
+    }
 }

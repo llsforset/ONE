@@ -55,7 +55,10 @@ data class RecordView(
     val type: String,
     val title: String? = null,
     val status: String? = null,
+    /** 结算状态（挂在转账日条目上）：SETTLED / UNSETTLED；成员端和未生效的账单为 null */
     val settlement: String? = null,
+    /** 还款状态（挂在还款日条目上）：REPAID / UNPAID；和结算状态相互独立；成员端为 null */
+    val repayment: String? = null,
     val personId: Long? = null,
     val personName: String,
     val channelId: Long? = null,
@@ -65,7 +68,7 @@ data class RecordView(
     val endAt: String? = null,
     /** 账单还款时间：管理员审批或直接添加时填写；日历上这一天也显示事件 */
     val repayAt: String? = null,
-    /** 还款提醒时间：管理员单独设的；没设 = 到还款时间再提醒。成员端为 null */
+    /** 单独设置的还款提醒时间：到还款时间本来就会提醒一次，设了就在这个时间另外再提醒一次。成员端为 null */
     val repayRemindAt: String? = null,
     val remindAt: String? = null,
     val isFuture: Boolean = false,
@@ -78,6 +81,10 @@ data class RecordView(
     val submittedByName: String,
     val approvedByName: String? = null,
     val createdAt: String? = null,
+    /** 待办重复规则：NONE / DAILY / WEEKLY / MONTHLY / YEARLY */
+    val repeat: String = "NONE",
+    /** 待办里已完成的那些次（起始日期 yyyy-MM-dd） */
+    val doneDates: List<String> = emptyList(),
 )
 
 @Serializable
@@ -88,6 +95,10 @@ data class ConversationView(
     val peerChatId: String,
     val lastMessage: String? = null,
     val lastMessageAt: String? = null,
+    /** 最后一条消息的 id（标记已读时回传） */
+    val lastMessageId: Long? = null,
+    /** 对方发来、还没读的消息数 */
+    val unread: Int = 0,
 )
 
 @Serializable
@@ -132,7 +143,7 @@ data class CreateRecordBody(
     val occurAt: String? = null,
     /** 账单还款时间：直接添加必填；提交审核时由管理员审批填写 */
     val repayAt: String? = null,
-    /** 还款提醒时间（管理员直接添加时选填）：不填 = 到还款时间再提醒 */
+    /** 单独设置的还款提醒时间（管理员直接添加时选填）：到还款时间本来就会提醒一次，填了就在这个时间另外再提醒一次 */
     val repayRemindAt: String? = null,
     val endAt: String? = null,
     val remindAt: String? = null,
@@ -140,6 +151,8 @@ data class CreateRecordBody(
     val remark: String? = null,
     /** 备注（待办选填） */
     val note: String? = null,
+    /** 待办重复规则：NONE / DAILY / WEEKLY / MONTHLY / YEARLY */
+    val repeat: String? = null,
 )
 
 @Serializable
@@ -148,7 +161,7 @@ data class ApproveBody(
     val occurAt: String? = null,
     /** 还款时间（管理员必填） */
     val repayAt: String,
-    /** 还款提醒时间（选填）：不填 = 到还款时间再提醒 */
+    /** 单独设置的还款提醒时间（选填）：到还款时间本来就会提醒一次，填了就在这个时间另外再提醒一次 */
     val repayRemindAt: String? = null,
     /** 不填则沿用提交时绑定的账号 */
     val personId: Long? = null,
@@ -167,18 +180,56 @@ data class UpdateBillBody(
     val amount: String? = null,
     val occurAt: String? = null,
     val repayAt: String? = null,
-    /** 单独设置的还款提醒时间；clearRepayRemind=true 表示关掉它，两者互斥 */
+    /** 单独设置的还款提醒时间；clearRepayRemind=true 表示关掉它（只留到还款时间那一次提醒），两者互斥 */
     val repayRemindAt: String? = null,
     val clearRepayRemind: Boolean? = null,
-    /** SETTLED / UNSETTLED */
+    /** SETTLED / UNSETTLED（转账日条目）。改它时要把 repayment 原样带上，服务端才按「两个状态各管各的」处理 */
     val settlement: String? = null,
+    /** REPAID / UNPAID（还款日条目）。改它时同理带上 settlement */
+    val repayment: String? = null,
     /** 新材料（已上传后的存储路径）；与 removeImage 互斥 */
     val imagePath: String? = null,
     val removeImage: Boolean? = null,
 )
 
+/** 修改待办：只传改动的字段，不传的保持不变 */
+@Serializable
+data class UpdateTodoBody(
+    val title: String? = null,
+    val remark: String? = null,
+    val occurAt: String? = null,
+    val endAt: String? = null,
+    val clearEnd: Boolean? = null,
+    val remindAt: String? = null,
+    val clearRemind: Boolean? = null,
+    val note: String? = null,
+    val repeat: String? = null,
+)
+
+/** 待办某一次完成 / 取消完成：date = 这一次的起始日期 */
+@Serializable
+data class DoneBody(val date: String, val done: Boolean)
+
+/** 会话标记已读 */
+@Serializable
+data class ReadBody(val messageId: Long)
+
 @Serializable
 data class RetentionBody(val months: Int)
+
+/** affected 的键是各档月数（"1" / "3" / "6" / "12"），值 = 改过去之后会被清理的账单笔数 */
+@Serializable
+data class RetentionView(val months: Int, val affected: Map<String, Int> = emptyMap())
+
+/** 某个人当前还没结清的账（已审核 + 未结算，不分月份） */
+@Serializable
+data class OutstandingView(
+    val personId: Long? = null,
+    val personName: String,
+    val count: Int,
+    val amount: Double,
+    val overdueCount: Int = 0,
+)
 
 @Serializable
 data class ProfileBody(val displayName: String)

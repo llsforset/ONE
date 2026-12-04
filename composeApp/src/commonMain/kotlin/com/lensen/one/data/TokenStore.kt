@@ -11,7 +11,7 @@ expect class TokenStore() {
     fun read(): StoredSession?
     fun write(session: StoredSession)
     fun clear()
-    /** 深色模式偏好：null=未设置 */
-    fun readDarkTheme(): Boolean?
-    fun writeDarkTheme(value: Boolean)
+    /** 主题模式：SYSTEM=跟随系统 / LIGHT / DARK；null = 没设置过（按跟随系统） */
+    fun readThemeMode(): String?
+    fun writeThemeMode(mode: String)
 }

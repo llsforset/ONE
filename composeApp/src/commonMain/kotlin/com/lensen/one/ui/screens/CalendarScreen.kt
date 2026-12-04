@@ -1,6 +1,7 @@
 package com.lensen.one.ui.screens
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -25,12 +26,16 @@ import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.ChevronLeft
 import androidx.compose.material.icons.outlined.ChevronRight
 import androidx.compose.material.icons.outlined.Edit
+import androidx.compose.material.icons.outlined.ExpandLess
+import androidx.compose.material.icons.outlined.ExpandMore
 import androidx.compose.material.icons.outlined.Schedule
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ExtendedFloatingActionButton
 import androidx.compose.material3.FloatingActionButtonDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -38,6 +43,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -51,16 +57,23 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.lensen.one.data.OneRepository
 import com.lensen.one.data.RecordView
+import com.lensen.one.ui.BackHandler
 import com.lensen.one.ui.DateUtil
+import com.lensen.one.ui.expandRecurring
 import com.lensen.one.ui.OnePalette
 import com.lensen.one.ui.RecordCard
 import com.lensen.one.ui.TodoCard
 import com.lensen.one.ui.formatMoney
 import com.lensen.one.ui.loadOr
+import com.lensen.one.ui.safeCall
+import kotlinx.coroutines.launch
+import kotlinx.datetime.DateTimeUnit
 import kotlinx.datetime.LocalDate
+import kotlinx.datetime.minus
+import kotlinx.datetime.plus
 
-// 事件颜色：还款日红（未结算）/ 绿（已结算），转账日始终中性灰蓝（随深浅主题），待办横条=紫
-// 成员端拿不到还款时间，所以日历上不会出现还款条，也就不会出现红色
+// 事件颜色：转账日的条看结算状态（未结算红 / 已结算绿），还款日的条看还款状态（未还款红 / 已还款绿），
+// 两个状态各管各的。成员端拿不到状态和还款时间：只有转账条，而且是中性灰蓝。待办横条=紫
 @Composable
 private fun colorBillUnsettled() = OnePalette.colors.billUnsettled
 
@@ -75,6 +88,9 @@ private fun colorTodoBar() = Color(0xFFB65CD6)
 
 // 右下角按钮的透明度：半透明、不带阴影（阴影会透过半透明按钮发灰）
 private const val FAB_ALPHA = 0.75f
+
+/** 右下角两个按钮并排时占的高度（按钮 56 + 下边距 16 + 和卡片隔开 16）：列表底部留出这么多，最后一张卡才不会被压住 */
+private val FAB_AREA_HEIGHT = 88.dp
 
 @Composable
 private fun fabElevation() = FloatingActionButtonDefaults.elevation(
@@ -97,12 +113,12 @@ private fun rowHeightFor(lanes: Int): Dp =
 /**
  * 日历（苹果日历式）：事件横条直接画在行画布上。
  * - 账单：转账日与还款日各一条，同一天合并成一条，条上一律只显示金额（文字只留给待办）。
- *   转账日中性灰蓝；还款日未结算红、已结算绿——结算状态只挂在还款那一条上。成员端不展示还款日，只看得到转账日
- * - 待办：紫色横条显示名称；跨天待办连成一条直线
+ *   转账日的条按结算状态着色（未结算红 / 已结算绿），还款日的条按还款状态着色（未还款红 / 已还款绿），
+ *   两个状态相互独立。成员端不展示还款日和状态，只看得到中性灰蓝的转账条
+ * - 待办：紫色横条显示名称；跨天待办连成一条直线；重复待办按规则在每一天各出一次，完成了的那一次变淡
  * - 事件按天找空位逐行紧挨堆叠，不留空行
- * - 点格子查看下方「详情条目」；点条目打开条目详情（转账条目与还款条目各管各的，管理员可在还款条目里改结算状态）；
- *   右下角双入口：记代办 / 账目审核；
- *   顶部「账目总览」看本月与按人的统计
+ * - 点格子查看下方「详情条目」；点条目打开条目详情；还款日卡片上可以直接「标记已结」；
+ *   右下角双入口：记待办 / 记一笔；顶部「账目总览」看本月与按人的统计
  */
 @Composable
 fun CalendarScreen(
@@ -115,18 +131,26 @@ fun CalendarScreen(
     onAddTodo: () -> Unit,
     isAdmin: Boolean = false,
     ownPersonId: Long? = null,
-    onOpenRecord: (recordId: Long, entry: BillEntry) -> Unit = { _, _ -> },
+    /** date = 待办「哪一天的那一次」（重复待办点开的是某一次，不是整串的第一天）；账单传 null */
+    onOpenRecord: (recordId: Long, entry: BillEntry, date: String?) -> Unit = { _, _, _ -> },
+    onChanged: () -> Unit = {},
 ) {
     var month by remember { mutableStateOf(DateUtil.today()) }
     var selected by remember { mutableStateOf(DateUtil.today()) }
     var records by remember { mutableStateOf<List<RecordView>>(emptyList()) }
+    var refreshing by remember { mutableStateOf(false) }
     var showOverview by remember { mutableStateOf(false) }
+    /** 「详情条目」展开成整页（月历收起）：一天的条目多、或者要看被右下角按钮挡住的那部分时用 */
+    var listExpanded by remember { mutableStateOf(false) }
+    val scope = rememberCoroutineScope()
 
     LaunchedEffect(month, refreshTick) {
         loadOr(onSessionExpired, showMessage, "calendar") {
             records = repo.recordsMonth(DateUtil.monthKey(month))
         }
     }
+    // 切月回到月历
+    LaunchedEffect(month) { listExpanded = false }
 
     if (showOverview) {
         BillOverviewScreen(
@@ -136,8 +160,64 @@ fun CalendarScreen(
             // 成员在总览里只看自己名下的账
             ownPersonId = ownPersonId,
             onClose = { showOverview = false },
+            repo = repo,
+            isAdmin = isAdmin,
+            setBusy = setBusy,
+            showMessage = showMessage,
+            onSessionExpired = onSessionExpired,
+            onChanged = onChanged,
+            // 总览里一张卡是一整笔账，点开看转账日条目
+            onOpenRecord = { onOpenRecord(it, BillEntry.TRANSFER, null) },
+            onAddBill = onAddBill,
         )
         return
+    }
+
+    /** 转账日条目上直接切换结算状态（只有管理员、已审核的账单才给这个按钮）；还款状态不受影响 */
+    fun toggleSettled(record: RecordView) {
+        val target = record.settlement != "SETTLED"
+        scope.launch {
+            safeCall(setBusy, showMessage, onSessionExpired) {
+                val updated = repo.setSettled(record, target)
+                records = records.map { if (it.id == updated.id) updated else it }
+                showMessage(if (target) "已标记结清" else "已改回未结算")
+                onChanged()
+            }
+        }
+    }
+
+    /** 还款日条目上直接切换还款状态；结算状态不受影响 */
+    fun toggleRepaid(record: RecordView) {
+        val target = record.repayment != "REPAID"
+        scope.launch {
+            safeCall(setBusy, showMessage, onSessionExpired) {
+                val updated = repo.setRepaid(record, target)
+                records = records.map { if (it.id == updated.id) updated else it }
+                showMessage(if (target) "已标记还款" else "已改回未还款")
+                onChanged()
+            }
+        }
+    }
+
+    /** 待办的某一次完成 / 取消完成；重复待办的完成记录按日期挂在同一条记录上 */
+    fun toggleDone(record: RecordView, date: String, done: Boolean) {
+        scope.launch {
+            safeCall(setBusy, showMessage, onSessionExpired) {
+                val updated = repo.setTodoDone(record.id, date, done)
+                records = records.map { if (it.id == record.id) it.copy(doneDates = updated.doneDates) else it }
+                onChanged()
+            }
+        }
+    }
+
+    val weeks = remember(month) { DateUtil.monthGrid(month).chunked(7) }
+    // 重复待办展开成当月网格范围内的每一次。首尾两周带着上月/下月的几天（网格里是空位），范围按整周的头尾算
+    val expanded = remember(records, month) {
+        val firstLead = weeks.first().indexOfFirst { it != null }
+        val lastTail = weeks.last().indexOfLast { it != null }
+        val from = weeks.first()[firstLead]!!.minus(firstLead, DateTimeUnit.DAY)
+        val to = weeks.last()[lastTail]!!.plus(6 - lastTail, DateTimeUnit.DAY)
+        expandRecurring(records, from, to)
     }
 
     fun coversDay(r: RecordView, prefix: String): Boolean {
@@ -148,16 +228,16 @@ fun CalendarScreen(
     fun recordsOn(date: LocalDate): List<DayItem> {
         val prefix = DateUtil.at(date).take(10)
         val items = mutableListOf<DayItem>()
-        records.forEach { r ->
+        expanded.forEach { r ->
             if (r.type == "BILL") {
                 val occurPrefix = r.occurAt?.take(10)
                 val repayPrefix = r.repayAt?.take(10)
                 val repayToday = repayPrefix == prefix
-                // 转账与还款同一天的账单只出一张卡（转账卡上带还款时间），不重复
-                if (occurPrefix == prefix) items.add(DayItem(r, repay = false, repayDay = repayToday))
-                if (repayToday && repayPrefix != occurPrefix) items.add(DayItem(r, repay = true, repayDay = true))
+                // 转账与还款同一天的账单也分两张卡：转账卡带结算、还款卡带还款，一张卡只有一个按钮
+                if (occurPrefix == prefix) items.add(DayItem(r, repay = false))
+                if (repayToday) items.add(DayItem(r, repay = true))
             } else if (coversDay(r, prefix)) {
-                items.add(DayItem(r, repay = false, repayDay = false))
+                items.add(DayItem(r, repay = false))
             }
         }
         // 按当天时间先后排列
@@ -165,14 +245,15 @@ fun CalendarScreen(
         return items.sortedWith(compareBy<DayItem> { timeOf(it) }.thenBy { it.record.id })
     }
 
-    val weeks = remember(month) { DateUtil.monthGrid(month).chunked(7) }
     // 每周各事件落在哪一行；6 行的月份下方空间紧，最多排 3 行，其余月份 4 行，再多的折叠成 +N
     val maxLanes = if (weeks.size >= 6) 3 else 4
-    val layouts = remember(month, records, maxLanes) { weeks.map { layoutWeek(it, records, maxLanes) } }
+    val layouts = remember(month, expanded, maxLanes) { weeks.map { layoutWeek(it, expanded, maxLanes) } }
     val lanesNeeded = (layouts.maxOfOrNull { w -> w.maxOfOrNull { it.second } ?: -1 } ?: -1) + 1
     val rowHeight = rowHeightFor(minOf(lanesNeeded, maxLanes))
 
     Box(Modifier.fillMaxSize()) {
+        // 展开着详情列表时，返回键先收起列表，而不是退出 App
+        BackHandler(enabled = listExpanded) { listExpanded = false }
         Column(Modifier.fillMaxSize().padding(horizontal = 16.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
                 IconButton(onClick = { month = DateUtil.addMonths(month, -1); selected = month }) {
@@ -206,90 +287,166 @@ fun CalendarScreen(
                 }
             }
 
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                listOf("一", "二", "三", "四", "五", "六", "日").forEach { d ->
-                    Box(Modifier.size(40.dp), contentAlignment = Alignment.Center) {
-                        Text(d, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            // 展开详情列表时月历收起，列表占满剩下的高度
+            if (!listExpanded) {
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                    listOf("一", "二", "三", "四", "五", "六", "日").forEach { d ->
+                        Box(Modifier.size(40.dp), contentAlignment = Alignment.Center) {
+                            Text(d, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
                     }
+                }
+
+                weeks.forEachIndexed { i, week ->
+                    WeekRow(
+                        week = week,
+                        placed = layouts[i],
+                        maxLanes = maxLanes,
+                        rowHeight = rowHeight,
+                        selected = selected,
+                        onSelect = { it?.let { selected = it } },
+                    )
                 }
             }
 
-            weeks.forEachIndexed { i, week ->
-                WeekRow(
-                    week = week,
-                    placed = layouts[i],
-                    maxLanes = maxLanes,
-                    rowHeight = rowHeight,
-                    selected = selected,
-                    onSelect = { it?.let { selected = it } },
-                )
-            }
-
-            val selPrefix = DateUtil.at(selected).take(10)
             val dayList = recordsOn(selected)
-            Text(
-                "${selected.monthNumber} 月 ${selected.dayOfMonth} 日 · 详情条目",
-                style = MaterialTheme.typography.titleSmall,
-                fontWeight = FontWeight.Bold,
-                modifier = Modifier.padding(top = 10.dp, bottom = 6.dp),
-            )
+            // 标题行可点：有条目时在「月历下方的一小条」和「整页列表」之间切换
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable(enabled = dayList.isNotEmpty()) { listExpanded = !listExpanded }
+                    .padding(top = 4.dp, bottom = 6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    "${selected.monthNumber} 月 ${selected.dayOfMonth} 日 · 详情条目",
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.Bold,
+                    modifier = Modifier.weight(1f).padding(top = 6.dp),
+                )
+                if (dayList.isNotEmpty()) {
+                    Text(
+                        if (listExpanded) "收起" else "展开",
+                        style = MaterialTheme.typography.labelLarge,
+                        color = MaterialTheme.colorScheme.primary,
+                    )
+                    Icon(
+                        if (listExpanded) Icons.Outlined.ExpandLess else Icons.Outlined.ExpandMore,
+                        contentDescription = if (listExpanded) "收起详情列表" else "展开详情列表",
+                        tint = MaterialTheme.colorScheme.primary,
+                    )
+                }
+            }
             if (dayList.isEmpty()) {
                 Text(
-                    "当日无详情条目",
+                    "这一天没有条目",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.padding(vertical = 12.dp),
                 )
-            } else {
-                LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    items(dayList, key = { it.key }) {
-                        // 转账条目与还款条目相互独立：还款日那一条（含转账、还款同一天的合并条目）带整笔账
-                        val entry = if (it.repayDay) BillEntry.REPAY else BillEntry.TRANSFER
-                        if (it.record.type == "TODO") {
-                            TodoCard(it.record, onClick = { onOpenRecord(it.record.id, entry) })
+                // 整个月都是空的：说清楚为什么空、下一步去哪（成员只看得到与自己相关的账，新成员进来就是一片空白）
+                if (records.isEmpty()) {
+                    Text(
+                        if (isAdmin) {
+                            "本月还没有账目和待办。点右下角「记一笔」或「记待办」开始"
                         } else {
-                            // 结算状态只挂在还款那一条上
-                            RecordCard(
-                                it.record,
-                                repayment = it.repay,
-                                showSettlement = it.repayDay,
-                                onClick = { onOpenRecord(it.record.id, entry) },
-                            )
+                            "这个月还没有与你相关的账目。管理员登记与你相关的账单后会显示在这里；你也可以自己提交账单，审核通过后记入日历"
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    if (!isAdmin) {
+                        TextButton(
+                            onClick = onAddBill,
+                            contentPadding = PaddingValues(horizontal = 0.dp, vertical = 4.dp),
+                        ) { Text("提交账单") }
+                    }
+                }
+            } else {
+                PullToRefreshBox(
+                    isRefreshing = refreshing,
+                    onRefresh = {
+                        scope.launch {
+                            refreshing = true
+                            try {
+                                records = repo.recordsMonth(DateUtil.monthKey(month))
+                            } catch (e: kotlinx.coroutines.CancellationException) {
+                                throw e
+                            } catch (_: Exception) {
+                                showMessage("刷新失败，请检查网络")
+                            } finally {
+                                refreshing = false
+                            }
+                        }
+                    },
+                    modifier = Modifier.fillMaxWidth().weight(1f, fill = false),
+                ) {
+                    LazyColumn(
+                        // 底部让出右下角两个按钮的高度：卡片多的时候最后一张能滚到按钮上方
+                        contentPadding = PaddingValues(bottom = FAB_AREA_HEIGHT),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        items(dayList, key = { it.key }) {
+                            val entry = if (it.repay) BillEntry.REPAY else BillEntry.TRANSFER
+                            val approved = isAdmin && it.record.status == "APPROVED"
+                            if (it.record.type == "TODO") {
+                                val done = it.record.doneDates.contains(it.date)
+                                TodoCard(
+                                    it.record,
+                                    onClick = { onOpenRecord(it.record.id, entry, it.date) },
+                                    done = done,
+                                    onToggleDone = { toggleDone(it.record, it.date, !done) },
+                                )
+                            } else {
+                                // 转账卡切换结算，还款卡切换还款；成员没有这个按钮
+                                RecordCard(
+                                    it.record,
+                                    repayment = it.repay,
+                                    onClick = { onOpenRecord(it.record.id, entry, null) },
+                                    onToggle = if (approved) {
+                                        { if (it.repay) toggleRepaid(it.record) else toggleSettled(it.record) }
+                                    } else null,
+                                )
+                            }
                         }
                     }
                 }
             }
         }
 
-        Column(
-            modifier = Modifier.align(Alignment.BottomEnd).padding(16.dp).width(136.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp),
+        // 两个按钮并排放：竖着叠起来会压住月历下面第一张卡右下角的状态按钮
+        Row(
+            modifier = Modifier.align(Alignment.BottomEnd).padding(16.dp),
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
         ) {
             ExtendedFloatingActionButton(
                 onClick = onAddTodo,
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier.width(136.dp),
                 containerColor = OnePalette.colors.todoFabContainer.copy(alpha = FAB_ALPHA),
                 contentColor = OnePalette.colors.todoFabContent,
                 elevation = fabElevation(),
                 icon = { Icon(Icons.Outlined.Edit, contentDescription = null) },
-                text = { Text("记代办") },
+                text = { Text("记待办") },
             )
             ExtendedFloatingActionButton(
                 onClick = onAddBill,
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier.width(136.dp),
                 containerColor = OnePalette.colors.billFabContainer.copy(alpha = FAB_ALPHA),
                 contentColor = OnePalette.colors.billFabContent,
                 elevation = fabElevation(),
                 icon = { Icon(Icons.Outlined.Add, contentDescription = null) },
-                text = { Text("账目审核") },
+                // 成员是提交给管理员审核，不叫「记一笔」
+                text = { Text(if (isAdmin) "记一笔" else "提交账单") },
             )
         }
     }
 }
 
-/** 「详情条目」里的一行：同一笔账单在转账日与还款日各一条（同一天只留转账那条），key 不能重复 */
-private class DayItem(val record: RecordView, val repay: Boolean, val repayDay: Boolean = false) {
-    val key = "${record.id}-${if (repay) "repay" else "occur"}"
+/** 「详情条目」里的一行：同一笔账单在转账日与还款日各一条（同一天也是两张卡），key 不能重复 */
+private class DayItem(val record: RecordView, val repay: Boolean) {
+    /** 这一条所在的日期（待办 = 那一次的起始日期，完成状态按它记） */
+    val date: String = (if (repay) record.repayAt else record.occurAt)?.take(10) ?: ""
+    val key = "${record.id}-${if (repay) "repay" else date}"
 }
 
 /** 周内一条事件横条（已裁剪到本周范围内） */
@@ -299,13 +456,13 @@ private class WeekEvent(
     val endIdx: Int, // 本周内结束天（含）
     val trueStart: Boolean, // 真实起点在本周
     val trueEnd: Boolean, // 真实终点在本周
-    /** 纯还款条（条上同样是金额，靠颜色区分）；转账日与还款日同一天时合并成转账那一条，不单独出还款条 */
+    /** 纯还款条（条上同样是金额，靠还款状态着色）；转账日与还款日同一天时合并成转账那一条，不单独出还款条 */
     val repay: Boolean = false,
-    /** 落在还款日上的条（纯还款条，或转账与还款同一天的合并条）：未结算时为红色 */
-    val repayDay: Boolean = false,
 ) {
     val isBill = record.type == "BILL"
     val isSpan = record.endAt != null
+    /** 待办的这一次已经完成：横条变淡 */
+    val done = !isBill && record.doneDates.contains(record.occurAt?.take(10))
 }
 
 /**
@@ -335,11 +492,11 @@ private fun layoutWeek(
             if (occurDate in firstDate..lastDate) {
                 val idx = (occurDate.toEpochDays() - base).toInt()
                 // 转账日与还款日同一天：合并成一条，不重复占行
-                bills.add(WeekEvent(r, idx, idx, true, true, repayDay = repayDate == occurDate))
+                bills.add(WeekEvent(r, idx, idx, true, true))
             }
             if (repayDate != null && repayDate != occurDate && repayDate in firstDate..lastDate) {
                 val idx = (repayDate.toEpochDays() - base).toInt()
-                bills.add(WeekEvent(r, idx, idx, true, true, repay = true, repayDay = true))
+                bills.add(WeekEvent(r, idx, idx, true, true, repay = true))
             }
             continue
         }
@@ -403,22 +560,25 @@ private fun WeekRow(
     BoxWithConstraints(Modifier.fillMaxWidth().height(rowHeight)) {
         val cellW = maxWidth / 7
 
-        // 底层：格子底色（选中/今天）+ 可点选
+        // 底层：格子底色（选中）+ 今天的描边 + 可点选
         Row(Modifier.fillMaxSize()) {
             repeat(7) { idx ->
                 val date = week.getOrNull(idx)
+                val isSelected = date != null && date == selected
+                val isToday = date != null && date == DateUtil.today()
+                val shape = RoundedCornerShape(8.dp)
                 Box(
                     Modifier
                         .weight(1f)
                         .fillMaxHeight()
                         .padding(1.dp)
                         .background(
-                            when {
-                                date != null && date == selected -> MaterialTheme.colorScheme.primaryContainer
-                                date != null && date == DateUtil.today() -> MaterialTheme.colorScheme.surfaceVariant
-                                else -> Color.Transparent
-                            },
-                            RoundedCornerShape(8.dp),
+                            // 选中 = 实底；今天 = 主色描边（不用灰底，灰色读起来像「禁用」）
+                            if (isSelected) MaterialTheme.colorScheme.primaryContainer else Color.Transparent,
+                            shape,
+                        )
+                        .then(
+                            if (isToday && !isSelected) Modifier.border(1.5.dp, MaterialTheme.colorScheme.primary, shape) else Modifier,
                         )
                         .clickable { onSelect(date) },
                 )
@@ -454,15 +614,18 @@ private fun WeekRow(
                 else -> RoundedCornerShape(0.dp)
             }
             val barColor = if (ev.isBill) {
-                // 结算状态只挂在还款那一条上：还款日未结算红 / 已结算绿；转账日始终中性色
+                // 两个状态各管各的：转账日的条看结算状态，还款日的条看还款状态；没完成红色、完成绿色
+                val state = if (ev.repay) ev.record.repayment else ev.record.settlement
                 val base = when {
-                    !ev.repayDay -> colorBillTransfer()
-                    ev.record.settlement == "SETTLED" -> colorBillSettled()
+                    // 成员端拿不到状态：保持中性色
+                    state == null -> colorBillTransfer()
+                    state == "SETTLED" || state == "REPAID" -> colorBillSettled()
                     else -> colorBillUnsettled()
                 }
                 base.copy(alpha = OnePalette.colors.eventBarAlpha)
             } else {
-                colorTodoBar().copy(alpha = OnePalette.colors.eventBarAlpha)
+                val alpha = OnePalette.colors.eventBarAlpha
+                colorTodoBar().copy(alpha = if (ev.done) alpha * 0.4f else alpha)
             }
             Box(
                 Modifier

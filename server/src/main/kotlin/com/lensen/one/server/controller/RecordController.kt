@@ -4,11 +4,14 @@ import com.lensen.one.server.common.ApiException
 import com.lensen.one.server.common.ApiResponse
 import com.lensen.one.server.common.ErrorCode
 import com.lensen.one.server.dto.ApproveRequest
+import com.lensen.one.server.dto.DoneBody
+import com.lensen.one.server.dto.OutstandingView
 import com.lensen.one.server.dto.RecordRequest
 import com.lensen.one.server.dto.RecordUpdateRequest
 import com.lensen.one.server.dto.RecordView
 import com.lensen.one.server.dto.SettlementBody
 import com.lensen.one.server.dto.RejectRequest
+import com.lensen.one.server.dto.TodoUpdateRequest
 import com.lensen.one.server.service.FileStorageService
 import com.lensen.one.server.service.RecordService
 import jakarta.servlet.http.HttpServletResponse
@@ -58,6 +61,14 @@ class RecordController(
         return ApiResponse.ok(data)
     }
 
+    /** 每个人当前还没还的账（已审核 + 未还款，不分月份）：账目总览顶部的「当前未还」 */
+    @GetMapping("/outstanding")
+    fun outstanding(): ApiResponse<List<OutstandingView>> = ApiResponse.ok(recordService.outstanding())
+
+    /** 当前还没还的账单明细（点「当前未还」里的某个人之后看是哪几笔） */
+    @GetMapping("/unpaid")
+    fun unpaid(): ApiResponse<List<RecordView>> = ApiResponse.ok(recordService.unpaidBills())
+
     @GetMapping("/{id}")
     fun detail(@PathVariable id: Long): ApiResponse<RecordView> = ApiResponse.ok(recordService.detail(id))
 
@@ -76,10 +87,20 @@ class RecordController(
     fun create(@Valid @RequestBody req: RecordRequest): ApiResponse<RecordView> =
         ApiResponse.ok(recordService.create(req))
 
-    /** 管理员修改已审核账单（账目详情页）：渠道、金额、转账/还款时间、结算状态、材料 */
+    /** 管理员修改已审核账单（账目详情页）：渠道、金额、转账/还款时间、结算状态、还款状态、材料 */
     @PutMapping("/{id}")
     fun update(@PathVariable id: Long, @Valid @RequestBody req: RecordUpdateRequest): ApiResponse<RecordView> =
         ApiResponse.ok(recordService.update(id, req))
+
+    /** 修改待办（仅创建者）：名称、描述、时间、提醒、备注、重复规则，不传的保持不变 */
+    @PutMapping("/{id}/todo")
+    fun updateTodo(@PathVariable id: Long, @Valid @RequestBody req: TodoUpdateRequest): ApiResponse<RecordView> =
+        ApiResponse.ok(recordService.updateTodo(id, req))
+
+    /** 待办某一次完成 / 取消完成（按起始日期记，重复待办勾掉一次不影响其他次） */
+    @PutMapping("/{id}/done")
+    fun setDone(@PathVariable id: Long, @Valid @RequestBody req: DoneBody): ApiResponse<RecordView> =
+        ApiResponse.ok(recordService.setDone(id, req.date, req.done))
 
     /** 审批通过（管理员）：补日期并可修正内容 */
     @PostMapping("/{id}/approve")
@@ -91,7 +112,7 @@ class RecordController(
     fun reject(@PathVariable id: Long, @Valid @RequestBody req: RejectRequest): ApiResponse<RecordView> =
         ApiResponse.ok(recordService.reject(id, req.reason))
 
-    /** 结算状态切换（仅管理员，仅已审核账单）；新版 App 改走 PUT /{id}，这里保留给旧版 App */
+    /** 结算状态切换（仅管理员，仅已审核账单）；新版 App 改走 PUT /{id}，这里保留给旧版 App（结算和还款一起改） */
     @PutMapping("/{id}/settlement")
     fun setSettlement(@PathVariable id: Long, @RequestBody req: SettlementBody): ApiResponse<RecordView> =
         ApiResponse.ok(recordService.setSettlement(id, req.settled))

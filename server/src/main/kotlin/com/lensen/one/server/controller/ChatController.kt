@@ -4,11 +4,14 @@ import com.lensen.one.server.common.ApiResponse
 import com.lensen.one.server.dto.ConversationView
 import com.lensen.one.server.dto.CreateConversationBody
 import com.lensen.one.server.dto.MessageView
+import com.lensen.one.server.dto.ReadBody
 import com.lensen.one.server.dto.SendMessageBody
 import com.lensen.one.server.service.ChatService
 import jakarta.validation.Valid
 import org.springframework.web.bind.annotation.GetMapping
+import org.springframework.web.bind.annotation.PathVariable
 import org.springframework.web.bind.annotation.PostMapping
+import org.springframework.web.bind.annotation.PutMapping
 import org.springframework.web.bind.annotation.RequestBody
 import org.springframework.web.bind.annotation.RequestMapping
 import org.springframework.web.bind.annotation.RequestParam
@@ -26,6 +29,13 @@ class ChatController(private val chatService: ChatService) {
     @PostMapping("/conversations")
     fun createConversation(@Valid @RequestBody req: CreateConversationBody): ApiResponse<ConversationView> =
         ApiResponse.ok(chatService.getOrCreateConversation(req.peerChatId))
+
+    /** 标记已读：打开会话、或停在会话里收到新消息时，把已读位置挪到 messageId */
+    @PutMapping("/conversations/{id}/read")
+    fun markRead(@PathVariable id: Long, @RequestBody req: ReadBody): ApiResponse<Unit> {
+        chatService.markRead(id, req.messageId)
+        return ApiResponse.ok()
+    }
 
     /** 增量拉取消息（sinceId=0 全量）；服务器清理后本地同步消失 */
     @GetMapping("/messages")

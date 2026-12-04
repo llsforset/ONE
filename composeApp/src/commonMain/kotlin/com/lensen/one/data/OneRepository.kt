@@ -117,6 +117,7 @@ class OneRepository(private val api: ApiClient) {
         endAt: String?,
         remindAt: String?,
         note: String?,
+        repeat: String = "NONE",
     ): RecordView =
         api.post<RecordView, CreateRecordBody>(
             "/api/records",
@@ -124,8 +125,26 @@ class OneRepository(private val api: ApiClient) {
                 type = "TODO", title = title,
                 occurAt = occurAt, endAt = endAt, remindAt = remindAt, remark = remark,
                 note = note?.trim()?.takeIf { it.isNotEmpty() },
+                repeat = repeat,
             ),
         ).data ?: throw ApiException(50000, "创建结果为空")
+
+    /** 修改待办（仅创建者）：只传改动的字段 */
+    suspend fun updateTodo(id: Long, body: UpdateTodoBody): RecordView =
+        api.put<RecordView, UpdateTodoBody>("/api/records/$id/todo", body).data ?: throw ApiException(50000, "保存结果为空")
+
+    /** 待办某一次完成 / 取消完成：date = 这一次的起始日期 */
+    suspend fun setTodoDone(id: Long, date: String, done: Boolean): RecordView =
+        api.put<RecordView, DoneBody>("/api/records/$id/done", DoneBody(date, done)).data
+            ?: throw ApiException(50000, "保存结果为空")
+
+    /** 每个人当前还没结清的账（已审核 + 未结算，不分月份） */
+    suspend fun outstanding(): List<OutstandingView> =
+        api.get<List<OutstandingView>>("/api/records/outstanding").data.orEmpty()
+
+    /** 当前还没还的账单明细（不分月份，和结算状态无关）：总览里点某个人之后看是哪几笔 */
+    suspend fun unpaidBills(): List<RecordView> =
+        api.get<List<RecordView>>("/api/records/unpaid").data.orEmpty()
 
     /** 审批通过：管理员填写还款时间（可单独设还款提醒时间），可修正转账时间、渠道、金额；关联人沿用提交时绑定的账号 */
     suspend fun approve(
@@ -146,6 +165,22 @@ class OneRepository(private val api: ApiClient) {
                 amount = amount?.takeIf { it.isNotBlank() },
             ),
         ).data ?: throw ApiException(50000, "审批结果为空")
+
+    /**
+     * 卡片上直接切换结算状态（转账日条目）/ 还款状态（还款日条目）。
+     * 另一个状态原样带上：服务端靠「有没有带 repayment」区分新旧版 App，只传结算的话会按老语义把还款一起改了。
+     */
+    suspend fun setSettled(record: RecordView, settled: Boolean): RecordView =
+        updateBill(
+            record.id,
+            UpdateBillBody(settlement = if (settled) "SETTLED" else "UNSETTLED", repayment = record.repayment),
+        )
+
+    suspend fun setRepaid(record: RecordView, repaid: Boolean): RecordView =
+        updateBill(
+            record.id,
+            UpdateBillBody(repayment = if (repaid) "REPAID" else "UNPAID", settlement = record.settlement),
+        )
 
     suspend fun reject(id: Long, reason: String): RecordView =
         api.post<RecordView, RejectBody>("/api/records/$id/reject", RejectBody(reason = reason))
@@ -185,9 +220,12 @@ class OneRepository(private val api: ApiClient) {
         api.put<Unit, AssignBody>("/api/review-assignments/$memberId", AssignBody(adminId))
     }
 
-    suspend fun retentionMonths(): Int = api.get<Map<String, Int>>("/api/retention").data?.get("months") ?: 3
+    /** 账目保留期 + 各档月数下会被清理的笔数 */
+    suspend fun retention(): RetentionView =
+        api.get<RetentionView>("/api/retention").data ?: RetentionView(3)
 
-    suspend fun setRetentionMonths(months: Int) = api.put<Unit, RetentionBody>("/api/retention", RetentionBody(months))
+    suspend fun setRetentionMonths(months: Int): RetentionView =
+        api.put<RetentionView, RetentionBody>("/api/retention", RetentionBody(months)).data ?: RetentionView(months)
 
     // ---------- 聊天（本地缓存 + 联网刷新） ----------
 
@@ -211,6 +249,11 @@ class OneRepository(private val api: ApiClient) {
     suspend fun createConversation(peerChatId: String): ConversationView =
         api.post<ConversationView, CreateConversationBody>("/api/chat/conversations", CreateConversationBody(peerChatId))
             .data ?: throw ApiException(50000, "创建会话失败")
+
+    /** 会话标记已读：已读位置只往前挪 */
+    suspend fun markRead(conversationId: Long, messageId: Long) {
+        runCatching { api.put<Unit, ReadBody>("/api/chat/conversations/$conversationId/read", ReadBody(messageId)) }
+    }
 
     suspend fun sendMessage(conversationId: Long, content: String): MessageView =
         api.post<MessageView, SendMessageBody>(

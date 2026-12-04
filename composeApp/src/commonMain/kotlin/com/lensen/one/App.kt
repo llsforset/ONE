@@ -1,5 +1,6 @@
 package com.lensen.one
 
+import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Arrangement
@@ -12,6 +13,8 @@ import androidx.compose.material.icons.outlined.ChatBubble
 import androidx.compose.material.icons.outlined.CheckCircle
 import androidx.compose.material.icons.outlined.DateRange
 import androidx.compose.material.icons.outlined.Person
+import androidx.compose.material3.Badge
+import androidx.compose.material3.BadgedBox
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
@@ -37,9 +40,12 @@ import com.lensen.one.data.ApiClient
 import com.lensen.one.data.ConversationView
 import com.lensen.one.data.MemberInfo
 import com.lensen.one.data.OneRepository
+import com.lensen.one.data.RecordView
 import com.lensen.one.data.TokenStore
+import com.lensen.one.ui.BackHandler
 import com.lensen.one.ui.LoadingOverlay
 import com.lensen.one.ui.OneTheme
+import com.lensen.one.ui.ThemeMode
 import com.lensen.one.ui.applySystemBarsTheme
 import com.lensen.one.ui.screens.AddBillScreen
 import com.lensen.one.ui.screens.AddTodoScreen
@@ -52,13 +58,20 @@ import com.lensen.one.ui.screens.MeScreen
 import com.lensen.one.ui.screens.RecordDetailScreen
 import com.lensen.one.ui.screens.ReviewScreen
 import com.lensen.one.ui.screens.SettingsScreen
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 @Composable
 fun App() {
     val tokenStore = remember { TokenStore() }
-    var darkMode by remember { mutableStateOf(tokenStore.readDarkTheme() ?: false) }
-    // 系统状态栏 / 导航栏的图标颜色跟着 App 的深浅色走（应用内开关可能和系统设置不一致）
+    var themeMode by remember { mutableStateOf(tokenStore.readThemeMode() ?: ThemeMode.SYSTEM) }
+    val darkMode = when (themeMode) {
+        ThemeMode.LIGHT -> false
+        ThemeMode.DARK -> true
+        else -> isSystemInDarkTheme()
+    }
+    // 系统状态栏 / 导航栏的图标颜色跟着 App 的深浅色走（应用内设置可能和系统设置不一致）
     LaunchedEffect(darkMode) { applySystemBarsTheme(darkMode) }
     OneTheme(darkTheme = darkMode) {
         val repo = remember { OneRepository(ApiClient(tokenStore)) }
@@ -90,10 +103,10 @@ fun App() {
             member != null -> MainScreen(
                 repo = repo,
                 member = member!!,
-                darkMode = darkMode,
-                onThemeChanged = { v ->
-                    darkMode = v
-                    tokenStore.writeDarkTheme(v)
+                themeMode = themeMode,
+                onThemeChanged = { mode ->
+                    themeMode = mode
+                    tokenStore.writeThemeMode(mode)
                 },
                 onLogout = {
                     tokenStore.clear()
@@ -123,7 +136,7 @@ fun App() {
     }
 }
 
-/** 底部四栏：信息 ｜ 日历 ｜ 审核 ｜ 我 */
+/** 底部四栏：消息 ｜ 日历 ｜ 审核（成员看到的是「我的提交」）｜ 我 */
 private enum class MainTab(val label: String, val icon: androidx.compose.ui.graphics.vector.ImageVector) {
     CHAT("消息", Icons.Outlined.ChatBubble),
     CALENDAR("日历", Icons.Outlined.DateRange),
@@ -131,49 +144,96 @@ private enum class MainTab(val label: String, val icon: androidx.compose.ui.grap
     ME("我", Icons.Outlined.Person),
 }
 
-/** 全屏覆盖页 */
+/** 全屏覆盖页（打开时盖住底部导航栏） */
 private sealed interface Overlay {
     data class Chat(val conversation: ConversationView) : Overlay
     data object AddBill : Overlay
-    data object AddTodo : Overlay
+    /** existing 非空 = 编辑已有待办 */
+    data class AddTodo(val existing: RecordView? = null) : Overlay
     data object Settings : Overlay
-    data class RecordDetail(val recordId: Long, val entry: BillEntry = BillEntry.REPAY) : Overlay
+    /** date = 待办「哪一天的那一次」（重复待办点开的是某一次）；账单为 null。默认看转账日条目 */
+    data class RecordDetail(val recordId: Long, val entry: BillEntry = BillEntry.TRANSFER, val date: String? = null) : Overlay
+}
+
+/** 静默取数：失败返回 null（角标这类后台刷新不该弹错误） */
+private suspend fun <T> quiet(block: suspend () -> T): T? = try {
+    block()
+} catch (e: CancellationException) {
+    throw e
+} catch (_: Exception) {
+    null
 }
 
 @Composable
 private fun MainScreen(
     repo: OneRepository,
     member: MemberInfo,
-    darkMode: Boolean,
-    onThemeChanged: (Boolean) -> Unit,
+    themeMode: String,
+    onThemeChanged: (String) -> Unit,
     onLogout: () -> Unit,
     onMemberUpdated: (MemberInfo) -> Unit,
 ) {
-    var tab by remember { mutableStateOf(MainTab.CHAT) }
+    // 这是记账工具：启动落在日历，消息是辅助
+    var tab by remember { mutableStateOf(MainTab.CALENDAR) }
     var overlay by remember { mutableStateOf<Overlay?>(null) }
     var refreshTick by remember { mutableIntStateOf(0) }
     var busy by remember { mutableStateOf(false) }
     val snackbar = remember { SnackbarHostState() }
     val scope = rememberCoroutineScope()
 
+    val isAdmin = member.role == "ADMIN"
+    val reviewLabel = if (isAdmin) "审核" else "我的提交"
+
+    // 「有事待处理」的角标：消息未读数；管理员 = 待审核笔数，成员 = 被驳回的提交数
+    var unreadTotal by remember { mutableIntStateOf(0) }
+    var reviewBadge by remember { mutableIntStateOf(0) }
+
     fun showMessage(text: String) {
         scope.launch { snackbar.showSnackbar(text) }
     }
 
+    // 角标的后台刷新：不在对应页签时每 30 秒静默拉一次；页签内的页面加载完也会回报
+    LaunchedEffect(tab) {
+        while (true) {
+            if (tab != MainTab.CHAT) {
+                quiet { repo.conversations(member.id).sumOf { it.unread } }?.let { unreadTotal = it }
+            }
+            if (tab != MainTab.REVIEW) {
+                quiet {
+                    if (isAdmin) repo.recordsPending().size else repo.recordsMine().count { it.status == "REJECTED" }
+                }?.let { reviewBadge = it }
+            }
+            delay(30_000)
+        }
+    }
+
     Scaffold(
-        // 各页面自行置顶展示内容，不显示用户名顶栏
+        // 打开覆盖页时底栏一并收起：表单和详情是整屏的事，底栏既占高度，误触页签还会把填了一半的内容丢掉
         bottomBar = {
-            NavigationBar {
-                MainTab.entries.forEach { t ->
-                    NavigationBarItem(
-                        selected = tab == t,
-                        onClick = {
-                            overlay = null   // 切换时关闭任何覆盖页（设置/聊天详情/表单）
-                            tab = t
-                        },
-                        icon = { Icon(t.icon, contentDescription = t.label) },
-                        label = { Text(t.label) },
-                    )
+            if (overlay == null) {
+                NavigationBar {
+                    MainTab.entries.forEach { t ->
+                        val label = if (t == MainTab.REVIEW) reviewLabel else t.label
+                        val badge = when (t) {
+                            MainTab.CHAT -> unreadTotal
+                            MainTab.REVIEW -> reviewBadge
+                            else -> 0
+                        }
+                        NavigationBarItem(
+                            selected = tab == t,
+                            onClick = { tab = t },
+                            icon = {
+                                if (badge > 0) {
+                                    BadgedBox(badge = { Badge { Text(if (badge > 99) "99+" else "$badge") } }) {
+                                        Icon(t.icon, contentDescription = label)
+                                    }
+                                } else {
+                                    Icon(t.icon, contentDescription = label)
+                                }
+                            },
+                            label = { Text(label) },
+                        )
+                    }
                 }
             }
         },
@@ -189,6 +249,7 @@ private fun MainScreen(
                     showMessage = { showMessage(it) },
                     onSessionExpired = onLogout,
                     onOpenConversation = { overlay = Overlay.Chat(it) },
+                    onUnread = { unreadTotal = it },
                 )
                 MainTab.CALENDAR -> CalendarScreen(
                     repo = repo,
@@ -197,10 +258,11 @@ private fun MainScreen(
                     showMessage = { showMessage(it) },
                     onSessionExpired = onLogout,
                     onAddBill = { overlay = Overlay.AddBill },
-                    onAddTodo = { overlay = Overlay.AddTodo },
-                    isAdmin = member.role == "ADMIN",
+                    onAddTodo = { overlay = Overlay.AddTodo() },
+                    isAdmin = isAdmin,
                     ownPersonId = member.personId,
-                    onOpenRecord = { id, entry -> overlay = Overlay.RecordDetail(id, entry) },
+                    onOpenRecord = { id, entry, date -> overlay = Overlay.RecordDetail(id, entry, date) },
+                    onChanged = { refreshTick++ },
                 )
                 MainTab.REVIEW -> ReviewScreen(
                     repo = repo,
@@ -210,8 +272,10 @@ private fun MainScreen(
                     showMessage = { showMessage(it) },
                     onSessionExpired = onLogout,
                     onChanged = { refreshTick++ },
-                    // 审核页的卡片不是日历条目，详情看全部
+                    // 审核页的卡片不是日历条目：默认看转账日条目
                     onOpenRecord = { overlay = Overlay.RecordDetail(it) },
+                    onAddBill = { overlay = Overlay.AddBill },
+                    onBadge = { reviewBadge = it },
                 )
                 MainTab.ME -> MeScreen(
                     repo = repo,
@@ -224,6 +288,11 @@ private fun MainScreen(
                     onOpenSettings = { overlay = Overlay.Settings },
                 )
             }
+
+            // 返回键：开着覆盖页就关掉它，而不是直接退出 App。
+            // 位置有讲究：要排在页签内容之后（页签自己的返回处理，比如日历收起详情列表，不能盖过它）、
+            // 覆盖页内容之前（表单里「填了内容先问要不要放弃」要盖过它）——后注册的先响应
+            BackHandler(enabled = overlay != null) { overlay = null }
 
             when (val o = overlay) {
                 null -> {}
@@ -249,8 +318,9 @@ private fun MainScreen(
                     showMessage = { showMessage(it) },
                     onSessionExpired = onLogout,
                 )
-                Overlay.AddTodo -> AddTodoScreen(
+                is Overlay.AddTodo -> AddTodoScreen(
                     repo = repo,
+                    existing = o.existing,
                     onClose = { overlay = null },
                     onDone = { msg ->
                         overlay = null
@@ -264,7 +334,7 @@ private fun MainScreen(
                 Overlay.Settings -> SettingsScreen(
                     repo = repo,
                     member = member,
-                    darkMode = darkMode,
+                    themeMode = themeMode,
                     onClose = { overlay = null },
                     setBusy = { busy = it },
                     showMessage = { showMessage(it) },
@@ -278,11 +348,14 @@ private fun MainScreen(
                     member = member,
                     recordId = o.recordId,
                     entry = o.entry,
+                    occurrenceDate = o.date,
                     onClose = { overlay = null },
                     onChanged = { refreshTick++ },
                     setBusy = { busy = it },
                     showMessage = { showMessage(it) },
                     onSessionExpired = onLogout,
+                    onEditTodo = { overlay = Overlay.AddTodo(existing = it) },
+                    onSwitchEntry = { overlay = Overlay.RecordDetail(o.recordId, it, o.date) },
                 )
             }
 

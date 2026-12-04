@@ -6,8 +6,10 @@ import com.lensen.one.server.common.ErrorCode
 import com.lensen.one.server.dto.ConversationView
 import com.lensen.one.server.dto.MessageView
 import com.lensen.one.server.entity.Conversation
+import com.lensen.one.server.entity.ConversationRead
 import com.lensen.one.server.entity.Message
 import com.lensen.one.server.mapper.ConversationMapper
+import com.lensen.one.server.mapper.ConversationReadMapper
 import com.lensen.one.server.mapper.MemberMapper
 import com.lensen.one.server.mapper.MessageMapper
 import com.lensen.one.server.push.PushService
@@ -24,10 +26,11 @@ import org.springframework.transaction.annotation.Transactional
 class ChatService(
     private val conversationMapper: ConversationMapper,
     private val messageMapper: MessageMapper,
+    private val conversationReadMapper: ConversationReadMapper,
     private val memberMapper: MemberMapper,
     private val pushService: PushService,
 ) {
-    /** 会话列表（按最近消息时间倒序） */
+    /** 会话列表（按最近消息时间倒序），带未读数 = 对方发来、在我已读位置之后的消息 */
     fun conversations(): List<ConversationView> {
         val me = SecurityUtils.memberId()
         val convs = conversationMapper.selectList(
@@ -42,6 +45,18 @@ class ChatService(
             QueryWrapper<Message>().`in`("conversation_id", convs.map { it.id!! }).orderByDesc("id")
         ).groupBy { it.conversationId }.mapValues { (_, list) -> list.maxBy { it.id!! } }
 
+        // 未读：只取「对方发的、且晚于我各个会话里最早的已读位置」的消息，再按会话各自的已读位置过滤
+        val readOf = conversationReadMapper.selectList(QueryWrapper<ConversationRead>().eq("member_id", me))
+            .associate { it.conversationId to it.lastReadId }
+        val unreadOf: Map<Long, Int> =
+            messageMapper.selectList(
+                QueryWrapper<Message>()
+                    .`in`("conversation_id", convs.map { it.id!! })
+                    .ne("sender_id", me)
+                    .gt("id", readOf.values.minOrNull() ?: 0L)
+            ).groupBy { it.conversationId }
+                .mapValues { (cid, list) -> list.count { it.id!! > (readOf[cid] ?: 0L) } }
+
         return convs.map { conv ->
             val peerId = if (conv.memberLow == me) conv.memberHigh else conv.memberLow
             val peer = peers[peerId]
@@ -53,8 +68,42 @@ class ChatService(
                 peerChatId = peer?.chatId ?: "-",
                 lastMessage = last?.content?.take(30),
                 lastMessageAt = last?.createdAt ?: conv.createdAt,
+                lastMessageId = last?.id,
+                unread = unreadOf[conv.id!!] ?: 0,
             )
         }.sortedByDescending { it.lastMessageAt ?: java.time.LocalDateTime.MIN }
+    }
+
+    /** 标记「我在这个会话里读到了 messageId」（只往前挪，不回退） */
+    @Transactional
+    fun markRead(conversationId: Long, messageId: Long) {
+        val me = SecurityUtils.memberId()
+        val conv = requireParticipant(conversationId, me)
+        val existing = conversationReadMapper.selectOne(
+            QueryWrapper<ConversationRead>().eq("conversation_id", conv.id!!).eq("member_id", me)
+        )
+        if (existing == null) {
+            try {
+                conversationReadMapper.insert(ConversationRead().apply {
+                    this.conversationId = conv.id!!
+                    memberId = me
+                    lastReadId = messageId
+                })
+            } catch (_: org.springframework.dao.DuplicateKeyException) {
+                // 并发下已被建出：再更新一次
+                conversationReadMapper.selectOne(
+                    QueryWrapper<ConversationRead>().eq("conversation_id", conv.id!!).eq("member_id", me)
+                )?.let { row ->
+                    if (messageId > row.lastReadId) {
+                        row.lastReadId = messageId
+                        conversationReadMapper.updateById(row)
+                    }
+                }
+            }
+        } else if (messageId > existing.lastReadId) {
+            existing.lastReadId = messageId
+            conversationReadMapper.updateById(existing)
+        }
     }
 
     /** 按对方聊天 ID 建立会话（已存在则直接返回） */

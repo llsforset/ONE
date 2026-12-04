@@ -32,20 +32,23 @@ actual class TokenStore actual constructor() {
             .apply()
     }
 
-    actual fun readDarkTheme(): Boolean? {
-        if (!prefs.contains(KEY_DARK)) return null
-        return prefs.getBoolean(KEY_DARK, false)
+    actual fun readThemeMode(): String? {
+        prefs.getString(KEY_THEME, null)?.let { return it }
+        // 旧版只存过「深色模式」开关：动过开关的沿用当时的取值，没动过的跟随系统
+        if (prefs.contains(KEY_DARK_LEGACY)) return if (prefs.getBoolean(KEY_DARK_LEGACY, false)) "DARK" else "LIGHT"
+        return null
     }
 
-    actual fun writeDarkTheme(value: Boolean) {
-        prefs.edit().putBoolean(KEY_DARK, value).apply()
+    actual fun writeThemeMode(mode: String) {
+        prefs.edit().putString(KEY_THEME, mode).remove(KEY_DARK_LEGACY).apply()
     }
 
     companion object {
         private const val KEY_ACCESS = "access"
         private const val KEY_REFRESH = "refresh"
         private const val KEY_BASE_URL = "baseUrl"
-        private const val KEY_DARK = "darkTheme"
+        private const val KEY_THEME = "themeMode"
+        private const val KEY_DARK_LEGACY = "darkTheme"
 
         /** Android Application 上下文，由 MainActivity 注入 */
         @Volatile

@@ -16,8 +16,11 @@ enum class RecordType { BILL, TODO }
 /** 审批状态：仅 BILL 有值（TODO 为 null） */
 enum class RecordStatus { PENDING, APPROVED, REJECTED }
 
-/** 结算状态：仅已审核账单有值 */
+/** 结算状态：仅已审核账单有值。挂在转账日条目上——这笔转账在我们账上结清了没有 */
 enum class Settlement { SETTLED, UNSETTLED }
+
+/** 还款状态：仅已审核账单有值。挂在还款日条目上——对方把钱还了没有。和结算状态相互独立 */
+enum class Repayment { REPAID, UNPAID }
 
 @TableName("`record`")
 class Record {
@@ -42,7 +45,7 @@ class Record {
     var occurAt: LocalDateTime? = null
     /** 账单还款时间：管理员在审批或直接添加时填写；日历上还款日也显示事件 */
     var repayAt: LocalDateTime? = null
-    /** 还款提醒时间（仅账单）：空 = 到还款时间再提醒；管理员可单独提前设一个 */
+    /** 单独设置的还款提醒时间（仅账单）：到还款时间会提醒一次；设了它，到这个时间另外再提醒一次 */
     var repayRemindAt: LocalDateTime? = null
     /** 待办跨天结束时间（null=单日） */
     var endAt: LocalDateTime? = null
@@ -50,10 +53,13 @@ class Record {
     var reminded: Boolean = false
     /** 计划时间点的提醒是否已发送（与 remindAt 的提醒相互独立） */
     var remindedAtOccur: Boolean = false
-    /** 还款提醒是否已发送（仅账单；按 repayRemindAt，没设则按 repayAt） */
+    /** 到还款时间的那条提醒是否已发送（仅账单） */
     var remindedRepay: Boolean = false
+    /** 单独设置的那条还款提醒是否已发送（仅账单；没设 repayRemindAt 时用不上） */
+    var remindedRepayCustom: Boolean = false
     var status: RecordStatus? = null
     var settlement: Settlement? = null
+    var repayment: Repayment? = null
     var approvedBy: Long? = null
     var approvedAt: LocalDateTime? = null
     var rejectReason: String? = null
@@ -62,5 +68,27 @@ class Record {
     var remark: String? = null
     /** 备注（待办的补充说明） */
     var note: String? = null
+    /** 待办重复规则：NONE / DAILY / WEEKLY / MONTHLY / YEARLY（账单恒为 NONE） */
+    var repeatRule: String = "NONE"
+    /** 重复待办里已完成的那些次（occurrence 起始日期，逗号分隔 yyyy-MM-dd）；空串 = 一次都没完成 */
+    var doneDates: String? = null
     var createdAt: LocalDateTime? = null
+}
+
+/** 待办重复规则的工具：日历展开、提醒指针、完成记录都用它算，保证三处口径一致 */
+object Repeat {
+    val ALL = listOf("NONE", "DAILY", "WEEKLY", "MONTHLY", "YEARLY")
+
+    /** 锚点（第一次）之后第 k 次的起始时刻；按锚点算而不是逐次累加，31 号月重复不会漂成 28 号 */
+    fun add(anchor: LocalDateTime, rule: String, k: Int): LocalDateTime = when (rule) {
+        "DAILY" -> anchor.plusDays(k.toLong())
+        "WEEKLY" -> anchor.plusWeeks(k.toLong())
+        "MONTHLY" -> anchor.plusMonths(k.toLong())
+        "YEARLY" -> anchor.plusYears(k.toLong())
+        else -> anchor
+    }
+
+    /** 完成记录列 ↔ 日期列表 */
+    fun doneDates(raw: String?): List<String> =
+        raw?.split(',')?.map { it.trim() }?.filter { it.isNotEmpty() } ?: emptyList()
 }

@@ -32,11 +32,11 @@ private val DarkColors = darkColorScheme(
 
 /** 业务语义色（账目/待办标记等），深浅色各自配比 */
 data class OneColors(
-    // 未结算的还款日条 / 未结算徽章（红；红色只用于还款）
+    // 未结算的转账日条、未还款的还款日条，以及这两个徽章（红）
     val billUnsettled: Color,
-    // 已结算的还款日条 / 已结算徽章（绿）
+    // 已结算的转账日条、已还款的还款日条，以及这两个徽章（绿）
     val billSettled: Color,
-    // 转账日条与「账单」标签（中性灰蓝，不带结算状态）
+    // 「账单」标签、总览里的转账数字；成员端拿不到状态，转账日条也是这个中性灰蓝
     val billTransfer: Color,
     // 待办（紫）
     val todo: Color,
@@ -48,10 +48,10 @@ data class OneColors(
     // 记账 FAB（绿容器 / 绿文字）
     val billFabContainer: Color,
     val billFabContent: Color,
-    // 日历头部「账目总览」四个字的渐变（紫 → 粉 → 琥珀），和旁边青色的「今天」区分开
-    val overviewEntry: List<Color>,
     // 日历事件条透明度：深色底上可以更透；浅色底要保证白字可读
     val eventBarAlpha: Float,
+    // 日历头部「账目总览」四个字的渐变（紫 → 粉 → 琥珀），和旁边青色的「今天」区分开
+    val overviewEntry: List<Color>,
 )
 
 private val LightOneColors = OneColors(
@@ -64,8 +64,8 @@ private val LightOneColors = OneColors(
     todoFabContent = Color(0xFF8E24AA),
     billFabContainer = Color(0xFFD9F2E8),
     billFabContent = Color(0xFF1B7A5E),
-    overviewEntry = listOf(Color(0xFF8E24AA), Color(0xFFD81B60), Color(0xFFE65100)),
     eventBarAlpha = 0.84f,
+    overviewEntry = listOf(Color(0xFF8E24AA), Color(0xFFD81B60), Color(0xFFE65100)),
 )
 
 private val DarkOneColors = OneColors(
@@ -78,9 +78,16 @@ private val DarkOneColors = OneColors(
     todoFabContent = Color(0xFFCE93D8),
     billFabContainer = Color(0xFF1F3D33),
     billFabContent = Color(0xFF7ADBC8),
-    overviewEntry = listOf(Color(0xFFCE93D8), Color(0xFFF48FB1), Color(0xFFFFB74D)),
     eventBarAlpha = 0.62f,
+    overviewEntry = listOf(Color(0xFFCE93D8), Color(0xFFF48FB1), Color(0xFFFFB74D)),
 )
+
+/** 主题模式（存在本机偏好里）：跟随系统 / 始终浅色 / 始终深色 */
+object ThemeMode {
+    const val SYSTEM = "SYSTEM"
+    const val LIGHT = "LIGHT"
+    const val DARK = "DARK"
+}
 
 val LocalOneColors = staticCompositionLocalOf { LightOneColors }
 

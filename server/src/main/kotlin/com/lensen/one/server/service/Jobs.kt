@@ -2,7 +2,9 @@ package com.lensen.one.server.service
 
 import com.baomidou.mybatisplus.core.conditions.query.QueryWrapper
 import com.lensen.one.server.entity.Record
-import com.lensen.one.server.entity.Settlement
+import com.lensen.one.server.entity.RecordType
+import com.lensen.one.server.entity.Repeat
+import com.lensen.one.server.entity.Repayment
 import com.lensen.one.server.mapper.ChannelMapper
 import com.lensen.one.server.mapper.MemberMapper
 import com.lensen.one.server.mapper.MessageMapper
@@ -13,6 +15,7 @@ import com.lensen.one.server.push.PushService
 import org.slf4j.LoggerFactory
 import org.springframework.scheduling.annotation.Scheduled
 import org.springframework.stereotype.Component
+import java.time.Duration
 import java.time.LocalDateTime
 import java.time.format.DateTimeFormatter
 
@@ -35,7 +38,7 @@ class Jobs(
 
     /** 每分钟扫描三类提醒：① remind_at 提醒时间到点；② 计划时间 occur_at 到点；③ 账单还款提醒到点（各推一次，互不影响）。
      *  只提醒已生效的记录：待审核/被驳回的账单虽然带转账时间，但不提醒。
-     *  ③ 按单独设置的还款提醒时间（repay_remind_at）触发，没设就到还款时间再提醒。 */
+     *  ③ 到还款时间提醒一次；单独设了还款提醒时间（repay_remind_at）的，到那个时间另外再提醒一次。 */
     @Scheduled(fixedDelay = 60_000, initialDelay = 30_000)
     fun scanDueRecords() {
         val now = LocalDateTime.now()
@@ -55,21 +58,16 @@ class Jobs(
                 .le("occur_at", now)
                 .and { w -> w.eq("type", "TODO").or().eq("status", "APPROVED") }
         )
-        // ③ 账单还款提醒到点
-        val dueRepay = recordMapper.selectList(
-            QueryWrapper<Record>()
-                .eq("reminded_repay", false)
-                .eq("status", "APPROVED")
-                .isNotNull("repay_at")
-                .apply("COALESCE(repay_remind_at, repay_at) <= {0}", now)
-        )
-        if (dueRemind.isEmpty() && dueOccur.isEmpty() && dueRepay.isEmpty()) return
+        // ③ 账单还款提醒到点：到还款时间的、单独设了提醒时间的，分开查、各记各的
+        val dueRepay = recordMapper.selectList(repayDueRecords("reminded_repay", "repay_at", now))
+        val dueRepayCustom = recordMapper.selectList(repayDueRecords("reminded_repay_custom", "repay_remind_at", now))
+        if (dueRemind.isEmpty() && dueOccur.isEmpty() && dueRepay.isEmpty() && dueRepayCustom.isEmpty()) return
         log.info(
-            "扫描到提醒：提醒时间 {} 条 / 计划时间 {} 条 / 还款时间 {} 条",
-            dueRemind.size, dueOccur.size, dueRepay.size,
+            "扫描到提醒：提醒时间 {} 条 / 计划时间 {} 条 / 还款时间 {} 条 / 单独设的还款提醒 {} 条",
+            dueRemind.size, dueOccur.size, dueRepay.size, dueRepayCustom.size,
         )
 
-        val allIds = (dueRemind + dueOccur + dueRepay).map { it.id!! }.distinct()
+        val allIds = (dueRemind + dueOccur + dueRepay + dueRepayCustom).map { it.id!! }.distinct()
         if (allIds.isEmpty()) return
         val all = recordMapper.selectBatchIds(allIds).associateBy { it.id!! }
         val personIds = all.values.map { it.personId }.filterNotNull().filter { it > 0 }.distinct()
@@ -91,13 +89,26 @@ class Jobs(
             val title = "ONE 提醒"
             val content = describe(r, personNames, channelNames, fmt) + " · 到提醒时间了"
             if (pushService.sendToMember(member, title, content)) {
-                r.reminded = true
+                if (r.type == RecordType.TODO && r.repeatRule != "NONE") {
+                    // 重复待办：指针挪到下一次还在未来的提醒，保持「未提醒」等下一次到点；整串都过去了才算提醒完
+                    val next = nextRepeatRemind(r, now)
+                    r.remindAt = next
+                    r.reminded = next == null
+                } else {
+                    r.reminded = true
+                }
                 recordMapper.updateById(r)
             }
         }
 
         for (record in dueOccur) {
             val r = all[record.id!!] ?: record
+            // 重复待办只走上面的提醒指针，这里不再按「已到计划时间」重复提醒
+            if (r.type == RecordType.TODO && r.repeatRule != "NONE") {
+                r.remindedAtOccur = true
+                recordMapper.updateById(r)
+                continue
+            }
             // remind_at 提醒与计划时间提醒若几乎同时到点，只推一次（避免重复打扰）
             val remindJustFired = r.remindAt != null && !r.reminded &&
                 !r.remindAt!!.isBefore(now.minusMinutes(1))
@@ -120,23 +131,49 @@ class Jobs(
             }
         }
 
-        for (record in dueRepay) {
+        // 同一条账单可能两个时间点一起到（服务停过一阵，或两个时间设得一样），按 id 去重后只处理一次
+        for (record in (dueRepay + dueRepayCustom).distinctBy { it.id }) {
             val r = all[record.id!!] ?: record
-            // 已结算的账单到还款时间不再提醒
-            if (r.settlement == Settlement.SETTLED) {
-                r.remindedRepay = true
-                recordMapper.updateById(r)
-                continue
+            // 已经还了的账单不提醒，也不动标记：之后又改回未还款，过了时间的照常提醒（只标记了结算、钱还没还的照常提醒）
+            if (r.repayment == Repayment.REPAID) continue
+            val flags = repayRemindersDue(r, now)
+            if (!flags.due && !flags.custom) continue
+            // 还款时间之前单独设的那条是「快到了」；推后到还款时间之后的那条是「还没还」
+            val tail = when {
+                flags.due -> " · 已到还款时间"
+                r.repayAt?.isAfter(now) == true -> " · 快到还款时间了"
+                else -> " · 已过还款时间，还没还款"
             }
-            val title = "ONE 还款提醒"
-            // 单独设的提醒可能早于还款时间：提前提醒和到点提醒措辞分开
-            val due = r.repayAt?.let { !it.isAfter(now) } == true
-            val content = describe(r, personNames, channelNames, fmt) + if (due) " · 已到还款时间" else " · 快到还款时间了"
-            if (repaymentNotifiees(r).any { pushService.sendToMember(it, title, content) }) {
-                r.remindedRepay = true
+            val content = describe(r, personNames, channelNames, fmt) + tail
+            if (repaymentNotifiees(r).any { pushService.sendToMember(it, "ONE 还款提醒", content) }) {
+                r.remindedRepay = r.remindedRepay || flags.due
+                // 到还款时间这条发了，同一轮里一起到点的单独提醒就不另发，直接算发过
+                r.remindedRepayCustom = r.remindedRepayCustom || flags.custom || flags.due
                 recordMapper.updateById(r)
             }
         }
+    }
+
+    /** 还款提醒只看已生效、到点、还没标记已还款的账单（还了的不再提醒） */
+    private fun repayDueRecords(flagColumn: String, timeColumn: String, now: LocalDateTime) = QueryWrapper<Record>()
+        .eq(flagColumn, false)
+        .eq("status", "APPROVED")
+        .isNotNull(timeColumn)
+        .le(timeColumn, now)
+        .and { w -> w.isNull("repayment").or().ne("repayment", Repayment.REPAID.name) }
+
+    /** 重复待办下一次还在未来的提醒时刻（每次 = 该次开始 + 固定偏移）；没有就返回 null */
+    private fun nextRepeatRemind(r: Record, now: LocalDateTime): LocalDateTime? {
+        val occur = r.occurAt ?: return null
+        val current = r.remindAt ?: return null
+        val offset = Duration.between(occur, current)
+        var k = 1
+        while (k < 100_000) {
+            val at = Repeat.add(occur, r.repeatRule, k).plus(offset)
+            if (at.isAfter(now)) return at
+            k++
+        }
+        return null
     }
 
     /** 还款提醒只发给管理员（还款时间是管理员填的，成员端不展示）：优先审批人，没有则发给本租户全部管理员 */
@@ -167,7 +204,7 @@ class Jobs(
     }
 
     /** 每小时清理：按各租户保留期硬删除过期「账单」（待办 TODO 永久保存，不清理）。
-     *  已生效账单按发生日期过期；待审批/被驳回（无日期）按创建时间过期——痕迹一并清除。 */
+     *  哪些算过期见 [expiredBefore]（与设置页预估共用）：未结算的账单不清理，截图文件随账单一起物理删除。 */
     @Scheduled(fixedDelay = 3_600_000, initialDelay = 120_000)
     fun cleanupExpiredRecords() {
         val configs = retentionConfigMapper.selectList(QueryWrapper())
@@ -178,7 +215,7 @@ class Jobs(
                 QueryWrapper<Record>()
                     .eq("type", "BILL")
                     .eq("tenant_id", cfg.tenantId)
-                    .and { w -> w.lt("occur_at", cutoff).or().lt("created_at", cutoff) }
+                    .expiredBefore(cutoff)
             )
             if (expired.isEmpty()) continue
             // 截图文件连带物理删除
@@ -204,4 +241,20 @@ class Jobs(
         )
         if (deleted > 0) log.info("聊天记录清理：删除 {} 条消息", deleted)
     }
+}
+
+/** 这次扫描某条账单到点的还款提醒 */
+internal data class RepayRemindersDue(
+    /** 到还款时间的那条要发 */
+    val due: Boolean,
+    /** 单独设的提醒时间那条要发 */
+    val custom: Boolean,
+)
+
+/** 还款提醒两个时间点各提醒一次、各记各的：到还款时间（remindedRepay）、单独设的提醒时间（remindedRepayCustom）。
+ *  两个都到点了（服务停过一阵，或两个时间设得一样）只发「已到还款时间」这一条，免得连发两条。 */
+internal fun repayRemindersDue(record: Record, now: LocalDateTime): RepayRemindersDue {
+    val due = !record.remindedRepay && record.repayAt?.let { !it.isAfter(now) } == true
+    val custom = !record.remindedRepayCustom && record.repayRemindAt?.let { !it.isAfter(now) } == true
+    return RepayRemindersDue(due = due, custom = custom && !due)
 }

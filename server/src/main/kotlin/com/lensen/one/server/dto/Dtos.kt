@@ -93,7 +93,7 @@ data class RecordRequest(
     val occurAt: LocalDateTime? = null,
     /** 账单还款时间：管理员直接添加时必填；提交审核时忽略，由管理员审批时填写 */
     val repayAt: LocalDateTime? = null,
-    /** 还款提醒时间（直接添加时选填）：不填 = 到还款时间再提醒 */
+    /** 单独设置的还款提醒时间（直接添加时选填）：到还款时间本来就会提醒一次，填了就在这个时间另外再提醒一次 */
     @field:Future(message = "提醒时间必须是未来时间")
     val repayRemindAt: LocalDateTime? = null,
     /** TODO 跨天结束时间（选填，与计划日期连成一片） */
@@ -108,6 +108,8 @@ data class RecordRequest(
     @field:Size(max = 255) val remark: String? = null,
     /** 备注（选填） */
     @field:Size(max = 255) val note: String? = null,
+    /** 待办重复规则（仅待办）：NONE / DAILY / WEEKLY / MONTHLY / YEARLY，不填 = 不重复 */
+    val repeat: String? = null,
 )
 
 data class ApproveRequest(
@@ -115,7 +117,7 @@ data class ApproveRequest(
     val occurAt: LocalDateTime? = null,
     /** 还款时间：管理员审批时填写 */
     @field:NotNull val repayAt: LocalDateTime,
-    /** 还款提醒时间（选填）：不填 = 到还款时间再提醒 */
+    /** 单独设置的还款提醒时间（选填）：到还款时间本来就会提醒一次，填了就在这个时间另外再提醒一次 */
     @field:Future(message = "提醒时间必须是未来时间")
     val repayRemindAt: LocalDateTime? = null,
     /** 不填则沿用提交时绑定的账号 */
@@ -141,12 +143,14 @@ data class RecordUpdateRequest(
     val amount: BigDecimal? = null,
     val occurAt: LocalDateTime? = null,
     val repayAt: LocalDateTime? = null,
-    /** 单独设置的还款提醒时间；clearRepayRemind=true 表示关掉它（回到还款时间到点提醒），两者互斥 */
+    /** 单独设置的还款提醒时间；clearRepayRemind=true 表示关掉它（只留到还款时间那一次提醒），两者互斥 */
     @field:Future(message = "提醒时间必须是未来时间")
     val repayRemindAt: LocalDateTime? = null,
     val clearRepayRemind: Boolean = false,
-    /** SETTLED / UNSETTLED */
+    /** SETTLED / UNSETTLED（转账日条目）。只传它、不传 repayment = 旧版 App 的老语义：结算和还款一起改 */
     val settlement: String? = null,
+    /** REPAID / UNPAID（还款日条目）。新版 App 改结算状态时会把 repayment 原样带上，两个状态才各管各的 */
+    val repayment: String? = null,
     /** 新材料（先走 /api/uploads 拿到存储路径）；不能与 removeImage 同时提交 */
     val imagePath: String? = null,
     val removeImage: Boolean = false,
@@ -157,7 +161,10 @@ data class RecordView(
     val type: String,
     val title: String? = null,
     val status: String? = null,
+    /** 结算状态（转账日条目）：SETTLED / UNSETTLED；成员端为 null */
     val settlement: String? = null,
+    /** 还款状态（还款日条目）：REPAID / UNPAID；成员端为 null */
+    val repayment: String? = null,
     val personId: Long?,
     val personName: String,
     val channelId: Long?,
@@ -166,7 +173,7 @@ data class RecordView(
     val occurAt: LocalDateTime?,
     val endAt: LocalDateTime? = null,
     val repayAt: LocalDateTime? = null,
-    /** 还款提醒时间；成员端不返回 */
+    /** 单独设置的还款提醒时间（到还款时间另有一次提醒）；成员端不返回 */
     val repayRemindAt: LocalDateTime? = null,
     val remindAt: LocalDateTime?,
     val isFuture: Boolean,
@@ -178,6 +185,41 @@ data class RecordView(
     val submittedByName: String,
     val approvedByName: String?,
     val createdAt: LocalDateTime,
+    /** 待办重复规则：NONE / DAILY / WEEKLY / MONTHLY / YEARLY（账单恒为 NONE） */
+    val repeat: String = "NONE",
+    /** 待办里已完成的那些次（occurrence 起始日期 yyyy-MM-dd）；不重复的待办最多一个 */
+    val doneDates: List<String> = emptyList(),
+)
+
+/** 待办完成 / 取消完成（PUT /api/records/{id}/done）：date = 这一次的起始日期（不重复的待办就是它的计划日期） */
+data class DoneBody(val date: String, val done: Boolean)
+
+/** 修改待办（PUT /api/records/{id}/todo）：仅创建者；不传的字段保持不变 */
+data class TodoUpdateRequest(
+    @field:Size(max = 120) val title: String? = null,
+    @field:Size(max = 255) val remark: String? = null,
+    val occurAt: LocalDateTime? = null,
+    /** 传 null 且 clearEnd=true 表示清掉结束时间 */
+    @field:Future(message = "结束时间必须是未来时间")
+    val endAt: LocalDateTime? = null,
+    val clearEnd: Boolean = false,
+    /** 传 null 且 clearRemind=true 表示不再提醒 */
+    @field:Future(message = "提醒时间必须是未来时间")
+    val remindAt: LocalDateTime? = null,
+    val clearRemind: Boolean = false,
+    @field:Size(max = 255) val note: String? = null,
+    /** NONE / DAILY / WEEKLY / MONTHLY / YEARLY */
+    val repeat: String? = null,
+)
+
+/** 某个人当前还没还的账：已审核 + 未还款，不分月份（和结算状态无关） */
+data class OutstandingView(
+    val personId: Long?,
+    val personName: String,
+    val count: Int,
+    val amount: BigDecimal,
+    /** 其中还款日已经过了还没还的笔数 */
+    val overdueCount: Int,
 )
 
 data class RejectBody(val reason: String)
@@ -197,7 +239,8 @@ data class RetentionRequest(
     @field:NotNull val months: Int,
 )
 
-data class RetentionView(val months: Int)
+/** affected = 各可选保留月数下，改过去后会被清理的账单笔数（未结算的不会清理，不计入） */
+data class RetentionView(val months: Int, val affected: Map<Int, Int> = emptyMap())
 
 // ---------- 个人资料 / 密码 ----------
 
@@ -260,7 +303,13 @@ data class ConversationView(
     val peerChatId: String,
     val lastMessage: String?,
     val lastMessageAt: LocalDateTime?,
+    /** 最后一条消息的 id（客户端标记已读时回传） */
+    val lastMessageId: Long? = null,
+    /** 对方发来、我还没读的消息数 */
+    val unread: Int = 0,
 )
+
+data class ReadBody(val messageId: Long)
 
 data class SendMessageBody(
     @field:NotNull val conversationId: Long,

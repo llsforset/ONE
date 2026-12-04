@@ -1,25 +1,39 @@
 package com.lensen.one.ui
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.PressInteraction
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.Check
 import androidx.compose.material.icons.outlined.ChevronLeft
 import androidx.compose.material.icons.outlined.ChevronRight
 import androidx.compose.material.icons.outlined.DateRange
 import androidx.compose.material.icons.outlined.Schedule
+import androidx.compose.material.icons.outlined.Visibility
+import androidx.compose.material.icons.outlined.VisibilityOff
+import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -45,8 +59,15 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardCapitalization
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.unit.dp
 import com.lensen.one.data.ApiException
 import com.lensen.one.data.AppLog
@@ -127,7 +148,36 @@ suspend fun safeCall(
     }
 }
 
-/** 下拉选择框：输入框样式，菜单与输入框同宽、贴着下沿展开 */
+/**
+ * 弹窗里的操作：和 safeCall 一样包一层，但失败原因交给 onError 显示在弹窗里——
+ * 底部提示条会被弹窗盖住，走 showMessage 的话用户点了按钮看不到任何反应。
+ */
+suspend fun dialogCall(
+    setBusy: (Boolean) -> Unit,
+    onError: (String) -> Unit,
+    onSessionExpired: () -> Unit,
+    block: suspend () -> Unit,
+) {
+    setBusy(true)
+    try {
+        block()
+    } catch (e: CancellationException) {
+        throw e
+    } catch (_: SessionExpiredException) {
+        onSessionExpired()
+    } catch (e: ApiException) {
+        onError(e.message)
+    } catch (e: IllegalStateException) {
+        onError(e.message ?: "操作失败")
+    } catch (e: Exception) {
+        AppLog.d("action", "${e::class.simpleName}: ${e.message}")
+        onError("网络异常，请检查网络")
+    } finally {
+        setBusy(false)
+    }
+}
+
+/** 下拉选择框：输入框样式，菜单与输入框同宽、贴着下沿展开；error 非空时红框并在下方提示 */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun DropdownField(
@@ -136,6 +186,7 @@ fun DropdownField(
     selectedId: Long?,
     modifier: Modifier = Modifier,
     onSelect: (Long) -> Unit,
+    error: String? = null,
 ) {
     var expanded by remember { mutableStateOf(false) }
     val selected = options.firstOrNull { it.first == selectedId }?.second
@@ -153,6 +204,8 @@ fun DropdownField(
             placeholder = { Text("请选择") },
             trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(expanded = expanded) },
             colors = ExposedDropdownMenuDefaults.outlinedTextFieldColors(),
+            isError = !error.isNullOrBlank(),
+            supportingText = { if (!error.isNullOrBlank()) Text(error) },
             modifier = Modifier.menuAnchor(ExposedDropdownMenuAnchorType.PrimaryNotEditable).fillMaxWidth(),
         )
         ExposedDropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
@@ -169,7 +222,7 @@ fun DropdownField(
     }
 }
 
-/** 日期选择框：只读输入框，点击弹出月历 */
+/** 日期选择框：只读输入框，点击弹出月历；error 非空时红框并在下方提示 */
 @Composable
 fun DateField(
     label: String,
@@ -177,6 +230,7 @@ fun DateField(
     onChange: (LocalDate) -> Unit,
     modifier: Modifier = Modifier,
     placeholder: String = "请选择",
+    error: String? = null,
 ) {
     var show by remember { mutableStateOf(false) }
     val interactionSource = remember { MutableInteractionSource() }
@@ -189,6 +243,8 @@ fun DateField(
         placeholder = { Text(placeholder) },
         trailingIcon = { Icon(Icons.Outlined.DateRange, contentDescription = null) },
         interactionSource = interactionSource,
+        isError = !error.isNullOrBlank(),
+        supportingText = { if (!error.isNullOrBlank()) Text(error) },
         modifier = modifier,
     )
     LaunchedEffect(interactionSource) {
@@ -343,12 +399,13 @@ fun TagText(text: String, color: Color = MaterialTheme.colorScheme.primary) {
     }
 }
 
-/** 审批状态徽章（置于卡片最右） */
+/** 审批状态徽章（置于卡片最右）。审批通过是个不再变化的事实，用中性灰；绿色只留给「已结算」 */
 @Composable
 fun StatusBadge(status: String?) {
+    val neutral = MaterialTheme.colorScheme.onSurfaceVariant
     val (text, color) = when (status) {
         "PENDING" -> "待审核" to Color(0xFFEF6C00)
-        "APPROVED" -> "已审核" to OnePalette.colors.billSettled
+        "APPROVED" -> "已审核" to neutral
         "REJECTED" -> "已驳回" to MaterialTheme.colorScheme.error
         else -> return
     }
@@ -393,27 +450,37 @@ fun formatAmount(cents: Long): String {
 private fun Modifier.clickableIf(onClick: (() -> Unit)?): Modifier =
     if (onClick == null) this else clickable(onClick = onClick)
 
-/** 账单卡片：标签=账单+渠道；右侧=结算徽章（已审核左边）+ 审批状态 + 金额。
- *  转账日与还款日各显示一张：repayment=true 为还款日的那张（标签「还款」）。 */
+/**
+ * 账单卡片：标签=账单+渠道；右侧=状态徽章 + 审批状态 + 金额，状态按钮固定在卡片右下角。
+ * 一笔账有两个条目，一张卡只带其中一个的状态、只出一个按钮：
+ * - 转账日条目（repayment=false）带结算状态：未结算红 / 已结算绿，「标记已结 / 取消已结」
+ * - 还款日条目（repayment=true，标签「还款」，第一行是还款日期）带还款状态：未还款红 / 已还款绿，「标记已还 / 取消已还」
+ * 日历里转账与还款同一天的账也是两张卡；审核页的卡片是转账日条目，总览「当前未还」里的是还款日条目。
+ */
 @Composable
 fun RecordCard(
     record: RecordView,
     trailing: (@Composable () -> Unit)? = null,
+    /** true = 还款日的那张（带还款状态）；false = 转账日的那张（带结算状态） */
     repayment: Boolean = false,
-    /** 结算状态只属于还款那一条；日历里的转账卡不显示 */
-    showSettlement: Boolean = true,
     /** 点击整张卡（打开条目详情） */
     onClick: (() -> Unit)? = null,
+    /** 点一下切换这张卡的状态（只有管理员、已审核的账单才传；成员端没有这个按钮） */
+    onToggle: (() -> Unit)? = null,
+    /** 已审核列表里每张都是「已审核」，传 false 把这个徽章收起来 */
+    showStatus: Boolean = true,
 ) {
-    val settled = record.settlement == "SETTLED"
-    // 还款相关的标记与日历一致：待还款红、已还款绿
-    val repayColor = if (settled) OnePalette.colors.billSettled else OnePalette.colors.billUnsettled
+    val repaid = record.repayment == "REPAID"
+    // 「还款」标签跟还款状态走：没还红、已还绿
+    val repayColor = if (repaid) OnePalette.colors.billSettled else OnePalette.colors.billUnsettled
+    val muted = MaterialTheme.colorScheme.onSurfaceVariant
     Surface(
         shape = RoundedCornerShape(12.dp),
         tonalElevation = 1.dp,
         modifier = Modifier.fillMaxWidth().clickableIf(onClick),
     ) {
-        Row(modifier = Modifier.padding(12.dp), verticalAlignment = Alignment.Top) {
+        // 右边一栏撑满卡片高度，状态按钮才能贴在右下角
+        Row(modifier = Modifier.padding(12.dp).height(IntrinsicSize.Min), verticalAlignment = Alignment.Top) {
             Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     TypeBadge(record.type)
@@ -426,39 +493,32 @@ fun RecordCard(
                     fontWeight = FontWeight.Medium,
                 )
                 if (repayment) {
-                    Text(
-                        text = "还款 ${record.repayAt?.take(16) ?: ""}",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                    Text(
-                        text = "转账 ${record.occurAt?.take(16) ?: ""}",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
+                    // 还款只到日期：几点几分没有意义，卡片上不显示
+                    Text(text = "还款 ${record.repayAt?.take(10) ?: ""}", style = MaterialTheme.typography.bodySmall, color = muted)
+                    Text(text = "转账 ${record.occurAt?.take(16) ?: ""}", style = MaterialTheme.typography.bodySmall, color = muted)
                 } else {
                     Text(
-                        text = record.occurAt?.take(16) ?: "日期待审核确定",
+                        text = record.occurAt?.let { "转账 ${it.take(16)}" } ?: "转账日期待审核确定",
                         style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        color = muted,
                     )
-                    // 转账卡上的还款时间不带状态色：结算状态只属于还款那一条
+                    // 转账卡上的还款日期只是信息，不带状态色：还款状态属于还款日那一条
                     record.repayAt?.let {
-                        Text(
-                            text = "还款 ${it.take(16)}",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
+                        Text(text = "还款 ${it.take(10)}", style = MaterialTheme.typography.bodySmall, color = muted)
                     }
                 }
                 record.rejectReason?.let {
                     Text("驳回原因：$it", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
                 }
             }
-            Column(horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Column(
+                modifier = Modifier.fillMaxHeight(),
+                horizontalAlignment = Alignment.End,
+                verticalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
                 Row(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
-                    if (showSettlement) SettlementBadge(record.settlement)
-                    StatusBadge(record.status)
+                    if (repayment) RepaymentBadge(record.repayment) else SettlementBadge(record.settlement)
+                    if (showStatus) StatusBadge(record.status)
                 }
                 Text(
                     text = "¥${formatMoney(record.amount)}",
@@ -466,56 +526,139 @@ fun RecordCard(
                     fontWeight = FontWeight.Bold,
                 )
                 if (record.imagePath != null) {
-                    Text("有材料", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Text("有材料", style = MaterialTheme.typography.labelSmall, color = muted)
                 }
                 trailing?.invoke()
+                if (onToggle != null) {
+                    Spacer(Modifier.weight(1f))
+                    StatusAction(
+                        done = if (repayment) repaid else record.settlement == "SETTLED",
+                        todoLabel = if (repayment) "标记已还" else "标记已结",
+                        doneLabel = if (repayment) "取消已还" else "取消已结",
+                        onClick = onToggle,
+                    )
+                }
             }
         }
     }
 }
 
-/** 待办卡片（独立模板）：名称 + 描述 + 日期，无金额与审批状态 */
+/**
+ * 账单的状态按钮，在卡片右下角：没完成时是「标记已结 / 标记已还」的小胶囊，
+ * 完成后收成「取消已结 / 取消已还」的文字。
+ */
 @Composable
-fun TodoCard(record: RecordView, trailing: (@Composable () -> Unit)? = null, onClick: (() -> Unit)? = null) {
+private fun StatusAction(done: Boolean, todoLabel: String, doneLabel: String, onClick: () -> Unit) {
+    if (done) {
+        Text(
+            text = doneLabel,
+            style = MaterialTheme.typography.labelMedium,
+            color = MaterialTheme.colorScheme.primary,
+            modifier = Modifier.clickable(onClick = onClick).padding(vertical = 2.dp),
+        )
+    } else {
+        Row(
+            modifier = Modifier
+                .clip(RoundedCornerShape(50))
+                .clickable(onClick = onClick)
+                .border(1.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(50))
+                .padding(horizontal = 8.dp, vertical = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            Icon(Icons.Outlined.Check, contentDescription = null, modifier = Modifier.size(14.dp))
+            Text(todoLabel, style = MaterialTheme.typography.labelMedium)
+        }
+    }
+}
+
+/** 待办的完成框，在卡片右下角（18dp）：点一下把这一次标成完成 / 取消完成 */
+@Composable
+private fun DoneBox(done: Boolean, onClick: () -> Unit) {
+    val primary = MaterialTheme.colorScheme.primary
+    Box(
+        modifier = Modifier
+            .size(18.dp)
+            .clip(RoundedCornerShape(4.dp))
+            .background(if (done) primary else Color.Transparent)
+            .border(2.dp, if (done) primary else MaterialTheme.colorScheme.onSurfaceVariant, RoundedCornerShape(4.dp))
+            .toggleable(value = done, onValueChange = { onClick() }, role = Role.Checkbox),
+        contentAlignment = Alignment.Center,
+    ) {
+        if (done) {
+            Icon(Icons.Rounded.Check, contentDescription = null, tint = MaterialTheme.colorScheme.onPrimary, modifier = Modifier.size(12.dp))
+        }
+    }
+}
+
+/** 待办卡片（独立模板）：名称 + 描述 + 日期，无金额与审批状态。
+ *  onToggleDone 非空时右下角带一个勾选框（和账单的状态按钮同一个位置），直接把这一次标成完成 / 取消完成。 */
+@Composable
+fun TodoCard(
+    record: RecordView,
+    trailing: (@Composable () -> Unit)? = null,
+    onClick: (() -> Unit)? = null,
+    done: Boolean = false,
+    onToggleDone: (() -> Unit)? = null,
+) {
+    val muted = MaterialTheme.colorScheme.onSurfaceVariant
     Surface(
         shape = RoundedCornerShape(12.dp),
         tonalElevation = 1.dp,
         modifier = Modifier.fillMaxWidth().clickableIf(onClick),
     ) {
-        Row(modifier = Modifier.padding(12.dp), verticalAlignment = Alignment.Top) {
+        Row(modifier = Modifier.padding(12.dp).height(IntrinsicSize.Min), verticalAlignment = Alignment.Top) {
             Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     TypeBadge(record.type)
+                    if (record.repeat != "NONE") TagText(repeatLabel(record.repeat), OnePalette.colors.todo)
                     if (record.isFuture) TagText("进行中/未来", OnePalette.colors.todo)
+                    if (done) TagText("已完成", OnePalette.colors.billSettled)
                 }
                 Text(
                     text = record.title ?: "待办",
                     style = MaterialTheme.typography.bodyLarge,
                     fontWeight = FontWeight.Medium,
+                    textDecoration = if (done) TextDecoration.LineThrough else null,
+                    color = if (done) MaterialTheme.colorScheme.onSurfaceVariant else Color.Unspecified,
                 )
                 record.remark?.let {
-                    Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Text(it, style = MaterialTheme.typography.bodySmall, color = muted)
                 }
                 record.note?.let {
-                    Text("备注：$it", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Text("备注：$it", style = MaterialTheme.typography.bodySmall, color = muted)
                 }
-                Text(
-                    text = record.occurAt?.take(16) ?: "",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
+                Text(text = record.occurAt?.take(16) ?: "", style = MaterialTheme.typography.bodySmall, color = muted)
             }
-            Column(horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            // 右边一栏撑满卡片高度，勾选框才能贴在右下角
+            Column(
+                modifier = Modifier.fillMaxHeight(),
+                horizontalAlignment = Alignment.End,
+                verticalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
                 if (record.remindAt != null) {
                     Text("已设提醒", style = MaterialTheme.typography.labelSmall, color = OnePalette.colors.todo)
                 }
                 trailing?.invoke()
+                if (onToggleDone != null) {
+                    Spacer(Modifier.weight(1f))
+                    DoneBox(done, onToggleDone)
+                }
             }
         }
     }
 }
 
-/** 结算徽章 */
+/** 重复规则的中文叫法 */
+fun repeatLabel(rule: String): String = when (rule) {
+    "DAILY" -> "每天"
+    "WEEKLY" -> "每周"
+    "MONTHLY" -> "每月"
+    "YEARLY" -> "每年"
+    else -> "不重复"
+}
+
+/** 结算徽章：挂在转账日条目上 */
 @Composable
 fun SettlementBadge(settlement: String?) {
     val (text, color) = when (settlement) {
@@ -533,9 +676,124 @@ fun SettlementBadge(settlement: String?) {
     }
 }
 
+/** 还款徽章：挂在还款日条目上，和结算状态无关 */
 @Composable
-fun EmptyHint(text: String) {
-    Box(Modifier.fillMaxWidth().padding(vertical = 32.dp), contentAlignment = Alignment.Center) {
-        Text(text, color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodyMedium)
+fun RepaymentBadge(repayment: String?) {
+    val (text, color) = when (repayment) {
+        "REPAID" -> "已还款" to OnePalette.colors.billSettled
+        "UNPAID" -> "未还款" to OnePalette.colors.billUnsettled
+        else -> return
+    }
+    Surface(color = color.copy(alpha = 0.12f), shape = RoundedCornerShape(6.dp)) {
+        Text(
+            text,
+            color = color,
+            style = MaterialTheme.typography.labelSmall,
+            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+        )
     }
 }
+
+/** 空状态：一句说明，可选一个「下一步」按钮（空页面要告诉用户接下来去哪） */
+@Composable
+fun EmptyHint(text: String, actionLabel: String? = null, onAction: (() -> Unit)? = null) {
+    Column(
+        modifier = Modifier.fillMaxWidth().padding(vertical = 32.dp, horizontal = 24.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
+        Text(
+            text,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            style = MaterialTheme.typography.bodyMedium,
+            textAlign = TextAlign.Center,
+        )
+        if (actionLabel != null && onAction != null) {
+            Button(onClick = onAction, modifier = Modifier.padding(top = 12.dp)) { Text(actionLabel) }
+        }
+    }
+}
+
+/** 字段下方的行内错误提示（用于日期行、分组这类不是输入框的字段） */
+@Composable
+fun FieldError(text: String?) {
+    if (text.isNullOrBlank()) return
+    Text(
+        text,
+        color = MaterialTheme.colorScheme.error,
+        style = MaterialTheme.typography.bodySmall,
+        modifier = Modifier.padding(top = 4.dp),
+    )
+}
+
+/** 关闭一个有未保存改动的页面前先确认；左上角的关闭和返回键走同一个入口 */
+@Composable
+fun DiscardConfirmDialog(
+    show: Boolean,
+    onStay: () -> Unit,
+    onDiscard: () -> Unit,
+    what: String = "已填写的内容",
+) {
+    if (!show) return
+    AlertDialog(
+        onDismissRequest = onStay,
+        title = { Text("放弃这次修改？") },
+        text = { Text("关闭后${what}不会保存") },
+        confirmButton = {
+            TextButton(onClick = onDiscard) { Text("放弃", color = MaterialTheme.colorScheme.error) }
+        },
+        dismissButton = { TextButton(onClick = onStay) { Text("继续编辑") } },
+    )
+}
+
+/** 密码输入框：默认遮罩，点眼睛图标可显示明文；用密码键盘（输入法不联想、不学习） */
+@Composable
+fun PasswordField(
+    value: String,
+    onValueChange: (String) -> Unit,
+    label: String,
+    modifier: Modifier = Modifier,
+    imeAction: ImeAction = ImeAction.Done,
+    onDone: (() -> Unit)? = null,
+) {
+    var visible by remember { mutableStateOf(false) }
+    OutlinedTextField(
+        value = value,
+        onValueChange = onValueChange,
+        label = { Text(label) },
+        modifier = modifier,
+        singleLine = true,
+        visualTransformation = if (visible) VisualTransformation.None else PasswordVisualTransformation(),
+        keyboardOptions = KeyboardOptions(
+            keyboardType = KeyboardType.Password,
+            autoCorrect = false,
+            capitalization = KeyboardCapitalization.None,
+            imeAction = imeAction,
+        ),
+        keyboardActions = KeyboardActions(onDone = { onDone?.invoke() }),
+        trailingIcon = {
+            IconButton(onClick = { visible = !visible }) {
+                Icon(
+                    if (visible) Icons.Outlined.VisibilityOff else Icons.Outlined.Visibility,
+                    contentDescription = if (visible) "隐藏密码" else "显示密码",
+                )
+            }
+        },
+    )
+}
+
+/** 金额框：带小数点的数字键盘（记账最常输的就是金额，不该让人先切数字键） */
+val AmountKeyboard = KeyboardOptions(keyboardType = KeyboardType.Decimal, imeAction = ImeAction.Done)
+
+/** 搜索框：不联想、不学习，回车即搜索 */
+val SearchKeyboard = KeyboardOptions(
+    autoCorrect = false,
+    capitalization = KeyboardCapitalization.None,
+    imeAction = ImeAction.Done,
+)
+
+/** 用户名/聊天 ID 这类英文数字字段：不自动纠正、不大写，回车跳下一项 */
+val PlainNextKeyboard = KeyboardOptions(
+    autoCorrect = false,
+    capitalization = KeyboardCapitalization.None,
+    imeAction = ImeAction.Next,
+)
