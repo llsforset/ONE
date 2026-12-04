@@ -29,7 +29,6 @@ import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.encodeToString
 
-const val DEFAULT_BASE_URL = "http://10.0.2.2:8090" // Android 模拟器访问宿主机
 
 /**
  * API 客户端：

@@ -104,9 +104,21 @@ android {
         }
     }
 
+    buildFeatures {
+        buildConfig = true
+    }
+
     buildTypes {
+        // 默认连的服务器按构建类型区分：调试包是模拟器访问开发机的地址，发布包连线上（见 ServerConfig.android.kt）
+        debug {
+            buildConfigField("String", "DEFAULT_BASE_URL", "\"http://10.0.2.2:8090\"")
+        }
         release {
             isMinifyEnabled = false
+            buildConfigField("String", "DEFAULT_BASE_URL", "\"http://47.103.65.160:443\"")
+            // 项目还没有正式签名证书，发布包先用调试证书签：已装的也都是调试证书签的，能直接覆盖升级。
+            // 换正式证书前要记得：换过之后旧包都得卸载重装
+            signingConfig = signingConfigs.getByName("debug")
         }
     }
 
