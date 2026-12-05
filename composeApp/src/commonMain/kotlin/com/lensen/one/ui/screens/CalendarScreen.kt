@@ -30,8 +30,6 @@ import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.ChevronLeft
 import androidx.compose.material.icons.outlined.ChevronRight
 import androidx.compose.material.icons.outlined.Edit
-import androidx.compose.material.icons.outlined.ExpandLess
-import androidx.compose.material.icons.outlined.ExpandMore
 import androidx.compose.material.icons.outlined.Schedule
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Button
@@ -40,7 +38,9 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.pulltorefresh.PullToRefreshBox
+import androidx.compose.material3.pulltorefresh.PullToRefreshDefaults
+import androidx.compose.material3.pulltorefresh.pullToRefresh
+import androidx.compose.material3.pulltorefresh.rememberPullToRefreshState
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -49,6 +49,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -110,29 +111,48 @@ private val BAR_GAP = 2.dp
 private val ROW_HEIGHT = 74.dp // 容纳 3 行
 
 /**
- * 盯着竖直方向的拖动：往上（往下）拖过 threshold 时各回调一次，一次拖动里只回调一次。
- * 只看不拦——在 Initial 阶段读事件、不消费，下面的格子点击、列表滚动、下拉刷新照常响应
+ * 盯着拖动：往一个方向拖过 threshold 时回调一次（上 / 下 / 左 / 右各一个），一次拖动里只回调一次；
+ * 斜着拖（横竖差不多）不算。只看不拦——在 Initial 阶段读事件、不消费，下面的格子点击、列表滚动、下拉刷新照常响应。
+ * 回调总是取最新的，所以这里不会因为界面刷新而重置，拖到一半不会丢
  */
-private fun Modifier.onVerticalDrag(
+@Composable
+private fun Modifier.onSwipe(
     threshold: Dp = 48.dp,
     onSwipeUp: () -> Unit = {},
     onSwipeDown: () -> Unit = {},
-): Modifier = pointerInput(threshold, onSwipeUp, onSwipeDown) {
-    val limit = threshold.toPx()
-    awaitEachGesture {
-        val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
-        var fired = false
-        while (true) {
-            val event = awaitPointerEvent(PointerEventPass.Initial)
-            val change = event.changes.firstOrNull() ?: break
-            if (!change.pressed) break
-            val dy = change.position.y - down.position.y
-            val dx = change.position.x - down.position.x
-            // 主要是竖直方向才算
-            if (!fired && abs(dy) > limit && abs(dy) > abs(dx) * 1.5f) {
-                fired = true
-                if (dy < 0) onSwipeUp() else onSwipeDown()
+    onSwipeLeft: () -> Unit = {},
+    onSwipeRight: () -> Unit = {},
+    /** 这一次拖动结束时（手指抬起来）回调一次，不管中途有没有触发上面的滑动 */
+    onGestureEnd: () -> Unit = {},
+): Modifier {
+    val up by rememberUpdatedState(onSwipeUp)
+    val onDown by rememberUpdatedState(onSwipeDown)
+    val onLeft by rememberUpdatedState(onSwipeLeft)
+    val onRight by rememberUpdatedState(onSwipeRight)
+    val onEnd by rememberUpdatedState(onGestureEnd)
+    return pointerInput(threshold) {
+        val limit = threshold.toPx()
+        awaitEachGesture {
+            val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+            var fired = false
+            while (true) {
+                val event = awaitPointerEvent(PointerEventPass.Initial)
+                val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                if (!change.pressed) break
+                if (fired) continue
+                val dy = change.position.y - down.position.y
+                val dx = change.position.x - down.position.x
+                // 主要是竖直方向
+                if (abs(dy) > limit && abs(dy) > abs(dx) * 1.5f) {
+                    fired = true
+                    if (dy < 0) up() else onDown()
+                } else if (abs(dx) > limit && abs(dx) > abs(dy) * 1.5f) {
+                    // 主要是水平方向
+                    fired = true
+                    if (dx < 0) onLeft() else onRight()
+                }
             }
+            onEnd()
         }
     }
 }
@@ -164,8 +184,10 @@ private fun rowHeightFor(lanes: Int): Dp =
  * - 点格子查看下方「详情条目」；点条目打开条目详情；卡片上可以直接「标记已结 / 已还」，
  *   合并的卡片（MergedBillCard）点状态按钮里面所有账单一起变；
  *   底部固定操作条双入口：记待办 / 记一笔（不悬浮、不压卡片）；顶部「账目总览」看本月与按人的统计
- * - 按住往上滑（在月历上或在下面的详情列表上都行）：月历收缩成一行，只留选中的那一天所在的那一周
- *   （默认选中的是今天），下面的详情跟着顶上来、照常滚动；这个状态下在月历上按住往下滑就复原
+ * - 手势（月历、「详情条目」的标题和列表上都行，底部两个按钮除外；只看不拦，不影响点击和列表滚动）：
+ *   往上滑 = 月历收缩成一行，只留选中的那一天所在的那一周（默认选中的是今天），下面的详情顶上来、照常滚动；
+ *   往下滑 = 复原；往左滑 = 下个月，往右滑 = 上个月。月历收着的时候列表不下拉刷新（往下滑是展开月历），
+ *   展开着的时候照旧可以下拉刷新
  */
 @Composable
 fun CalendarScreen(
@@ -188,10 +210,10 @@ fun CalendarScreen(
     var records by remember { mutableStateOf<List<RecordView>>(emptyList()) }
     var refreshing by remember { mutableStateOf(false) }
     var showOverview by remember { mutableStateOf(false) }
-    /** 「详情条目」展开成整页（月历收起）：一天的条目多、月历下面那一小条看不过来时用 */
-    var listExpanded by remember { mutableStateOf(false) }
     /** 月历收缩成一行（选中日期所在的那一周）：给下面的详情腾地方 */
     var collapsed by remember { mutableStateOf(false) }
+    /** 刚刚一下下滑把月历展开了：手指抬起之前不让列表下拉刷新（见 onSwipeDown） */
+    var pullBlocked by remember { mutableStateOf(false) }
     /** 详情条目里展开着的那张合并卡片（一次只展开一张） */
     var expandedKey by remember { mutableStateOf<String?>(null) }
     val scope = rememberCoroutineScope()
@@ -201,8 +223,6 @@ fun CalendarScreen(
             records = repo.recordsMonth(DateUtil.monthKey(month))
         }
     }
-    // 切月回到月历
-    LaunchedEffect(month) { listExpanded = false }
     // 换了一天，上一张展开的卡片收起来
     LaunchedEffect(selected) { expandedKey = null }
 
@@ -320,52 +340,66 @@ fun CalendarScreen(
     val selectedIndex = weeks.indexOfFirst { week -> week.any { it == selected } }.coerceAtLeast(0)
 
     Box(Modifier.fillMaxSize()) {
-        // 展开着详情列表时返回键先收起列表、收缩着月历时先复原，而不是退出 App
-        BackHandler(enabled = listExpanded || collapsed) {
-            if (listExpanded) listExpanded = false else collapsed = false
-        }
+        // 收缩着月历时返回键先复原，而不是退出 App
+        BackHandler(enabled = collapsed) { collapsed = false }
         Column(Modifier.fillMaxSize().padding(horizontal = 16.dp)) {
-            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
-                IconButton(onClick = { month = DateUtil.addMonths(month, -1); selected = month }) {
-                    Icon(Icons.Outlined.ChevronLeft, contentDescription = "上月")
-                }
-                Text(
-                    "${month.year} 年 ${month.monthNumber} 月",
-                    style = MaterialTheme.typography.titleMedium,
-                    fontWeight = FontWeight.Bold,
-                    maxLines = 1,
-                    modifier = Modifier.weight(1f),
-                )
-                TextButton(
-                    onClick = { showOverview = true },
-                    contentPadding = PaddingValues(horizontal = 6.dp),
-                ) {
-                    // 渐变画在这段文字自己的宽度上：四个字从紫过渡到琥珀
+            // 月历、「详情条目」的标题和列表都在这一块里：在它上面任何位置上滑 = 月历收成一行、下滑 = 复原，
+            // 左右滑 = 切到下月 / 上月。底部操作条在它外面，按钮上滑动不触发。
+            // 手势只看不拦，格子点击、卡片点击、列表滚动照常响应
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .weight(1f)
+                    .onSwipe(
+                        onSwipeUp = { collapsed = true },
+                        onSwipeDown = {
+                            // 这一下是把月历展开。月历一展开，列表的下拉刷新就恢复可用了，
+                            // 手指还没抬起来的那半段滑动会被它当成下拉刷新——所以抬手之前先屏蔽掉
+                            if (collapsed) {
+                                collapsed = false
+                                pullBlocked = true
+                            }
+                        },
+                        // 手指往左划是看下个月，往右划是看上个月（和顶上两个箭头一个意思）
+                        onSwipeLeft = { month = DateUtil.addMonths(month, 1); selected = month },
+                        onSwipeRight = { month = DateUtil.addMonths(month, -1); selected = month },
+                        onGestureEnd = { pullBlocked = false },
+                    ),
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+                    IconButton(onClick = { month = DateUtil.addMonths(month, -1); selected = month }) {
+                        Icon(Icons.Outlined.ChevronLeft, contentDescription = "上月")
+                    }
                     Text(
-                        "账目总览",
-                        style = MaterialTheme.typography.labelLarge.copy(
-                            brush = Brush.horizontalGradient(OnePalette.colors.overviewEntry),
-                        ),
+                        "${month.year} 年 ${month.monthNumber} 月",
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                        modifier = Modifier.weight(1f),
                     )
+                    TextButton(
+                        onClick = { showOverview = true },
+                        contentPadding = PaddingValues(horizontal = 6.dp),
+                    ) {
+                        // 渐变画在这段文字自己的宽度上：四个字从紫过渡到琥珀
+                        Text(
+                            "账目总览",
+                            style = MaterialTheme.typography.labelLarge.copy(
+                                brush = Brush.horizontalGradient(OnePalette.colors.overviewEntry),
+                            ),
+                        )
+                    }
+                    TextButton(
+                        onClick = { month = DateUtil.today(); selected = month },
+                        contentPadding = PaddingValues(horizontal = 6.dp),
+                    ) { Text("今天") }
+                    IconButton(onClick = { month = DateUtil.addMonths(month, 1); selected = month }) {
+                        Icon(Icons.Outlined.ChevronRight, contentDescription = "下月")
+                    }
                 }
-                TextButton(
-                    onClick = { month = DateUtil.today(); selected = month },
-                    contentPadding = PaddingValues(horizontal = 6.dp),
-                ) { Text("今天") }
-                IconButton(onClick = { month = DateUtil.addMonths(month, 1); selected = month }) {
-                    Icon(Icons.Outlined.ChevronRight, contentDescription = "下月")
-                }
-            }
 
-            // 展开详情列表时月历收起，列表占满剩下的高度
-            if (!listExpanded) {
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        // 月历上按住往上滑：收缩成一行；收缩状态下按住往下滑：复原
-                        .onVerticalDrag(onSwipeUp = { collapsed = true }, onSwipeDown = { collapsed = false }),
-                ) {
-                    // 收缩时星期标题和其余几周的高度收到 0，选中的那一周留着：下面的详情平滑地顶上来
+                // 收缩时星期标题和其余几周的高度收到 0，选中的那一周留着：下面的详情平滑地顶上来
+                Column(Modifier.fillMaxWidth()) {
                     GridCell(visible = !collapsed, height = WEEKDAY_HEIGHT) {
                         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                             listOf("一", "二", "三", "四", "五", "六", "日").forEach { d ->
@@ -389,126 +423,119 @@ fun CalendarScreen(
                         }
                     }
                 }
-            }
 
-            val dayList = entriesOn(selected)
-            // 标题行可点：有条目时在「月历下方的一小条」和「整页列表」之间切换
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clickable(enabled = dayList.isNotEmpty()) { listExpanded = !listExpanded }
-                    .padding(top = 4.dp, bottom = 6.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
+                val dayList = entriesOn(selected)
                 Text(
                     "${selected.monthNumber} 月 ${selected.dayOfMonth} 日 · 详情条目",
                     style = MaterialTheme.typography.titleSmall,
                     fontWeight = FontWeight.Bold,
-                    modifier = Modifier.weight(1f).padding(top = 6.dp),
+                    modifier = Modifier.fillMaxWidth().padding(top = 10.dp, bottom = 6.dp),
                 )
-                if (dayList.isNotEmpty()) {
+                if (dayList.isEmpty()) {
                     Text(
-                        if (listExpanded) "收起" else "展开",
-                        style = MaterialTheme.typography.labelLarge,
-                        color = MaterialTheme.colorScheme.primary,
-                    )
-                    Icon(
-                        if (listExpanded) Icons.Outlined.ExpandLess else Icons.Outlined.ExpandMore,
-                        contentDescription = if (listExpanded) "收起详情列表" else "展开详情列表",
-                        tint = MaterialTheme.colorScheme.primary,
-                    )
-                }
-            }
-            if (dayList.isEmpty()) {
-                Text(
-                    "这一天没有条目",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.padding(vertical = 12.dp),
-                )
-                // 整个月都是空的：说清楚为什么空、下一步去哪（成员只看得到与自己相关的账，新成员进来就是一片空白）
-                if (records.isEmpty()) {
-                    Text(
-                        if (isAdmin) {
-                            "本月还没有账目和待办。点下方「记一笔」或「记待办」开始"
-                        } else {
-                            "这个月还没有与你相关的账目。管理员登记与你相关的账单后会显示在这里；你也可以自己提交账单，审核通过后记入日历"
-                        },
+                        "这一天没有条目",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(vertical = 12.dp),
                     )
-                    if (!isAdmin) {
-                        TextButton(
-                            onClick = { onAddBill(selected) },
-                            contentPadding = PaddingValues(horizontal = 0.dp, vertical = 4.dp),
-                        ) { Text("提交账单") }
-                    }
-                }
-                // 没有列表的时候，把底部操作条压到最下面
-                Spacer(Modifier.weight(1f))
-            } else {
-                PullToRefreshBox(
-                    isRefreshing = refreshing,
-                    onRefresh = {
-                        scope.launch {
-                            refreshing = true
-                            try {
-                                records = repo.recordsMonth(DateUtil.monthKey(month))
-                            } catch (e: kotlinx.coroutines.CancellationException) {
-                                throw e
-                            } catch (_: Exception) {
-                                showMessage("刷新失败，请检查网络")
-                            } finally {
-                                refreshing = false
-                            }
+                    // 整个月都是空的：说清楚为什么空、下一步去哪（成员只看得到与自己相关的账，新成员进来就是一片空白）
+                    if (records.isEmpty()) {
+                        Text(
+                            if (isAdmin) {
+                                "本月还没有账目和待办。点下方「记一笔」或「记待办」开始"
+                            } else {
+                                "这个月还没有与你相关的账目。管理员登记与你相关的账单后会显示在这里；你也可以自己提交账单，审核通过后记入日历"
+                            },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        if (!isAdmin) {
+                            TextButton(
+                                onClick = { onAddBill(selected) },
+                                contentPadding = PaddingValues(horizontal = 0.dp, vertical = 4.dp),
+                            ) { Text("提交账单") }
                         }
-                    },
-                    // 撑满到操作条为止的剩余高度：操作条才会一直贴在底部（卡片少的时候也是）。
-                    // 列表上按住往上滑也把月历收成一行，详情能多露出一些，列表自己照常滚动
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .weight(1f)
-                        .onVerticalDrag(onSwipeUp = { collapsed = true }),
-                ) {
-                    LazyColumn(
-                        contentPadding = PaddingValues(bottom = 8.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    }
+                    // 没有列表的时候，把底部操作条压到最下面
+                    Spacer(Modifier.weight(1f))
+                } else {
+                    // 撑满到操作条为止的剩余高度：操作条才会一直贴在底部（卡片少的时候也是）
+                    val pullState = rememberPullToRefreshState()
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .weight(1f)
+                            .pullToRefresh(
+                                isRefreshing = refreshing,
+                                state = pullState,
+                                // 月历收着的时候不下拉刷新：这时候往下滑是把月历展开，不是刷新
+                                enabled = !collapsed && !pullBlocked,
+                                onRefresh = {
+                                    scope.launch {
+                                        refreshing = true
+                                        try {
+                                            records = repo.recordsMonth(DateUtil.monthKey(month))
+                                        } catch (e: kotlinx.coroutines.CancellationException) {
+                                            throw e
+                                        } catch (_: Exception) {
+                                            showMessage("刷新失败，请检查网络")
+                                        } finally {
+                                            refreshing = false
+                                        }
+                                    }
+                                },
+                            ),
+                        contentAlignment = Alignment.TopStart,
                     ) {
-                        items(dayList, key = { it.key }) { item ->
-                            val kind = if (item.repay) BillEntry.REPAY else BillEntry.TRANSFER
-                            val approved = isAdmin && item.record.status == "APPROVED"
-                            if (item.record.type == "TODO") {
-                                val done = item.record.doneDates.contains(item.date)
-                                TodoCard(
-                                    item.record,
-                                    onClick = { onOpenRecord(item.record.id, kind, item.date) },
-                                    done = done,
-                                    onToggleDone = { toggleDone(item.record, item.date, !done) },
-                                )
-                            } else if (item.merged) {
-                                // 同一个人这一天的账合成了一张：点卡片展开看是哪几笔，状态按钮管里面所有的账
-                                MergedBillCard(
-                                    records = item.items,
-                                    repayment = item.repay,
-                                    expanded = expandedKey == item.key,
-                                    onToggleExpand = { expandedKey = if (expandedKey == item.key) null else item.key },
-                                    onOpenRecord = { onOpenRecord(it.id, kind, null) },
+                        LazyColumn(
+                            contentPadding = PaddingValues(bottom = 8.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            items(dayList, key = { it.key }) { item ->
+                                val kind = if (item.repay) BillEntry.REPAY else BillEntry.TRANSFER
+                                val approved = isAdmin && item.record.status == "APPROVED"
+                                if (item.record.type == "TODO") {
+                                    val done = item.record.doneDates.contains(item.date)
+                                    TodoCard(
+                                        item.record,
+                                        onClick = { onOpenRecord(item.record.id, kind, item.date) },
+                                        done = done,
+                                        onToggleDone = { toggleDone(item.record, item.date, !done) },
+                                    )
+                                } else if (item.merged) {
+                                    // 同一个人这一天的账合成了一张：点卡片展开看是哪几笔，状态按钮管里面所有的账
+                                    MergedBillCard(
+                                        records = item.items,
+                                        repayment = item.repay,
+                                        expanded = expandedKey == item.key,
+                                        onToggleExpand = { expandedKey = if (expandedKey == item.key) null else item.key },
+                                        onOpenRecord = { onOpenRecord(it.id, kind, null) },
                                     onToggle = if (approved) {
                                         { if (item.repay) toggleRepaid(item.items) else toggleSettled(item.items) }
                                     } else null,
-                                )
-                            } else {
-                                // 转账卡切换结算，还款卡切换还款；成员没有这个按钮
-                                RecordCard(
-                                    item.record,
-                                    repayment = item.repay,
-                                    onClick = { onOpenRecord(item.record.id, kind, null) },
-                                    onToggle = if (approved) {
-                                        { if (item.repay) toggleRepaid(listOf(item.record)) else toggleSettled(listOf(item.record)) }
+                                    // 展开后每一笔自己的按钮：只切换这一笔
+                                    onToggleOne = if (approved) {
+                                        { r -> if (item.repay) toggleRepaid(listOf(r)) else toggleSettled(listOf(r)) }
                                     } else null,
                                 )
+                                } else {
+                                    // 转账卡切换结算，还款卡切换还款；成员没有这个按钮
+                                    RecordCard(
+                                        item.record,
+                                        repayment = item.repay,
+                                        onClick = { onOpenRecord(item.record.id, kind, null) },
+                                        onToggle = if (approved) {
+                                            { if (item.repay) toggleRepaid(listOf(item.record)) else toggleSettled(listOf(item.record)) }
+                                        } else null,
+                                    )
+                                }
                             }
                         }
+                        PullToRefreshDefaults.Indicator(
+                            modifier = Modifier.align(Alignment.TopCenter),
+                            isRefreshing = refreshing,
+                            state = pullState,
+                        )
                     }
                 }
             }

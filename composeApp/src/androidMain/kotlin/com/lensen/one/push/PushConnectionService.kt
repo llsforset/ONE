@@ -270,7 +270,7 @@ class PushConnectionService : Service() {
         NotificationCompat.Builder(this, PushNotifications.CHANNEL_STATUS)
             .setSmallIcon(R.drawable.ic_stat_one)
             .setContentTitle("消息通知已开启")
-            .setContentText("可以收到新消息、审核提醒和还款提醒")
+            .setContentText("可以收到 ONE 应用的提醒")
             .setOngoing(true)
             .setSilent(true)
             .setPriority(NotificationCompat.PRIORITY_MIN)

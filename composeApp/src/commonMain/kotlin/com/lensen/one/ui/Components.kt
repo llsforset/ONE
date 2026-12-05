@@ -581,7 +581,8 @@ private fun StatusAction(done: Boolean, todoLabel: String, doneLabel: String, on
 /**
  * 合并后的账单卡：同一天、同一个关联人的账单在日历的「详情条目」里合成一张，金额相加。
  * 一张卡里只有转账日的账单，或者只有还款日的账单（repayment），所以只有一个状态、一个按钮：
- * 点状态按钮，里面所有账单的状态一起变。点卡片本身是展开，看里面是哪几笔，每一笔可以点开它自己的详情。
+ * 点卡片上的状态按钮，里面所有账单的状态一起变。点卡片本身是展开，看里面是哪几笔，
+ * 每一笔自己的状态标签左边有它自己的按钮（只管这一笔），点行上别的地方是打开它自己的详情。
  */
 @Composable
 fun MergedBillCard(
@@ -593,6 +594,8 @@ fun MergedBillCard(
     onOpenRecord: (RecordView) -> Unit,
     /** 点一下切换里面所有账单的状态（只有管理员、已审核的账单才传；成员端没有这个按钮） */
     onToggle: (() -> Unit)? = null,
+    /** 展开后每一笔自己的状态按钮，只切换传进去的那一笔（有没有按钮跟 onToggle 一致） */
+    onToggleOne: ((RecordView) -> Unit)? = null,
 ) {
     val first = records.first()
     val muted = MaterialTheme.colorScheme.onSurfaceVariant
@@ -666,15 +669,15 @@ fun MergedBillCard(
                         Spacer(Modifier.weight(1f))
                         StatusAction(
                             done = allDone,
-                            todoLabel = if (repayment) "全部标记已还" else "全部标记已结",
-                            doneLabel = if (repayment) "取消已还" else "取消已结",
+                            todoLabel = if (repayment) "标记全部已还" else "标记全部已结",
+                            doneLabel = if (repayment) "取消全部已还" else "取消全部已结",
                             onClick = onToggle,
                         )
                     }
                 }
             }
 
-            // 展开后列出里面是哪几笔，每一笔点开它自己的条目详情
+            // 展开后列出里面是哪几笔：每一笔状态标签的左边是它自己的按钮，点行上别的地方打开它自己的详情
             if (expanded) {
                 HorizontalDivider(modifier = Modifier.padding(vertical = 8.dp))
                 records.forEach { r ->
@@ -686,15 +689,28 @@ fun MergedBillCard(
                             .padding(horizontal = 4.dp, vertical = 6.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
+                        // 地方紧时渠道名、日期折行，不截断
                         Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                            Text(r.channelName, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
+                            Text(r.channelName, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium, maxLines = 2)
                             val when_ = (if (repayment) r.repayAt else r.occurAt)?.take(10) ?: ""
                             Text(
                                 text = "${if (repayment) "还款" else "转账"} $when_" + if (r.imagePath != null) " · 有材料" else "",
                                 style = MaterialTheme.typography.labelSmall,
                                 color = muted,
+                                maxLines = 2,
                             )
                         }
+                        // 这一笔自己的按钮：管它自己，不影响同一张卡里的其他几笔
+                        if (onToggleOne != null) {
+                            Spacer(Modifier.size(8.dp))
+                            StatusAction(
+                                done = isDone(r),
+                                todoLabel = if (repayment) "标记已还" else "标记已结",
+                                doneLabel = if (repayment) "取消已还" else "取消已结",
+                                onClick = { onToggleOne(r) },
+                            )
+                        }
+                        Spacer(Modifier.size(8.dp))
                         if (repayment) RepaymentBadge(r.repayment) else SettlementBadge(r.settlement)
                         Spacer(Modifier.size(8.dp))
                         Text(text = "¥${formatMoney(r.amount)}", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold)
