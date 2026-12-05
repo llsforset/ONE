@@ -207,7 +207,8 @@ class PushConnectionService : Service() {
                     // 心跳是注释行，OkHttp 读到就丢了，不会走到这里
                     if (type != "notice") return
                     val notice = runCatching { json.decodeFromString<PushNotice>(data) }.getOrNull() ?: return
-                    AppLog.d("push", "notice: ${notice.title} / ${notice.content} / conversation=${notice.conversationId}")
+                    if (notice.isRecordsSync) AppLog.d("push", "records changed") // 数据变了：界面重新拉
+                    else AppLog.d("push", "notice: ${notice.title} / ${notice.content} / conversation=${notice.conversationId}")
                     handle(notice)
                 }
 
@@ -229,6 +230,8 @@ class PushConnectionService : Service() {
 
     private fun handle(notice: PushNotice) {
         PushEvents.notices.tryEmit(notice)
+        // 「数据变了」的信号只用来让界面重新拉数据，不弹系统通知
+        if (notice.isRecordsSync) return
         if (!suppressSystemNotice(notice.conversationId?.toLongOrNull())) PushNotifications.show(this, notice)
     }
 
@@ -241,6 +244,8 @@ class PushConnectionService : Service() {
      * 这时有未读消息就提示一下。哪几条是断线期间来的分不清，按未读总数提示，点开进最近有未读的那个会话
      */
     private suspend fun catchUp() {
+        // 断线这段时间里账单 / 待办可能有变动，那些信号没收到：让界面整体重新拉一次
+        PushEvents.notices.tryEmit(PushNotice(title = "", content = "", type = PushNotice.TYPE_RECORDS))
         try {
             val session = tokenStore.read() ?: return
             api.baseUrl = session.baseUrl

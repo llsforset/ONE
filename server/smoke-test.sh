@@ -5,7 +5,7 @@
 # 不进冒烟的：同一个响应里逐字段回显、同一个校验在不同接口各测一遍、已经下线的功能。
 # 相关联的几项合成一项比元组，失败时照样看得出是哪个字段不对。
 # 覆盖：认证/租户隔离/权限/账单提交→审批/驳回/直接添加/账目详情修改/审核分配/成员只看自己的账单/待办隐私/
-#       待办编辑·完成·重复/聊天与已读/长连接推送/当前未还/保留期/角色管理
+#       待办编辑·完成·重复/聊天与已读/长连接推送与数据实时同步/改关联人一起改/当前未还/保留期/角色管理
 set -u
 BASE=${SERVER_URL:-http://127.0.0.1:8090}
 SUF=$$
@@ -100,9 +100,16 @@ check "管理员看不到他人待办" "$(api GET "/api/records?future=true" "$T
 
 echo "=== 7. 管理员直接添加（关联人+转账/还款时间，无需审核直接生效） ==="
 IMG_A=$(up "$TOKEN_A" "$TMP.png" image/png | jget "d['data']['path']")
+# 实时同步：管家A记一笔，同租户另一个管理员开着的长连接上要收到「数据变了」的信号（信号里不带内容）
+curl -s -N -m 8 -H "Authorization: Bearer $TOKEN_A2" "$BASE/api/push/stream" > "$TMP.sse2" 2>/dev/null &
+SSE2_PID=$!
+for i in 1 2 3 4 5 6; do [ -s "$TMP.sse2" ] && break; sleep 0.5; done
 AB=$(api POST /api/records "$TOKEN_A" "{\"type\":\"BILL\",\"relatedMemberId\":$STAFF_ID,\"channelId\":$HUA,\"amount\":\"30000.00\",\"occurAt\":\"2026-12-01 09:00:00\",\"repayAt\":\"2026-12-21 09:00:00\",\"imagePath\":\"$IMG_A\"}")
 ABID=$(echo "$AB" | jget "d['data']['id']")
 check "直接添加：已生效、默认未结算未还款、人物=关联账号" "$(echo "$AB" | jget "(d['data']['status'], d['data']['settlement'], d['data']['repayment'], d['data']['personName'])")" "('APPROVED', 'UNSETTLED', 'UNPAID', '小张')"
+sleep 1
+check "账单变动实时通知到另一个管理员的长连接" "$(grep -c "\"type\":\"records\"" "$TMP.sse2"):$(grep -c "\"content\":\"\"" "$TMP.sse2")" "1:1"
+kill $SSE2_PID 2>/dev/null; wait $SSE2_PID 2>/dev/null
 check "成员不能直接添加=403" "$(api POST /api/records "$TOKEN_S" "{\"type\":\"BILL\",\"relatedMemberId\":$STAFF_ID,\"channelId\":$HUA,\"amount\":\"1.00\",\"occurAt\":\"2026-12-01 09:00:00\",\"repayAt\":\"2026-12-21 09:00:00\"}" | jget "d['code']")" 40301
 # 手写关联人：没有账号也能直接添加，人物自动建档；还款日在另一月份，那个月份也要看得到
 MP=$(api POST /api/records "$TOKEN_A" "{\"type\":\"BILL\",\"personName\":\"李四$SUF\",\"channelId\":$HUA,\"amount\":\"88.00\",\"occurAt\":\"2026-12-03 09:00:00\",\"repayAt\":\"2027-02-05 09:00:00\"}")
@@ -112,6 +119,10 @@ check "只有还款日落在的月份(2月)也返回" "$(api GET "/api/records?m
 # 再用同一个手写姓名添加：复用同一条人物，不重复建档
 MP2=$(api POST /api/records "$TOKEN_A" "{\"type\":\"BILL\",\"personName\":\"李四$SUF\",\"channelId\":$HUA,\"amount\":\"9.00\",\"occurAt\":\"2026-12-04 09:00:00\",\"repayAt\":\"2027-02-06 09:00:00\"}")
 check "同名手写关联人复用同一人物" "$(echo "$MP2" | jget "d['data']['personId']")" "$(echo "$MP" | jget "d['data']['personId']")"
+MP2ID=$(echo "$MP2" | jget "d['data']['id']")
+# 改关联人：改其中一笔，同一个人物名下的账单一起改（手写人物改成新名字 = 给人物改名，人物还是同一条）
+api PUT "/api/records/$MPID" "$TOKEN_A" "{\"personName\":\"李四改$SUF\"}" >/dev/null
+check "改关联人：同一人物的账单一起改" "$(api GET "/api/records/$MP2ID" "$TOKEN_A" "" | jget "(d['data']['personName'], d['data']['personId'], d['data']['personRecordCount'])")" "('李四改$SUF', $(echo "$MP" | jget "d['data']['personId']"), 2)"
 check "管理员没填关联人提交的账单仍走审核" "$(api POST /api/records "$TOKEN_A" "{\"type\":\"BILL\",\"channelId\":$HUA,\"amount\":\"66.00\"}" | jget "d['data']['status']")" "PENDING"
 
 echo "=== 8. 成员只看自己的账单（日历、未来列表、详情、图片都只限自己名下的） ==="
@@ -236,7 +247,7 @@ check "只改结算不影响当前未还" "$(api GET /api/records/outstanding "$
 api PUT "/api/records/$SB2ID" "$TOKEN_A" '{"repayment":"REPAID"}' >/dev/null
 check "标记已还款后未还笔数减 1" "$(api GET /api/records/outstanding "$TOKEN_S" "" | jget "d['data'][0]['count']")" "$((CNT_BEFORE-1))"
 api PUT "/api/records/$SB2ID" "$TOKEN_A" '{"settlement":"UNSETTLED","repayment":"UNPAID"}' >/dev/null
-check "管理员的当前未还含手写人物" "$(api GET /api/records/outstanding "$TOKEN_A" "" | python3 -c "import json,sys; d=json.load(sys.stdin)['data']; print(any(x['personName']=='李四$SUF' for x in d))")" "True"
+check "管理员的当前未还含手写人物" "$(api GET /api/records/outstanding "$TOKEN_A" "" | python3 -c "import json,sys; d=json.load(sys.stdin)['data']; print(any(x['personName']=='李四改$SUF' for x in d))")" "True"
 check "未还款的账单明细笔数 = 未还汇总笔数" "$(api GET /api/records/unpaid "$TOKEN_S" "" | jlen)" "$CNT_BEFORE"
 check "成员端看不到结算和还款状态" "$(api GET "/api/records/$SB2ID" "$TOKEN_S" "" | jget "(d['data']['settlement'], d['data']['repayment'])")" "(None, None)"
 

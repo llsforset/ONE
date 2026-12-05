@@ -8,5 +8,5 @@ expect object ApkInstaller {
 /** 应用元信息（版本比较用） */
 object AppMeta {
     const val VERSION_CODE = 8
-    const val VERSION_NAME = "1.2.0"
+    const val VERSION_NAME = "1.1.4"
 }

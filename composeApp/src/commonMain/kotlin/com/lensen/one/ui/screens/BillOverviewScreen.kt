@@ -193,7 +193,7 @@ private fun summarize(records: List<RecordView>, month: LocalDate): Pair<BillSta
  *   点一个人看他具体是哪几笔，卡片上可以直接「标记已结」「标记已还」
  * - 「本月按人」：本月转账 / 应还款 / 还款的明细。点名字看他这个月全部的账，点某一格只看那一列的账
  * 管理员看全租户；成员只看自己名下的账，而且只有转账（拿不到还款时间和状态）。
- * 配色克制：数字用常规文字色，转账跟日历上的转账条同一个灰蓝，已结/未结、已还/未还沿用绿/红，没有笔数的淡显。
+ * 配色克制：数字用常规文字色，转账跟日历上的转账条同一个灰蓝，已结/已还绿、未结紫、未还红，没有笔数的淡显。
  */
 @Composable
 fun BillOverviewScreen(
@@ -210,6 +210,8 @@ fun BillOverviewScreen(
     onChanged: () -> Unit = {},
     onOpenRecord: (Long) -> Unit,
     onAddBill: () -> Unit = {},
+    /** 数据有变动（别人改了账）时跟着变：当前未还要重新取 */
+    refreshTick: Int = 0,
 ) {
     // 在这里改过的账单：当月账单是日历那边的状态，改完先在本地覆盖，关掉总览时日历会重新拉
     var overrides by remember { mutableStateOf<Map<Long, RecordView>>(emptyMap()) }
@@ -229,7 +231,7 @@ fun BillOverviewScreen(
     val scope = rememberCoroutineScope()
 
     // 当前未还单独取：不分月份，也不在日历已加载的当月账单里
-    LaunchedEffect(outTick) {
+    LaunchedEffect(outTick, refreshTick) {
         try {
             outstanding = repo.outstanding()
             unpaid = repo.unpaidBills()
@@ -512,7 +514,7 @@ private fun SummaryCard(total: BillStats, showRepay: Boolean, onStatus: (Bucket)
                 )
                 Row(Modifier.fillMaxWidth()) {
                     StatCell("已还款", total.repaidCount, total.repaidCents, Modifier.weight(1f), one.billSettled) { onStatus(Bucket.REPAID) }
-                    StatCell("未还款", total.unpaidCount, total.unpaidCents, Modifier.weight(1f), one.billUnsettled) { onStatus(Bucket.UNPAID) }
+                    StatCell("未还款", total.unpaidCount, total.unpaidCents, Modifier.weight(1f), one.billUnpaid) { onStatus(Bucket.UNPAID) }
                 }
             }
         }
@@ -674,7 +676,7 @@ private fun PersonRow(row: PersonStats, showRepay: Boolean, onDrill: (Bucket) ->
                     row.stats.unpaidCount,
                     row.stats.unpaidCents,
                     Modifier.weight(CELL_WEIGHT),
-                    labelColor = OnePalette.colors.billUnsettled,
+                    labelColor = OnePalette.colors.billUnpaid,
                     prefix = "未还",
                     onClick = openIf(row.stats.unpaidCount) { onDrill(Bucket.UNPAID) },
                 )

@@ -29,6 +29,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -46,6 +47,7 @@ import com.lensen.one.data.PushManager
 import com.lensen.one.data.RecordView
 import com.lensen.one.data.TokenStore
 import com.lensen.one.ui.BackHandler
+import com.lensen.one.ui.FontScale
 import com.lensen.one.ui.LoadingOverlay
 import com.lensen.one.ui.NotificationPermissionRequest
 import com.lensen.one.ui.OneTheme
@@ -65,13 +67,18 @@ import com.lensen.one.ui.screens.ReviewScreen
 import com.lensen.one.ui.screens.SettingsScreen
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.filter
 import kotlinx.coroutines.launch
+import kotlinx.datetime.LocalDate
 import kotlin.time.Clock
 
 @Composable
 fun App() {
     val tokenStore = remember { TokenStore() }
     var themeMode by remember { mutableStateOf(tokenStore.readThemeMode() ?: ThemeMode.SYSTEM) }
+    // 字体大小：存在本机，只影响这台设备
+    var fontScale by remember { mutableFloatStateOf(tokenStore.readFontScale() ?: FontScale.DEFAULT) }
     val darkMode = when (themeMode) {
         ThemeMode.LIGHT -> false
         ThemeMode.DARK -> true
@@ -79,7 +86,7 @@ fun App() {
     }
     // 系统状态栏 / 导航栏的图标颜色跟着 App 的深浅色走（应用内设置可能和系统设置不一致）
     LaunchedEffect(darkMode) { applySystemBarsTheme(darkMode) }
-    OneTheme(darkTheme = darkMode) {
+    OneTheme(darkTheme = darkMode, fontScale = fontScale) {
         val repo = remember { OneRepository(ApiClient(tokenStore)) }
         var member by remember { mutableStateOf<MemberInfo?>(null) }
         var booting by remember { mutableStateOf(true) }
@@ -113,6 +120,11 @@ fun App() {
                 onThemeChanged = { mode ->
                     themeMode = mode
                     tokenStore.writeThemeMode(mode)
+                },
+                fontScale = fontScale,
+                onFontScaleChanged = { scale ->
+                    fontScale = scale
+                    tokenStore.writeFontScale(scale)
                 },
                 onLogout = {
                     tokenStore.clear()
@@ -157,9 +169,10 @@ private enum class MainTab(val label: String, val icon: androidx.compose.ui.grap
 /** 全屏覆盖页（打开时盖住底部导航栏） */
 private sealed interface Overlay {
     data class Chat(val conversation: ConversationView) : Overlay
-    data object AddBill : Overlay
-    /** existing 非空 = 编辑已有待办 */
-    data class AddTodo(val existing: RecordView? = null) : Overlay
+    /** date = 日历上选中的那一天：先点格子再记，表单的日期默认就是它 */
+    data class AddBill(val date: LocalDate? = null) : Overlay
+    /** existing 非空 = 编辑已有待办；date 只在新建时用（日历上选中的那一天） */
+    data class AddTodo(val existing: RecordView? = null, val date: LocalDate? = null) : Overlay
     data object Settings : Overlay
     /** date = 待办「哪一天的那一次」（重复待办点开的是某一次）；账单为 null。默认看转账日条目 */
     data class RecordDetail(val recordId: Long, val entry: BillEntry = BillEntry.TRANSFER, val date: String? = null) : Overlay
@@ -183,6 +196,8 @@ private fun MainScreen(
     member: MemberInfo,
     themeMode: String,
     onThemeChanged: (String) -> Unit,
+    fontScale: Float,
+    onFontScaleChanged: (Float) -> Unit,
     onLogout: () -> Unit,
     onMemberUpdated: (MemberInfo) -> Unit,
 ) {
@@ -210,9 +225,18 @@ private fun MainScreen(
     // 安卓 13 起发系统通知要用户同意：登录后问一次
     NotificationPermissionRequest()
 
-    // 长连接推来通知（新消息、审核提醒、还款提醒）：角标不用等下一个 30 秒
+    // 长连接推来通知（新消息、审核提醒、还款提醒、数据变动）：角标不用等下一个 30 秒
     LaunchedEffect(member.id) {
         PushEvents.notices.collect { badgeTick++ }
+    }
+
+    // 实时同步：别人记了一笔 / 改了一笔（或者自己在别的设备上改的），这里马上重新拉数据。
+    // 连着来几个信号只刷一次；发信号的这个人自己的 App 也会收到，多刷一次没有坏处
+    LaunchedEffect(member.id) {
+        PushEvents.notices.filter { it.isRecordsSync }.collectLatest {
+            delay(250)
+            refreshTick++
+        }
     }
 
     // 点了系统通知（App 没开时冷启动、或开着时回到前台）：切到「消息」并打开那个会话
@@ -321,8 +345,8 @@ private fun MainScreen(
                     setBusy = { busy = it },
                     showMessage = { showMessage(it) },
                     onSessionExpired = onLogout,
-                    onAddBill = { overlay = Overlay.AddBill },
-                    onAddTodo = { overlay = Overlay.AddTodo() },
+                    onAddBill = { overlay = Overlay.AddBill(it) },
+                    onAddTodo = { overlay = Overlay.AddTodo(date = it) },
                     isAdmin = isAdmin,
                     ownPersonId = member.personId,
                     onOpenRecord = { id, entry, date -> overlay = Overlay.RecordDetail(id, entry, date) },
@@ -338,7 +362,7 @@ private fun MainScreen(
                     onChanged = { refreshTick++ },
                     // 审核页的卡片不是日历条目：默认看转账日条目
                     onOpenRecord = { overlay = Overlay.RecordDetail(it) },
-                    onAddBill = { overlay = Overlay.AddBill },
+                    onAddBill = { overlay = Overlay.AddBill() },
                     onBadge = { reviewBadge = it },
                 )
                 MainTab.ME -> MeScreen(
@@ -369,9 +393,10 @@ private fun MainScreen(
                     showMessage = { showMessage(it) },
                     onSessionExpired = onLogout,
                 )
-                Overlay.AddBill -> AddBillScreen(
+                is Overlay.AddBill -> AddBillScreen(
                     repo = repo,
                     member = member,
+                    initialDate = o.date,
                     onClose = { overlay = null },
                     onDone = { msg ->
                         overlay = null
@@ -385,6 +410,7 @@ private fun MainScreen(
                 is Overlay.AddTodo -> AddTodoScreen(
                     repo = repo,
                     existing = o.existing,
+                    initialDate = o.date,
                     onClose = { overlay = null },
                     onDone = { msg ->
                         overlay = null
@@ -406,6 +432,8 @@ private fun MainScreen(
                     onLogout = onLogout,
                     onChanged = { refreshTick++ },
                     onThemeChanged = onThemeChanged,
+                    fontScale = fontScale,
+                    onFontScaleChanged = onFontScaleChanged,
                 )
                 is Overlay.RecordDetail -> RecordDetailScreen(
                     repo = repo,

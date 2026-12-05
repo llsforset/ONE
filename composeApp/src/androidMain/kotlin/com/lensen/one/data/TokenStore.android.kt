@@ -43,11 +43,19 @@ actual class TokenStore actual constructor() {
         prefs.edit().putString(KEY_THEME, mode).remove(KEY_DARK_LEGACY).apply()
     }
 
+    actual fun readFontScale(): Float? =
+        if (prefs.contains(KEY_FONT_SCALE)) prefs.getFloat(KEY_FONT_SCALE, 1f) else null
+
+    actual fun writeFontScale(scale: Float) {
+        prefs.edit().putFloat(KEY_FONT_SCALE, scale).apply()
+    }
+
     companion object {
         private const val KEY_ACCESS = "access"
         private const val KEY_REFRESH = "refresh"
         private const val KEY_BASE_URL = "baseUrl"
         private const val KEY_THEME = "themeMode"
+        private const val KEY_FONT_SCALE = "fontScale"
         private const val KEY_DARK_LEGACY = "darkTheme"
 
         /** Android Application 上下文，由 MainActivity 注入 */

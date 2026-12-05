@@ -5,6 +5,7 @@ actual class TokenStore actual constructor() {
 
     private var session: StoredSession? = null
     private var themeMode: String? = null
+    private var fontScale: Float? = null
 
     actual fun read(): StoredSession? = session
 
@@ -20,5 +21,11 @@ actual class TokenStore actual constructor() {
 
     actual fun writeThemeMode(mode: String) {
         themeMode = mode
+    }
+
+    actual fun readFontScale(): Float? = fontScale
+
+    actual fun writeFontScale(scale: Float) {
+        fontScale = scale
     }
 }

@@ -8,6 +8,9 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.unit.Density
+import kotlin.math.abs
 
 private val LightColors = lightColorScheme(
     primary = Color(0xFF006A60),
@@ -32,8 +35,10 @@ private val DarkColors = darkColorScheme(
 
 /** 业务语义色（账目/待办标记等），深浅色各自配比 */
 data class OneColors(
-    // 未结算的转账日条、未还款的还款日条，以及这两个徽章（红）
+    // 未结算的转账日条、它的徽章，以及总览里的「未结算」（紫）
     val billUnsettled: Color,
+    // 未还款的还款日条、它的徽章，以及总览里的「未还款」（红）。和未结算用两种颜色，一眼分得清是哪种没完成
+    val billUnpaid: Color,
     // 已结算的转账日条、已还款的还款日条，以及这两个徽章（绿）
     val billSettled: Color,
     // 「账单」标签、总览里的转账数字；成员端拿不到状态，转账日条也是这个中性灰蓝
@@ -55,7 +60,8 @@ data class OneColors(
 )
 
 private val LightOneColors = OneColors(
-    billUnsettled = Color(0xFFE53935),
+    billUnsettled = Color(0xFF673AB7),
+    billUnpaid = Color(0xFFE53935),
     billSettled = Color(0xFF43A047),
     billTransfer = Color(0xFF546E7A),
     todo = Color(0xFF8E24AA),
@@ -69,7 +75,8 @@ private val LightOneColors = OneColors(
 )
 
 private val DarkOneColors = OneColors(
-    billUnsettled = Color(0xFFEF5350),
+    billUnsettled = Color(0xFF9575CD),
+    billUnpaid = Color(0xFFEF5350),
     billSettled = Color(0xFF66BB6A),
     billTransfer = Color(0xFF90A4AE),
     todo = Color(0xFFCE93D8),
@@ -97,12 +104,35 @@ object OnePalette {
         @Composable get() = LocalOneColors.current
 }
 
-/** 深浅色主题：全部组件配色随主题适配 */
+/**
+ * 字体大小的几档（设置里调，只存在本机）。乘在系统字体缩放上：标准 = 和没调过一样，
+ * 往两边各两档。以 sp 定的尺寸（文字）跟着变，以 dp 定的（间距、控件高度）不变
+ */
+object FontScale {
+    val STEPS = listOf(0.85f, 0.92f, 1f, 1.12f, 1.25f)
+    val LABELS = listOf("小", "较小", "标准", "较大", "大")
+    const val DEFAULT = 1f
+
+    fun indexOf(scale: Float): Int = STEPS.indexOfFirst { abs(it - scale) < 0.001f }.coerceAtLeast(0)
+
+    fun labelOf(scale: Float): String = LABELS[indexOf(scale)]
+}
+
+/**
+ * 深浅色主题：全部组件配色随主题适配。
+ * fontScale 是应用内调的字体大小（见 [FontScale]），通过覆盖 Density 生效，整个 App 的文字一起变
+ */
 @Composable
-fun OneTheme(darkTheme: Boolean = isSystemInDarkTheme(), content: @Composable () -> Unit) {
+fun OneTheme(
+    darkTheme: Boolean = isSystemInDarkTheme(),
+    fontScale: Float = FontScale.DEFAULT,
+    content: @Composable () -> Unit,
+) {
     val colors = if (darkTheme) DarkColors else LightColors
     val oneColors = if (darkTheme) DarkOneColors else LightOneColors
-    CompositionLocalProvider(LocalOneColors provides oneColors) {
+    val system = LocalDensity.current
+    val scaled = Density(system.density, system.fontScale * fontScale)
+    CompositionLocalProvider(LocalOneColors provides oneColors, LocalDensity provides scaled) {
         MaterialTheme(colorScheme = colors, content = content)
     }
 }

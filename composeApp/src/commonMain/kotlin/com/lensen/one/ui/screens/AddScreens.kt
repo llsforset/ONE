@@ -13,17 +13,12 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material3.Button
 import androidx.compose.material3.DropdownMenuItem
-import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.ExposedDropdownMenuAnchorType
-import androidx.compose.material3.ExposedDropdownMenuBox
-import androidx.compose.material3.ExposedDropdownMenuDefaults
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -44,7 +39,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
 import com.lensen.one.data.MemberBrief
 import com.lensen.one.data.MemberInfo
@@ -60,6 +54,7 @@ import com.lensen.one.ui.DateUtil
 import com.lensen.one.ui.DiscardConfirmDialog
 import com.lensen.one.ui.DropdownField
 import com.lensen.one.ui.FieldError
+import com.lensen.one.ui.PersonCombo
 import com.lensen.one.ui.TimeField
 import com.lensen.one.ui.loadOr
 import com.lensen.one.ui.safeCall
@@ -235,7 +230,8 @@ private fun FormBody(content: @Composable () -> Unit) {
  *   这笔账自动归属提交人的账号，还款日期由管理员审批时填写
  * - 管理员（记一笔）：关联人（选已有账号或直接手写）+ 渠道 + 金额 + 转账日期 + 还款日期
  *   （+ 选填的还款提醒，平时收着）+ 材料（选填）→ 直接保存
- * 账目只到天：转账、还款都不选几点几分（服务端存的是带时刻的时间，时刻在内部取一个合理的值，表单里不露出来）
+ * 账目只到天：转账、还款都不选几点几分（服务端存的是带时刻的时间，时刻在内部取一个合理的值，表单里不露出来）。
+ * 先在日历上点了格子再进来，转账日期默认就是那一天
  * 校验是行内的：一次把所有没填对的字段标红，顺序和表单从上到下一致；材料在校验通过之后才上传。
  */
 @Composable
@@ -247,6 +243,8 @@ fun AddBillScreen(
     setBusy: (Boolean) -> Unit,
     showMessage: (String) -> Unit,
     onSessionExpired: () -> Unit,
+    /** 转账日期的默认值：先在日历上点了格子再进来，就是那一天的；没传就是今天 */
+    initialDate: LocalDate? = null,
 ) {
     val isAdmin = member.role == "ADMIN"
     var channels by remember { mutableStateOf<List<PresetView>>(emptyList()) }
@@ -256,11 +254,12 @@ fun AddBillScreen(
     var imageBytes by remember { mutableStateOf<ByteArray?>(null) }
     var imageName by remember { mutableStateOf<String?>(null) }
     var imageMime by remember { mutableStateOf<String?>(null) }
-    // 转账日期默认今天。服务端要的是带时刻的时间，而账目只到天：时刻取打开表单时的钟点
-    // （不取固定的中午：早上记今天的账就成了「未来时间」，到点提醒会被触发）。表单里不露出来
+    // 转账日期默认今天（或日历上选中的那一天）。服务端要的是带时刻的时间，而账目只到天：
+    // 时刻取打开表单时的钟点（不取固定的中午：早上记今天的账就成了「未来时间」，到点提醒会被触发）。表单里不露出来
+    val defaultDate = initialDate ?: DateUtil.today()
     val initHour = remember { currentHour() }
     val initMinute = remember { currentMinute() }
-    var occurDate by remember { mutableStateOf(DateUtil.today()) }
+    var occurDate by remember { mutableStateOf(defaultDate) }
     // 管理员专用：关联人 + 还款日期
     var personText by remember { mutableStateOf("") }
     var relatedMemberId by remember { mutableStateOf<Long?>(null) }
@@ -310,7 +309,7 @@ fun AddBillScreen(
     val errors = listOfNotNull(if (isAdmin) personError else null, channelError, amountError, repayError, remindError)
 
     val dirty = personText.isNotEmpty() || relatedMemberId != null || channelId != null || amountText.isNotEmpty() ||
-        imageBytes != null || occurDate != DateUtil.today() || repayDate != null || remindOn
+        imageBytes != null || occurDate != defaultDate || repayDate != null || remindOn
 
     /** 提醒时间回到「跟随还款时间」 */
     fun syncRemind() {
@@ -470,69 +469,12 @@ fun AddBillScreen(
     DiscardConfirmDialog(show = showDiscard, onStay = { showDiscard = false }, onDiscard = onClose, what = "这笔账")
 }
 
-/** 关联人：可选已有账号，也可直接手写姓名；输入时按昵称/用户名过滤 */
-@OptIn(ExperimentalMaterial3Api::class)
-@Composable
-private fun PersonCombo(
-    accounts: List<MemberBrief>,
-    text: String,
-    selectedId: Long?,
-    expanded: Boolean,
-    error: String? = null,
-    onTextChange: (String) -> Unit,
-    onExpandedChange: (Boolean) -> Unit,
-    onSelect: (MemberBrief) -> Unit,
-) {
-    val keyword = text.trim()
-    val matches = accounts.filter {
-        keyword.isEmpty() || it.displayName.contains(keyword, ignoreCase = true) || it.username.contains(keyword, ignoreCase = true)
-    }
-    // 没有匹配的账号时不弹菜单，输入的姓名会作为手写关联人
-    val menuExpanded = expanded && matches.isNotEmpty()
-    ExposedDropdownMenuBox(
-        expanded = menuExpanded,
-        onExpandedChange = onExpandedChange,
-        modifier = Modifier.fillMaxWidth(),
-    ) {
-        OutlinedTextField(
-            value = text,
-            onValueChange = onTextChange,
-            label = { Text("关联人") },
-            placeholder = { Text("选择账号，或直接输入姓名") },
-            singleLine = true,
-            isError = !error.isNullOrBlank(),
-            supportingText = { if (!error.isNullOrBlank()) Text(error) },
-            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Next),
-            trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(expanded = menuExpanded) },
-            colors = ExposedDropdownMenuDefaults.outlinedTextFieldColors(),
-            modifier = Modifier
-                .menuAnchor(ExposedDropdownMenuAnchorType.PrimaryEditable)
-                .fillMaxWidth(),
-        )
-        ExposedDropdownMenu(
-            expanded = menuExpanded,
-            onDismissRequest = { onExpandedChange(false) },
-        ) {
-            matches.forEach { m ->
-                DropdownMenuItem(
-                    text = {
-                        Column {
-                            Text(m.displayName)
-                            Text(m.username, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        }
-                    },
-                    onClick = { onSelect(m) },
-                )
-            }
-        }
-    }
-}
-
 private val RepeatOptions = listOf("NONE" to "不重复", "DAILY" to "每天", "WEEKLY" to "每周", "MONTHLY" to "每月", "YEARLY" to "每年")
 
 /**
  * 记待办 / 编辑待办（existing 非空 = 编辑）。仅自己可见，永久保存。
  * 默认只露出最常用的：名称、描述、开始时间、重复；结束时间 / 提醒 / 备注收在「更多选项」里（编辑时这些有值才默认展开）。
+ * 先在日历上点了格子再进来，开始日期默认就是那一天。
  */
 @Composable
 fun AddTodoScreen(
@@ -543,13 +485,17 @@ fun AddTodoScreen(
     showMessage: (String) -> Unit,
     onSessionExpired: () -> Unit,
     existing: RecordView? = null,
+    /** 新建时开始日期的默认值：先在日历上点了格子再进来，就是那一天的；没传就是今天 */
+    initialDate: LocalDate? = null,
 ) {
     val initHour = remember { currentHour() }
     val initMinute = remember { currentMinute() }
     var title by remember { mutableStateOf(existing?.title ?: "") }
     var description by remember { mutableStateOf(existing?.remark ?: "") }
-    // 开始时间默认当前时刻（写死 09:00 的话过了早上九点就存不了）
-    var startDate by remember { mutableStateOf(existing?.occurAt?.let { DateUtil.dateOf(it) } ?: DateUtil.today()) }
+    // 开始时间默认当前时刻（写死 09:00 的话过了早上九点就存不了）；在日历上先点了格子就是那一天的这个时刻
+    var startDate by remember {
+        mutableStateOf(existing?.occurAt?.let { DateUtil.dateOf(it) } ?: initialDate ?: DateUtil.today())
+    }
     var startHour by remember { mutableIntStateOf(existing?.occurAt?.substring(11, 13)?.toIntOrNull() ?: initHour) }
     var startMinute by remember { mutableIntStateOf(existing?.occurAt?.substring(14, 16)?.toIntOrNull() ?: initMinute) }
     var endDate by remember { mutableStateOf(existing?.endAt?.let { DateUtil.dateOf(it) }) }
@@ -603,7 +549,7 @@ fun AddTodoScreen(
     // 有没有没保存的改动：新建看是不是碰过任何一项，编辑看和原来比有没有变
     val dirty = if (existing == null) {
         title.isNotEmpty() || description.isNotEmpty() || repeat != "NONE" ||
-            startDate != DateUtil.today() || startHour != initHour || startMinute != initMinute ||
+            startDate != (initialDate ?: DateUtil.today()) || startHour != initHour || startMinute != initMinute ||
             endDate != null || note.isNotEmpty() || !remindOn
     } else {
         title.trim() != (existing.title ?: "") || description.trim() != (existing.remark ?: "") || repeat != existing.repeat ||

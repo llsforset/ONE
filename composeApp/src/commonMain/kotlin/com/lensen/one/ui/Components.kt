@@ -37,6 +37,7 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.ExposedDropdownMenuAnchorType
 import androidx.compose.material3.ExposedDropdownMenuBox
 import androidx.compose.material3.ExposedDropdownMenuDefaults
@@ -71,6 +72,7 @@ import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.unit.dp
 import com.lensen.one.data.ApiException
 import com.lensen.one.data.AppLog
+import com.lensen.one.data.MemberBrief
 import com.lensen.one.data.RecordView
 import com.lensen.one.data.SessionExpiredException
 import kotlinx.coroutines.CancellationException
@@ -456,7 +458,7 @@ private fun Modifier.clickableIf(onClick: (() -> Unit)?): Modifier =
 /**
  * 账单卡片：标签=账单+渠道；右侧=状态徽章 + 审批状态 + 金额，状态按钮固定在卡片右下角。
  * 一笔账有两个条目，一张卡只带其中一个的状态、只出一个按钮：
- * - 转账日条目（repayment=false）带结算状态：未结算红 / 已结算绿，「标记已结 / 取消已结」
+ * - 转账日条目（repayment=false）带结算状态：未结算紫 / 已结算绿，「标记已结 / 取消已结」
  * - 还款日条目（repayment=true，标签「还款」，第一行是还款日期）带还款状态：未还款红 / 已还款绿，「标记已还 / 取消已还」
  * 日历里转账与还款同一天的账也是两张卡；审核页的卡片是转账日条目，总览「当前未还」里的是还款日条目。
  */
@@ -475,7 +477,7 @@ fun RecordCard(
 ) {
     val repaid = record.repayment == "REPAID"
     // 「还款」标签跟还款状态走：没还红、已还绿
-    val repayColor = if (repaid) OnePalette.colors.billSettled else OnePalette.colors.billUnsettled
+    val repayColor = if (repaid) OnePalette.colors.billSettled else OnePalette.colors.billUnpaid
     val muted = MaterialTheme.colorScheme.onSurfaceVariant
     Surface(
         shape = RoundedCornerShape(12.dp),
@@ -572,6 +574,192 @@ private fun StatusAction(done: Boolean, todoLabel: String, doneLabel: String, on
         ) {
             Icon(Icons.Outlined.Check, contentDescription = null, modifier = Modifier.size(14.dp))
             Text(todoLabel, style = MaterialTheme.typography.labelMedium)
+        }
+    }
+}
+
+/**
+ * 合并后的账单卡：同一天、同一个关联人的账单在日历的「详情条目」里合成一张，金额相加。
+ * 一张卡里只有转账日的账单，或者只有还款日的账单（repayment），所以只有一个状态、一个按钮：
+ * 点状态按钮，里面所有账单的状态一起变。点卡片本身是展开，看里面是哪几笔，每一笔可以点开它自己的详情。
+ */
+@Composable
+fun MergedBillCard(
+    /** 同一个人、同一天的账单；repayment=true 时是它们还款日落在这一天的那些 */
+    records: List<RecordView>,
+    repayment: Boolean,
+    expanded: Boolean,
+    onToggleExpand: () -> Unit,
+    onOpenRecord: (RecordView) -> Unit,
+    /** 点一下切换里面所有账单的状态（只有管理员、已审核的账单才传；成员端没有这个按钮） */
+    onToggle: (() -> Unit)? = null,
+) {
+    val first = records.first()
+    val muted = MaterialTheme.colorScheme.onSurfaceVariant
+    fun isDone(r: RecordView) = if (repayment) r.repayment == "REPAID" else r.settlement == "SETTLED"
+    val doneCount = records.count { isDone(it) }
+    val allDone = doneCount == records.size
+    // 「还款」标签跟还款状态走：没还红、已还绿；合并后只要有一笔没还就算没还
+    val tagColor = if (repayment && allDone) OnePalette.colors.billSettled else if (repayment) OnePalette.colors.billUnpaid else MaterialTheme.colorScheme.primary
+    val channels = records.map { it.channelName }.filter { it.isNotBlank() && it != "-" }.distinct()
+    val totalCents = records.sumOf { (it.amount * 100).roundToLong() }
+    val repayDates = records.mapNotNull { it.repayAt?.take(10) }.distinct()
+
+    Surface(shape = RoundedCornerShape(12.dp), tonalElevation = 1.dp, modifier = Modifier.fillMaxWidth().clickable(onClick = onToggleExpand)) {
+        Column(Modifier.padding(12.dp)) {
+            // 右边一栏撑满卡片高度，状态按钮才能贴在右下角
+            Row(modifier = Modifier.fillMaxWidth().height(IntrinsicSize.Min), verticalAlignment = Alignment.Top) {
+                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        TypeBadge(first.type)
+                        if (repayment) TagText("还款", tagColor)
+                        channels.forEach { TagText(it, MaterialTheme.colorScheme.primary) }
+                    }
+                    Text(text = first.personName, style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium)
+                    val day = (if (repayment) first.repayAt else first.occurAt)?.take(10) ?: ""
+                    Text(
+                        text = "共 ${records.size} 笔 · ${if (repayment) "还款" else "转账"} $day",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = muted,
+                    )
+                    // 转账卡上的还款日期只是信息；合并的几笔还款日不一样时说一声
+                    if (!repayment && repayDates.isNotEmpty()) {
+                        Text(
+                            text = if (repayDates.size == 1) "还款 ${repayDates[0]}" else "还款日期不一",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = muted,
+                        )
+                    }
+                    Text(
+                        text = if (expanded) "收起" else "点开看是哪几笔",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.primary,
+                    )
+                }
+                Column(
+                    modifier = Modifier.fillMaxHeight(),
+                    horizontalAlignment = Alignment.End,
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
+                        // 几笔状态不一样：说清楚几笔完成了，不冒充「全部完成」
+                        if (doneCount in 1 until records.size) {
+                            val color = if (repayment) OnePalette.colors.billUnpaid else OnePalette.colors.billUnsettled
+                            val label = if (repayment) "已还 $doneCount/${records.size}" else "已结 $doneCount/${records.size}"
+                            Surface(color = color.copy(alpha = 0.12f), shape = RoundedCornerShape(6.dp)) {
+                                Text(
+                                    label,
+                                    color = color,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                                )
+                            }
+                        } else if (repayment) {
+                            RepaymentBadge(if (allDone) "REPAID" else records.first().repayment)
+                        } else {
+                            SettlementBadge(if (allDone) "SETTLED" else records.first().settlement)
+                        }
+                        StatusBadge(first.status)
+                    }
+                    Text(text = "¥${formatMoney(totalCents / 100.0)}", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                    if (onToggle != null) {
+                        Spacer(Modifier.weight(1f))
+                        StatusAction(
+                            done = allDone,
+                            todoLabel = if (repayment) "全部标记已还" else "全部标记已结",
+                            doneLabel = if (repayment) "取消已还" else "取消已结",
+                            onClick = onToggle,
+                        )
+                    }
+                }
+            }
+
+            // 展开后列出里面是哪几笔，每一笔点开它自己的条目详情
+            if (expanded) {
+                HorizontalDivider(modifier = Modifier.padding(vertical = 8.dp))
+                records.forEach { r ->
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(8.dp))
+                            .clickable { onOpenRecord(r) }
+                            .padding(horizontal = 4.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            Text(r.channelName, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
+                            val when_ = (if (repayment) r.repayAt else r.occurAt)?.take(10) ?: ""
+                            Text(
+                                text = "${if (repayment) "还款" else "转账"} $when_" + if (r.imagePath != null) " · 有材料" else "",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = muted,
+                            )
+                        }
+                        if (repayment) RepaymentBadge(r.repayment) else SettlementBadge(r.settlement)
+                        Spacer(Modifier.size(8.dp))
+                        Text(text = "¥${formatMoney(r.amount)}", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold)
+                        Icon(Icons.Outlined.ChevronRight, contentDescription = null, modifier = Modifier.size(18.dp), tint = muted)
+                    }
+                }
+            }
+        }
+    }
+}
+
+/** 关联人：可选已有账号，也可直接手写姓名；输入时按昵称/用户名过滤（记一笔、条目详情共用） */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun PersonCombo(
+    accounts: List<MemberBrief>,
+    text: String,
+    selectedId: Long?,
+    expanded: Boolean,
+    error: String? = null,
+    onTextChange: (String) -> Unit,
+    onExpandedChange: (Boolean) -> Unit,
+    onSelect: (MemberBrief) -> Unit,
+) {
+    val keyword = text.trim()
+    val matches = accounts.filter {
+        keyword.isEmpty() || it.displayName.contains(keyword, ignoreCase = true) || it.username.contains(keyword, ignoreCase = true)
+    }
+    // 没有匹配的账号时不弹菜单，输入的姓名会作为手写关联人
+    val menuExpanded = expanded && matches.isNotEmpty()
+    ExposedDropdownMenuBox(
+        expanded = menuExpanded,
+        onExpandedChange = onExpandedChange,
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        OutlinedTextField(
+            value = text,
+            onValueChange = onTextChange,
+            label = { Text("关联人") },
+            placeholder = { Text("选择账号，或直接输入姓名") },
+            singleLine = true,
+            isError = !error.isNullOrBlank(),
+            supportingText = { if (!error.isNullOrBlank()) Text(error) },
+            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Next),
+            trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(expanded = menuExpanded) },
+            colors = ExposedDropdownMenuDefaults.outlinedTextFieldColors(),
+            modifier = Modifier
+                .menuAnchor(ExposedDropdownMenuAnchorType.PrimaryEditable)
+                .fillMaxWidth(),
+        )
+        ExposedDropdownMenu(
+            expanded = menuExpanded,
+            onDismissRequest = { onExpandedChange(false) },
+        ) {
+            matches.forEach { m ->
+                DropdownMenuItem(
+                    text = {
+                        Column {
+                            Text(m.displayName)
+                            Text(m.username, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                    },
+                    onClick = { onSelect(m) },
+                )
+            }
         }
     }
 }
@@ -685,7 +873,7 @@ fun SettlementBadge(settlement: String?) {
 fun RepaymentBadge(repayment: String?) {
     val (text, color) = when (repayment) {
         "REPAID" -> "已还款" to OnePalette.colors.billSettled
-        "UNPAID" -> "未还款" to OnePalette.colors.billUnsettled
+        "UNPAID" -> "未还款" to OnePalette.colors.billUnpaid
         else -> return
     }
     Surface(color = color.copy(alpha = 0.12f), shape = RoundedCornerShape(6.dp)) {

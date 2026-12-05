@@ -14,5 +14,8 @@ class PushStreamController(private val push: RealtimePushService) {
 
     /** 长连接（SSE）：登录后由 App 建立并一直开着，服务端有新消息 / 提醒时从这里推下来 */
     @GetMapping("/stream", produces = [MediaType.TEXT_EVENT_STREAM_VALUE])
-    fun stream(): SseEmitter = push.open(SecurityUtils.memberId())
+    fun stream(): SseEmitter {
+        val me = SecurityUtils.principal()
+        return push.open(me.memberId, me.tenantId, me.role == "ADMIN")
+    }
 }

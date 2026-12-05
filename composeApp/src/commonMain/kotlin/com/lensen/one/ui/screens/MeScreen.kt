@@ -18,9 +18,11 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.ChevronRight
 import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.Person
+import androidx.compose.material.icons.outlined.Remove
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
@@ -28,6 +30,7 @@ import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedIconButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Surface
@@ -46,6 +49,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -56,6 +60,7 @@ import com.lensen.one.data.MemberInfo
 import com.lensen.one.data.OneRepository
 import com.lensen.one.data.RetentionView
 import com.lensen.one.ui.FieldError
+import com.lensen.one.ui.FontScale
 import com.lensen.one.ui.NotificationSettingItem
 import com.lensen.one.ui.PasswordField
 import com.lensen.one.ui.PlainNextKeyboard
@@ -270,7 +275,7 @@ fun SettingsRow(text: String, onClick: () -> Unit) {
 }
 
 /**
- * 设置页：所有账号有 外观（跟随系统 / 浅色 / 深色）/ 版本更新 / 退出登录；
+ * 设置页：所有账号有 外观（跟随系统 / 浅色 / 深色）/ 字体大小（只存本机）/ 版本更新 / 退出登录；
  * 管理员另外有 用户管理 / 审核分配 / 账目保留期（对普通成员完全不可见）。
  * 改角色、指派审核人、改保留期都要先确认：改角色后对方要重新登录，保留期关系到会不会删账。
  * 用户管理与审核分配列出全员，可按用户名 / 昵称搜索。
@@ -287,6 +292,9 @@ fun SettingsScreen(
     onLogout: () -> Unit,
     onChanged: () -> Unit,
     onThemeChanged: (String) -> Unit = {},
+    /** 字体大小（只存本机）：见 FontScale */
+    fontScale: Float = FontScale.DEFAULT,
+    onFontScaleChanged: (Float) -> Unit = {},
 ) {
     val isAdmin = member.role == "ADMIN"
     var members by remember { mutableStateOf<List<MemberBrief>>(emptyList()) }
@@ -362,6 +370,38 @@ fun SettingsScreen(
                     Spacer(Modifier.height(4.dp))
                     Text(
                         "「跟随系统」时和手机系统的深浅色保持一致",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                HorizontalDivider(modifier = Modifier.padding(horizontal = 16.dp))
+            }
+            // 字体大小：标准两边各两档；存在本机，只改自己这台设备上的显示
+            item {
+                Column(Modifier.padding(horizontal = 16.dp, vertical = 4.dp)) {
+                    Text("字体大小", style = MaterialTheme.typography.bodyLarge)
+                    Spacer(Modifier.height(6.dp))
+                    val index = FontScale.indexOf(fontScale)
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        OutlinedIconButton(
+                            onClick = { onFontScaleChanged(FontScale.STEPS[index - 1]) },
+                            enabled = index > 0,
+                        ) { Icon(Icons.Outlined.Remove, contentDescription = "调小") }
+                        Text(
+                            FontScale.LABELS[index],
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.Bold,
+                            textAlign = TextAlign.Center,
+                            modifier = Modifier.weight(1f),
+                        )
+                        OutlinedIconButton(
+                            onClick = { onFontScaleChanged(FontScale.STEPS[index + 1]) },
+                            enabled = index < FontScale.STEPS.lastIndex,
+                        ) { Icon(Icons.Outlined.Add, contentDescription = "调大") }
+                    }
+                    Spacer(Modifier.height(4.dp))
+                    Text(
+                        "只影响这台设备上的显示，别人看到的字号不会变",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )

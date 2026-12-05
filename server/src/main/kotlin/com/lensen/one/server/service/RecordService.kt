@@ -149,6 +149,8 @@ class RecordService(
 
         // 成员提交待审核 → 通知对应的审核管理员（未指派则通知全部管理员）
         if (record.status == RecordStatus.PENDING) notifyReviewers(record)
+        // 其他人的 App 马上能看到这条新记录
+        syncChanged(record)
 
         return toView(record, now)
     }
@@ -217,6 +219,7 @@ class RecordService(
             cleared.forEach { wrap.set(it, null) }
             recordMapper.update(null, wrap)
         }
+        syncChanged(record)
         return toView(record, now)
     }
 
@@ -235,6 +238,7 @@ class RecordService(
         if (done) dates += day.toString() else dates -= day.toString()
         record.doneDates = dates.sorted().joinToString(",")
         recordMapper.updateById(record)
+        syncChanged(record)
         return toView(record, now())
     }
 
@@ -277,6 +281,8 @@ class RecordService(
         record.repayRemindAt = req.repayRemindAt
         record.remindAt = if (occurAt.isAfter(now)) (req.remindAt ?: occurAt) else null
         recordMapper.updateById(record)
+        // 提交人那边「我的提交」马上更新
+        syncChanged(record)
         return toView(record, now)
     }
 
@@ -291,6 +297,7 @@ class RecordService(
         record.status = RecordStatus.REJECTED
         record.rejectReason = reason.trim().take(255)
         recordMapper.updateById(record)
+        syncChanged(record)
         return toView(record, LocalDateTime.now())
     }
 
@@ -308,11 +315,13 @@ class RecordService(
         record.settlement = if (settled) Settlement.SETTLED else Settlement.UNSETTLED
         record.repayment = if (settled) Repayment.REPAID else Repayment.UNPAID
         recordMapper.updateById(record)
+        syncChanged(record)
         return toView(record, now())
     }
 
     /**
-     * 管理员修改已审核账单（账目详情页）：渠道、金额、转账/还款时间、结算状态、材料，不传的保持不变。
+     * 管理员修改已审核账单（账目详情页）：渠道、金额、转账/还款时间、结算状态、还款状态、材料、关联人，不传的保持不变。
+     * 改关联人时这个人物名下的所有账单一起改（见 [changePerson]）。
      * 时间改动后重算提醒：默认跟随转账时间的提醒一起挪，已经过去的时间点不再提醒。
      */
     @Transactional
@@ -352,6 +361,9 @@ class RecordService(
         if (newImage != null && newImage != record.imagePath && !Files.exists(fileStorageService.open(newImage))) {
             throw ApiException(ErrorCode.BAD_REQUEST, "材料不存在，请重新上传")
         }
+
+        // 改关联人：这笔账所在人物名下的账单一起挪到新的人物下
+        val personMembers = changePerson(record, req)
 
         req.channelId?.let { record.channelId = requireChannel(it).id }
         req.amount?.let { record.amount = it }
@@ -409,6 +421,7 @@ class RecordService(
             if (repayRemindCleared) wrap.set("repay_remind_at", null)
             recordMapper.update(null, wrap)
         }
+        syncChanged(record, personMembers)
         return toView(record, now)
     }
 
@@ -580,9 +593,61 @@ class RecordService(
         }
         recordMapper.deleteById(id)
         record.imagePath?.let { fileStorageService.delete(it) }
+        syncChanged(record)
     }
 
     // ---------- 内部实现 ----------
+
+    /**
+     * 账单 / 待办改动之后：让相关的人的 App 马上重新拉数据（实时同步）。
+     * 账单发给同租户在线的管理员，加上这笔账名下的成员和提交它的人；待办只有创建者自己看得到，只通知他自己（别的设备上同步）。
+     * extraMembers 是改动中「被换掉」的那一方（比如账单从某个账号的人物下挪走了）。
+     * 在事务里就等提交之后再发：对方收到通知就来拉数据，提交前发的话还拉不到
+     */
+    private fun syncChanged(record: Record, extraMembers: List<Long> = emptyList()) {
+        val tenantId = SecurityUtils.principal().tenantId
+        val isTodo = record.type == RecordType.TODO
+        val personMember = record.personId?.let { id -> personMapper.selectById(id)?.memberId }
+        val related = (listOfNotNull(record.memberId, personMember) + extraMembers).distinct()
+        pushAfterCommit { pushService.recordsChanged(tenantId, related, includeAdmins = !isTodo) }
+    }
+
+    /**
+     * 改关联人（管理员）：选了账号就挂到那个账号的人物下；手写了姓名就挂到同名人物下（没有则新建）。
+     * 改的是「这个人物名下的所有账单」，不只是当前这一笔——同一个人的账要一起走，不然同一个人会被拆成两份。
+     * 手写人物改成一个新的姓名时直接给人物改名（人物还是原来那条）；账号人物的显示名来自账号，改不了名字，
+     * 只能把账单挪到新建的手写人物下。
+     * 返回受影响的账号（原人物的、新人物的），用来通知他们的 App 刷新。
+     */
+    private fun changePerson(record: Record, req: RecordUpdateRequest): List<Long> {
+        val useAccount = req.relatedMemberId != null
+        val typedName = req.personName?.trim().orEmpty()
+        if (!useAccount && typedName.isEmpty()) return emptyList()
+        val source = record.personId?.let { personMapper.selectById(it) }
+        val target: Person = when {
+            useAccount -> accountPerson(req.relatedMemberId!!)
+            else -> {
+                val existing = personMapper.selectOne(QueryWrapper<Person>().eq("name", typedName))
+                when {
+                    existing != null -> existing
+                    source != null && source.memberId == null -> {
+                        source.name = typedName
+                        personMapper.updateById(source)
+                        return listOfNotNull(source.memberId)
+                    }
+                    // 这笔账原来挂在某个账号的人物下：账号人物改不了名字，账单挪到新建的手写人物下
+                    else -> manualPerson(typedName)
+                }
+            }
+        }
+        if (target.id == record.personId) return emptyList()
+        // 这个人物名下的所有账单一起挪到新的人物下
+        record.personId?.let { old ->
+            recordMapper.update(null, UpdateWrapper<Record>().eq("person_id", old).set("person_id", target.id))
+        }
+        record.personId = target.id
+        return listOfNotNull(source?.memberId, target.memberId)
+    }
 
     private fun now(): LocalDateTime = LocalDateTime.now()
 
@@ -747,6 +812,12 @@ class RecordService(
             .filterNotNull().distinct()
         val memberNames = if (memberIds.isEmpty()) emptyMap() else memberMapper.selectBatchIds(memberIds)
             .associate { it.id!! to it.displayName }
+        // 每个人物名下一共几笔账单：改关联人时它们会一起改，界面据此先说清楚
+        val personCounts = if (personIds.isEmpty()) emptyMap() else recordMapper.selectMaps(
+            QueryWrapper<Record>().select("person_id AS pid, COUNT(*) AS cnt").`in`("person_id", personIds).groupBy("person_id")
+        ).mapNotNull { row ->
+            (row["pid"] as? Number)?.toLong()?.let { it to ((row["cnt"] as? Number)?.toInt() ?: 0) }
+        }.toMap()
         // 还款时间和两个状态（结算、还款）都只给管理员：成员端不展示还款日，也不展示状态
         val showRepay = SecurityUtils.isAdmin()
         fun personName(personId: Long?): String {
@@ -763,6 +834,8 @@ class RecordService(
                 repayment = if (showRepay) r.repayment?.name else null,
                 personId = r.personId,
                 personName = personName(r.personId),
+                personMemberId = r.personId?.let { personById[it]?.memberId },
+                personRecordCount = r.personId?.let { personCounts[it] } ?: 0,
                 channelId = r.channelId,
                 channelName = r.channelId?.let { channelNames[it] } ?: "-",
                 amount = r.amount,

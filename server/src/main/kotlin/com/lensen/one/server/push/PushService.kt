@@ -14,6 +14,12 @@ import org.springframework.transaction.support.TransactionSynchronizationManager
  */
 interface PushService {
     fun sendToMember(member: Member, title: String, content: String, clickData: Map<String, String> = emptyMap()): Boolean
+
+    /**
+     * 账单 / 待办有变动（实时同步）：让相关的人的 App 马上重新拉数据，不弹系统通知。
+     * 发给这个租户在线的管理员（includeAdmins 时）和 memberIds 里的账号；待办只有创建者自己看得到，不惊动别人。
+     */
+    fun recordsChanged(tenantId: Long, memberIds: Collection<Long> = emptyList(), includeAdmins: Boolean = true)
 }
 
 /**

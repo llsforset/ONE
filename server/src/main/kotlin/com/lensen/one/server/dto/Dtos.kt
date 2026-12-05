@@ -39,12 +39,21 @@ data class RefreshRequest(
     @field:NotBlank val refreshToken: String,
 )
 
-/** 顺着长连接推给 App 的一条通知；conversationId 非空时点通知直接进到那个会话 */
+/**
+ * 顺着长连接推给 App 的一条通知；conversationId 非空时点通知直接进到那个会话。
+ * type=records 是「账单 / 待办有变动」的信号：App 只重新拉数据，不弹系统通知。
+ */
 data class PushNotice(
     val title: String,
     val content: String,
     val conversationId: String? = null,
-)
+    val type: String = TYPE_MESSAGE,
+) {
+    companion object {
+        const val TYPE_MESSAGE = "message"
+        const val TYPE_RECORDS = "records"
+    }
+}
 
 data class TokenResponse(
     val accessToken: String,
@@ -161,6 +170,10 @@ data class RecordUpdateRequest(
     /** 新材料（先走 /api/uploads 拿到存储路径）；不能与 removeImage 同时提交 */
     val imagePath: String? = null,
     val removeImage: Boolean = false,
+    /** 改关联人：挂到这个账号的人物下（带下面的 personName 时以账号为准）。改的是这个人物名下的所有账单，见 RecordService.changePerson */
+    val relatedMemberId: Long? = null,
+    /** 改关联人：手写姓名，挂到同名人物下（没有则新建） */
+    @field:Size(max = 64) val personName: String? = null,
 )
 
 data class RecordView(
@@ -174,6 +187,10 @@ data class RecordView(
     val repayment: String? = null,
     val personId: Long?,
     val personName: String,
+    /** 这个人物对应的账号；手写的关联人为 null */
+    val personMemberId: Long? = null,
+    /** 这个人物名下一共有几笔账单（改关联人时它们会一起改，界面据此先说清楚） */
+    val personRecordCount: Int = 0,
     val channelId: Long?,
     val channelName: String,
     val amount: BigDecimal,

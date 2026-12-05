@@ -69,6 +69,7 @@ import com.lensen.one.ui.BackHandler
 import com.lensen.one.ui.DateUtil
 import com.lensen.one.ui.expandRecurring
 import com.lensen.one.ui.OnePalette
+import com.lensen.one.ui.MergedBillCard
 import com.lensen.one.ui.RecordCard
 import com.lensen.one.ui.TodoCard
 import com.lensen.one.ui.formatMoney
@@ -81,10 +82,13 @@ import kotlinx.datetime.minus
 import kotlinx.datetime.plus
 import kotlin.math.abs
 
-// 事件颜色：转账日的条看结算状态（未结算红 / 已结算绿），还款日的条看还款状态（未还款红 / 已还款绿），
-// 两个状态各管各的。成员端拿不到状态和还款时间：只有转账条，而且是中性灰蓝。待办横条=紫
+// 事件颜色：转账日的条看结算状态（未结算紫 / 已结算绿），还款日的条看还款状态（未还款红 / 已还款绿），
+// 两个状态各管各的，没完成的用紫、红两种颜色区分。成员端拿不到状态和还款时间：只有转账条，而且是中性灰蓝。待办横条=紫
 @Composable
 private fun colorBillUnsettled() = OnePalette.colors.billUnsettled
+
+@Composable
+private fun colorBillUnpaid() = OnePalette.colors.billUnpaid
 
 @Composable
 private fun colorBillSettled() = OnePalette.colors.billSettled
@@ -152,11 +156,13 @@ private fun rowHeightFor(lanes: Int): Dp =
 /**
  * 日历（苹果日历式）：事件横条直接画在行画布上。
  * - 账单：转账日与还款日各一条，同一天合并成一条，条上一律只显示金额（文字只留给待办）。
- *   转账日的条按结算状态着色（未结算红 / 已结算绿），还款日的条按还款状态着色（未还款红 / 已还款绿），
+ *   同一天、同一个关联人的账单再合成一条，金额相加（合并只是为了看着省事，底下的记录还是各管各的）。
+ *   转账日的条按结算状态着色（未结算紫 / 已结算绿），还款日的条按还款状态着色（未还款红 / 已还款绿），
  *   两个状态相互独立。成员端不展示还款日和状态，只看得到中性灰蓝的转账条
  * - 待办：紫色横条显示名称；跨天待办连成一条直线；重复待办按规则在每一天各出一次，完成了的那一次变淡
  * - 事件按天找空位逐行紧挨堆叠，不留空行
- * - 点格子查看下方「详情条目」；点条目打开条目详情；还款日卡片上可以直接「标记已结」；
+ * - 点格子查看下方「详情条目」；点条目打开条目详情；卡片上可以直接「标记已结 / 已还」，
+ *   合并的卡片（MergedBillCard）点状态按钮里面所有账单一起变；
  *   底部固定操作条双入口：记待办 / 记一笔（不悬浮、不压卡片）；顶部「账目总览」看本月与按人的统计
  * - 按住往上滑（在月历上或在下面的详情列表上都行）：月历收缩成一行，只留选中的那一天所在的那一周
  *   （默认选中的是今天），下面的详情跟着顶上来、照常滚动；这个状态下在月历上按住往下滑就复原
@@ -168,8 +174,9 @@ fun CalendarScreen(
     setBusy: (Boolean) -> Unit,
     showMessage: (String) -> Unit,
     onSessionExpired: () -> Unit,
-    onAddBill: () -> Unit,
-    onAddTodo: () -> Unit,
+    /** 传当前选中的日期：先点格子再记，表单的日期直接就是那一天的 */
+    onAddBill: (LocalDate) -> Unit,
+    onAddTodo: (LocalDate) -> Unit,
     isAdmin: Boolean = false,
     ownPersonId: Long? = null,
     /** date = 待办「哪一天的那一次」（重复待办点开的是某一次，不是整串的第一天）；账单传 null */
@@ -185,6 +192,8 @@ fun CalendarScreen(
     var listExpanded by remember { mutableStateOf(false) }
     /** 月历收缩成一行（选中日期所在的那一周）：给下面的详情腾地方 */
     var collapsed by remember { mutableStateOf(false) }
+    /** 详情条目里展开着的那张合并卡片（一次只展开一张） */
+    var expandedKey by remember { mutableStateOf<String?>(null) }
     val scope = rememberCoroutineScope()
 
     LaunchedEffect(month, refreshTick) {
@@ -194,6 +203,8 @@ fun CalendarScreen(
     }
     // 切月回到月历
     LaunchedEffect(month) { listExpanded = false }
+    // 换了一天，上一张展开的卡片收起来
+    LaunchedEffect(selected) { expandedKey = null }
 
     if (showOverview) {
         BillOverviewScreen(
@@ -211,31 +222,38 @@ fun CalendarScreen(
             onChanged = onChanged,
             // 总览里一张卡是一整笔账，点开看转账日条目
             onOpenRecord = { onOpenRecord(it, BillEntry.TRANSFER, null) },
-            onAddBill = onAddBill,
+            onAddBill = { onAddBill(selected) },
         )
         return
     }
 
-    /** 转账日条目上直接切换结算状态（只有管理员、已审核的账单才给这个按钮）；还款状态不受影响 */
-    fun toggleSettled(record: RecordView) {
-        val target = record.settlement != "SETTLED"
+    /**
+     * 转账日条目上直接切换结算状态（只有管理员、已审核的账单才给这个按钮）；还款状态不受影响。
+     * 合并的卡片传里面所有的账单：只要有一笔没结算就全部标成已结，全都结算了就全部改回未结算
+     */
+    fun toggleSettled(items: List<RecordView>) {
+        val target = items.any { it.settlement != "SETTLED" }
         scope.launch {
             safeCall(setBusy, showMessage, onSessionExpired) {
-                val updated = repo.setSettled(record, target)
-                records = records.map { if (it.id == updated.id) updated else it }
+                items.forEach { r ->
+                    val updated = repo.setSettled(r, target)
+                    records = records.map { if (it.id == updated.id) updated else it }
+                }
                 showMessage(if (target) "已标记结清" else "已改回未结算")
                 onChanged()
             }
         }
     }
 
-    /** 还款日条目上直接切换还款状态；结算状态不受影响 */
-    fun toggleRepaid(record: RecordView) {
-        val target = record.repayment != "REPAID"
+    /** 还款日条目上直接切换还款状态；结算状态不受影响。合并的卡片同上 */
+    fun toggleRepaid(items: List<RecordView>) {
+        val target = items.any { it.repayment != "REPAID" }
         scope.launch {
             safeCall(setBusy, showMessage, onSessionExpired) {
-                val updated = repo.setRepaid(record, target)
-                records = records.map { if (it.id == updated.id) updated else it }
+                items.forEach { r ->
+                    val updated = repo.setRepaid(r, target)
+                    records = records.map { if (it.id == updated.id) updated else it }
+                }
                 showMessage(if (target) "已标记还款" else "已改回未还款")
                 onChanged()
             }
@@ -268,7 +286,7 @@ fun CalendarScreen(
         val end = r.endAt?.take(10)
         return start == prefix || (end != null && prefix > start && prefix <= end)
     }
-    fun recordsOn(date: LocalDate): List<DayItem> {
+    fun entriesOn(date: LocalDate): List<DayEntry> {
         val prefix = DateUtil.at(date).take(10)
         val items = mutableListOf<DayItem>()
         expanded.forEach { r ->
@@ -285,7 +303,11 @@ fun CalendarScreen(
         }
         // 按当天时间先后排列
         fun timeOf(item: DayItem) = (if (item.repay) item.record.repayAt else item.record.occurAt) ?: ""
-        return items.sortedWith(compareBy<DayItem> { timeOf(it) }.thenBy { it.record.id })
+        val sorted = items.sortedWith(compareBy<DayItem> { timeOf(it) }.thenBy { it.record.id })
+        // 同一天、同一个关联人的账单合成一张卡（转账的 和 还款的各合各的）；待办一张一条，不合并
+        return sorted.groupBy { if (it.record.type == "BILL") Pair(it.repay, it.record.personName) else it }
+            .values
+            .map { group -> DayEntry(group.map { it.record }, group.first().repay) }
     }
 
     // 每周各事件落在哪一行；6 行的月份下方空间紧，最多排 3 行，其余月份 4 行，再多的折叠成 +N
@@ -369,7 +391,7 @@ fun CalendarScreen(
                 }
             }
 
-            val dayList = recordsOn(selected)
+            val dayList = entriesOn(selected)
             // 标题行可点：有条目时在「月历下方的一小条」和「整页列表」之间切换
             Row(
                 modifier = Modifier
@@ -417,7 +439,7 @@ fun CalendarScreen(
                     )
                     if (!isAdmin) {
                         TextButton(
-                            onClick = onAddBill,
+                            onClick = { onAddBill(selected) },
                             contentPadding = PaddingValues(horizontal = 0.dp, vertical = 4.dp),
                         ) { Text("提交账单") }
                     }
@@ -452,25 +474,37 @@ fun CalendarScreen(
                         contentPadding = PaddingValues(bottom = 8.dp),
                         verticalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
-                        items(dayList, key = { it.key }) {
-                            val entry = if (it.repay) BillEntry.REPAY else BillEntry.TRANSFER
-                            val approved = isAdmin && it.record.status == "APPROVED"
-                            if (it.record.type == "TODO") {
-                                val done = it.record.doneDates.contains(it.date)
+                        items(dayList, key = { it.key }) { item ->
+                            val kind = if (item.repay) BillEntry.REPAY else BillEntry.TRANSFER
+                            val approved = isAdmin && item.record.status == "APPROVED"
+                            if (item.record.type == "TODO") {
+                                val done = item.record.doneDates.contains(item.date)
                                 TodoCard(
-                                    it.record,
-                                    onClick = { onOpenRecord(it.record.id, entry, it.date) },
+                                    item.record,
+                                    onClick = { onOpenRecord(item.record.id, kind, item.date) },
                                     done = done,
-                                    onToggleDone = { toggleDone(it.record, it.date, !done) },
+                                    onToggleDone = { toggleDone(item.record, item.date, !done) },
+                                )
+                            } else if (item.merged) {
+                                // 同一个人这一天的账合成了一张：点卡片展开看是哪几笔，状态按钮管里面所有的账
+                                MergedBillCard(
+                                    records = item.items,
+                                    repayment = item.repay,
+                                    expanded = expandedKey == item.key,
+                                    onToggleExpand = { expandedKey = if (expandedKey == item.key) null else item.key },
+                                    onOpenRecord = { onOpenRecord(it.id, kind, null) },
+                                    onToggle = if (approved) {
+                                        { if (item.repay) toggleRepaid(item.items) else toggleSettled(item.items) }
+                                    } else null,
                                 )
                             } else {
                                 // 转账卡切换结算，还款卡切换还款；成员没有这个按钮
                                 RecordCard(
-                                    it.record,
-                                    repayment = it.repay,
-                                    onClick = { onOpenRecord(it.record.id, entry, null) },
+                                    item.record,
+                                    repayment = item.repay,
+                                    onClick = { onOpenRecord(item.record.id, kind, null) },
                                     onToggle = if (approved) {
-                                        { if (it.repay) toggleRepaid(it.record) else toggleSettled(it.record) }
+                                        { if (item.repay) toggleRepaid(listOf(item.record)) else toggleSettled(listOf(item.record)) }
                                     } else null,
                                 )
                             }
@@ -487,7 +521,7 @@ fun CalendarScreen(
                 horizontalArrangement = Arrangement.spacedBy(12.dp),
             ) {
                 Button(
-                    onClick = onAddTodo,
+                    onClick = { onAddTodo(selected) },
                     modifier = Modifier.weight(1f).height(48.dp),
                     shape = RoundedCornerShape(24.dp),
                     colors = ButtonDefaults.buttonColors(
@@ -501,7 +535,7 @@ fun CalendarScreen(
                     Text("记待办")
                 }
                 Button(
-                    onClick = onAddBill,
+                    onClick = { onAddBill(selected) },
                     modifier = Modifier.weight(1f).height(48.dp),
                     shape = RoundedCornerShape(24.dp),
                     colors = ButtonDefaults.buttonColors(
@@ -520,11 +554,21 @@ fun CalendarScreen(
     }
 }
 
-/** 「详情条目」里的一行：同一笔账单在转账日与还款日各一条（同一天也是两张卡），key 不能重复 */
-private class DayItem(val record: RecordView, val repay: Boolean) {
+/** 「详情条目」里排日子用的一行：同一笔账单在转账日与还款日各一条（同一天也是两张卡） */
+private class DayItem(val record: RecordView, val repay: Boolean)
+
+/**
+ * 「详情条目」里的一张卡：待办一张一条；同一天、同一个关联人的账单合成一条（金额相加）。
+ * repay 区分两种条目：转账日的（带结算状态）/ 还款日的（带还款状态），同一个关联人这两种各合各的
+ */
+private class DayEntry(val items: List<RecordView>, val repay: Boolean) {
+    /** 待办、没合并的账单就是它自己 */
+    val record: RecordView get() = items.first()
+    val merged: Boolean get() = items.size > 1
     /** 这一条所在的日期（待办 = 那一次的起始日期，完成状态按它记） */
     val date: String = (if (repay) record.repayAt else record.occurAt)?.take(10) ?: ""
-    val key = "${record.id}-${if (repay) "repay" else date}"
+    /** 用组里第一笔的 id：数据刷新后还是同一个 key，展开状态不会丢 */
+    val key: String get() = "${record.id}-${if (repay) "repay" else date}"
 }
 
 /** 周内一条事件横条（已裁剪到本周范围内） */
@@ -536,8 +580,14 @@ private class WeekEvent(
     val trueEnd: Boolean, // 真实终点在本周
     /** 纯还款条（条上同样是金额，靠还款状态着色）；转账日与还款日同一天时合并成转账那一条，不单独出还款条 */
     val repay: Boolean = false,
+    /** 这一条里的账单：同一天、同一个关联人的合成了一条（金额相加）；其余都是只有自己 */
+    val records: List<RecordView> = listOf(record),
 ) {
     val isBill = record.type == "BILL"
+    /** 条上显示的金额：合并的几笔相加 */
+    val total: Double get() = records.sumOf { it.amount }
+    /** 这一条里的账单是不是都完成了：转账日看结算、还款日看还款 */
+    val allDone: Boolean get() = records.all { if (repay) it.repayment == "REPAID" else it.settlement == "SETTLED" }
     val isSpan = record.endAt != null
     /** 待办的这一次已经完成：横条变淡 */
     val done = !isBill && record.doneDates.contains(record.occurAt?.take(10))
@@ -593,12 +643,21 @@ private fun layoutWeek(
             else -> singles.add(ev)
         }
     }
+    // 同一天、同一个关联人的账单合成一条（金额相加）：转账的和还款的各合各的
+    val mergedBills = bills
+        .groupBy { Triple(it.startIdx, it.repay, it.record.personName) }
+        .values
+        .map { group ->
+            val head = group.first()
+            if (group.size == 1) head else WeekEvent(head.record, head.startIdx, head.endIdx, true, true, head.repay, group.map { it.record })
+        }
+        .toMutableList()
     val byStart = compareBy<WeekEvent> { it.startIdx }
         .thenBy { it.endIdx }
         // 同一天：转账条排在还款条之前，各自再按时间先后
         .thenBy { it.repay }
         .thenBy { if (it.repay) it.record.repayAt ?: "" else it.record.occurAt ?: "" }
-    bills.sortWith(byStart)
+    mergedBills.sortWith(byStart)
     spans.sortWith(byStart)
     singles.sortWith(byStart)
 
@@ -620,8 +679,8 @@ private fun layoutWeek(
         return laneOf
     }
 
-    var placed = pack(bills + spans + singles)
-    if (spans.any { placed.getValue(it) >= maxLanes - 1 }) placed = pack(spans + bills + singles)
+    var placed = pack(mergedBills + spans + singles)
+    if (spans.any { placed.getValue(it) >= maxLanes - 1 }) placed = pack(spans + mergedBills + singles)
     return placed.entries.map { it.key to it.value }
 }
 
@@ -692,12 +751,14 @@ private fun WeekRow(
                 else -> RoundedCornerShape(0.dp)
             }
             val barColor = if (ev.isBill) {
-                // 两个状态各管各的：转账日的条看结算状态，还款日的条看还款状态；没完成红色、完成绿色
+                // 两个状态各管各的：转账日的条看结算状态（没完成是紫色），还款日的条看还款状态（没完成是红色）。
+                // 合并的条里面有一笔没完成就算没完成
                 val state = if (ev.repay) ev.record.repayment else ev.record.settlement
                 val base = when {
                     // 成员端拿不到状态：保持中性色
                     state == null -> colorBillTransfer()
-                    state == "SETTLED" || state == "REPAID" -> colorBillSettled()
+                    ev.allDone -> colorBillSettled()
+                    ev.repay -> colorBillUnpaid()
                     else -> colorBillUnsettled()
                 }
                 base.copy(alpha = OnePalette.colors.eventBarAlpha)
@@ -736,7 +797,8 @@ private fun WeekRow(
                             // 账目条目只显示金额，文字只留给待办
                             text = when {
                                 !ev.isBill -> ev.record.title ?: "待办"
-                                else -> "¥${formatMoney(ev.record.amount)}"
+                                // 合并的条显示合计
+                                else -> "¥${formatMoney(ev.total)}"
                             },
                             fontSize = 8.sp,
                             lineHeight = 10.sp,

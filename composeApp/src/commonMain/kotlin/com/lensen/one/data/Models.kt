@@ -61,6 +61,10 @@ data class RecordView(
     val repayment: String? = null,
     val personId: Long? = null,
     val personName: String,
+    /** 这个人物对应的账号；手写的关联人为 null */
+    val personMemberId: Long? = null,
+    /** 这个人物名下一共有几笔账单（改关联人时它们会一起改） */
+    val personRecordCount: Int = 0,
     val channelId: Long? = null,
     val channelName: String,
     val amount: Double,
@@ -190,6 +194,10 @@ data class UpdateBillBody(
     /** 新材料（已上传后的存储路径）；与 removeImage 互斥 */
     val imagePath: String? = null,
     val removeImage: Boolean? = null,
+    /** 改关联人：挂到这个账号的人物下（带了 personName 时以账号为准）。这个人物名下的所有账单会一起改 */
+    val relatedMemberId: Long? = null,
+    /** 改关联人：手写姓名，挂到同名人物下（没有则新建） */
+    val personName: String? = null,
 )
 
 /** 修改待办：只传改动的字段，不传的保持不变 */

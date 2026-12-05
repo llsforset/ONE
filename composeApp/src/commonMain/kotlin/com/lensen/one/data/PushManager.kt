@@ -18,13 +18,24 @@ expect object PushManager {
     fun onLoggedOut()
 }
 
-/** 服务器经长连接推下来的一条通知。conversationId 有值 = 点开要进那个会话 */
+/**
+ * 服务器经长连接推下来的一条通知。conversationId 有值 = 点开要进那个会话。
+ * type=records 是「账单 / 待办有变动」的信号（实时同步）：界面只重新拉数据，不弹系统通知。
+ */
 @Serializable
 data class PushNotice(
     val title: String,
     val content: String,
     val conversationId: String? = null,
-)
+    val type: String = TYPE_MESSAGE,
+) {
+    val isRecordsSync: Boolean get() = type == TYPE_RECORDS
+
+    companion object {
+        const val TYPE_MESSAGE = "message"
+        const val TYPE_RECORDS = "records"
+    }
+}
 
 /** 长连接的运行时状态：安卓的连接服务和各平台共用的界面之间靠它通信 */
 object PushEvents {

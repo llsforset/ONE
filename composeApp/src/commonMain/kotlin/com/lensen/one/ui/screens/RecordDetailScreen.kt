@@ -57,6 +57,7 @@ import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import com.lensen.one.data.MemberBrief
 import com.lensen.one.data.MemberInfo
 import com.lensen.one.data.OneRepository
 import com.lensen.one.data.PresetView
@@ -71,6 +72,7 @@ import com.lensen.one.ui.DiscardConfirmDialog
 import com.lensen.one.ui.DropdownField
 import com.lensen.one.ui.FieldError
 import com.lensen.one.ui.OnePalette
+import com.lensen.one.ui.PersonCombo
 import com.lensen.one.ui.RepaymentBadge
 import com.lensen.one.ui.SettlementBadge
 import com.lensen.one.ui.StatusBadge
@@ -446,6 +448,15 @@ private class TransferForm(record: RecordView) {
 
     /** 账目只到日期：时刻不让人改，保存时原样带着 */
     val occurTime = occur.substring(11)
+    /** 关联人：文本框里的名字 + 选中的账号（null = 没选账号，按手写姓名算）。从账单当前值开始 */
+    var personText by mutableStateOf(record.personName.takeUnless { it == "-" } ?: "")
+    var personMemberId by mutableStateOf(record.personMemberId)
+    var personExpanded by mutableStateOf(false)
+
+    /** 要发给服务端的「改关联人」：选了别的账号，或者（没选账号时）手写的名字和原来不一样；都没发生就是两个 null */
+    fun personChange(record: RecordView): Pair<Long?, String?> =
+        personMemberId?.takeIf { it != record.personMemberId } to
+            personText.trim().takeIf { personMemberId == null && it.isNotEmpty() && it != record.personName }
     /** 结算状态属于转账日条目 */
     var settled by mutableStateOf(record.settlement == "SETTLED")
     /** 已上传材料的路径；新选的图片先放内存，保存时才上传 */
@@ -462,14 +473,17 @@ private class TransferForm(record: RecordView) {
             (amount.trim().toDoubleOrNull()?.let { (it * 100).roundToLong() } ?: -1L) != (record.amount * 100).roundToLong()
         // 服务端的时间都是 yyyy-MM-dd HH:mm:ss，两边用同一种格式比
         val occurChanged = DateUtil.at(occurDate).take(10) + " " + occurTime != record.occurAt
+        val (member, name) = personChange(record)
         return channelId != record.channelId || amountChanged || occurChanged ||
-            settled != (record.settlement == "SETTLED") || newBytes != null || removed
+            settled != (record.settlement == "SETTLED") || newBytes != null || removed ||
+            member != null || name != null
     }
 }
 
 /**
- * 转账日条目（管理员）：直接就是修改表单——渠道、金额、转账时间、材料、结算状态，改完点「保存」。
+ * 转账日条目（管理员）：直接就是修改表单——关联人、渠道、金额、转账日期、材料、结算状态，改完点「保存」。
  * 还款日期、还款提醒、还款状态属于还款日条目，不在这里。校验是行内的；材料在校验通过之后才上传。
+ * 改关联人改的是「这个人物名下的所有账单」（同一个人的账一起走），名下不止一笔时先弹窗说清楚。
  */
 @Composable
 private fun TransferEditForm(
@@ -484,8 +498,11 @@ private fun TransferEditForm(
 ) {
     var form by remember(record.id) { mutableStateOf(TransferForm(record)) }
     var channels by remember { mutableStateOf<List<PresetView>>(emptyList()) }
+    var accounts by remember { mutableStateOf<List<MemberBrief>>(emptyList()) }
     var submitted by remember { mutableStateOf(false) }
     var showDiscard by remember { mutableStateOf(false) }
+    /** 改了关联人、而且这个人物名下不止一笔：保存前先确认（会一起改） */
+    var showPersonConfirm by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
 
     val pickImage = rememberImagePicker { bytes, mime, name ->
@@ -496,28 +513,31 @@ private fun TransferEditForm(
     }
 
     LaunchedEffect(record.id) {
-        loadOr(onSessionExpired, showMessage, "bill-detail") { channels = repo.channels() }
+        loadOr(onSessionExpired, showMessage, "bill-detail") {
+            channels = repo.channels()
+            accounts = repo.members()
+        }
     }
 
     val amountText = form.amount.trim()
     val amountValid = Regex("^\\d{1,10}(\\.\\d{1,2})?$").matches(amountText) && (amountText.toDoubleOrNull() ?: 0.0) > 0
     val occurAt = DateUtil.at(form.occurDate).take(10) + " " + form.occurTime
     val dirty = form.differsFrom(record, amountValid)
+    val (personMember, personTyped) = form.personChange(record)
+    val personChanged = personMember != null || personTyped != null
+    // 改完之后这个人叫什么（确认弹窗里用）
+    val newPersonName = if (personMember != null) accounts.firstOrNull { it.id == personMember }?.displayName ?: "所选账号" else personTyped ?: record.personName
 
     // 各字段的错误，顺序和表单从上到下一致
+    val personError = if (form.personMemberId == null && form.personText.isBlank()) "请选择或填写关联人" else null
     val channelError = if (form.channelId == null) "请选择渠道" else null
     val amountError = if (!amountValid) "请填写大于 0 的金额，最多两位小数" else null
-    val errors = listOfNotNull(channelError, amountError)
+    val errors = listOfNotNull(personError, channelError, amountError)
 
     // 返回键：有未保存的改动先问，没有就直接关（交给外层关闭页面）
     BackHandler(enabled = dirty) { showDiscard = true }
 
-    fun save() {
-        submitted = true
-        if (errors.isNotEmpty()) {
-            showMessage(if (errors.size == 1) errors.first() else "有 ${errors.size} 处还没填对，已标红")
-            return
-        }
+    fun performSave() {
         scope.launch {
             safeCall(setBusy, showMessage, onSessionExpired) {
                 val cid = form.channelId!!
@@ -534,30 +554,75 @@ private fun TransferEditForm(
                     repayment = record.repayment,
                     imagePath = uploaded,
                     removeImage = (form.removed && uploaded == null).takeIf { it },
+                    // 改关联人：服务端会把这个人物名下的所有账单一起改
+                    relatedMemberId = personMember,
+                    personName = personTyped,
                 )
-                val changed = listOf(body.channelId, body.amount, body.occurAt, body.settlement, body.imagePath).any { it != null } ||
-                    body.removeImage == true
+                val changed = listOf(
+                    body.channelId, body.amount, body.occurAt, body.settlement, body.imagePath, body.relatedMemberId, body.personName,
+                ).any { it != null } || body.removeImage == true
                 if (!changed) {
                     showMessage("没有改动")
                     return@safeCall
                 }
                 val updated = repo.updateBill(record.id, body)
-                showMessage("已保存")
+                showMessage(if (personChanged && record.personRecordCount > 1) "已保存，${record.personRecordCount} 笔账单的关联人一起改了" else "已保存")
                 onSaved(updated)
             }
         }
+    }
+
+    fun save() {
+        submitted = true
+        if (errors.isNotEmpty()) {
+            showMessage(if (errors.size == 1) errors.first() else "有 ${errors.size} 处还没填对，已标红")
+            return
+        }
+        // 这个关联人名下不止一笔：它们会一起改，先说清楚
+        if (personChanged && record.personRecordCount > 1) {
+            showPersonConfirm = true
+            return
+        }
+        performSave()
     }
 
     val picked = form.newBytes
     val hasMaterial = picked != null || (form.imagePath != null && !form.removed)
 
     DetailColumn {
-        // 这笔账是谁的：归属不能改
+        // 这笔账现在是谁的、多少钱（关联人在下面改）
         BillHead(
             record,
             showSettlement = true,
             settlement = if (form.settled) "SETTLED" else "UNSETTLED",
         )
+
+        // 关联人可以改：选别的账号，或者手写姓名。改的是这个人物名下的所有账单，不止这一笔
+        PersonCombo(
+            accounts = accounts,
+            text = form.personText,
+            selectedId = form.personMemberId,
+            expanded = form.personExpanded,
+            error = if (submitted) personError else null,
+            onTextChange = {
+                form.personText = it
+                form.personMemberId = null
+                form.personExpanded = true
+            },
+            onExpandedChange = { form.personExpanded = it },
+            onSelect = {
+                form.personText = it.displayName
+                form.personMemberId = it.id
+                form.personExpanded = false
+            },
+        )
+        if (personChanged && record.personRecordCount > 1) {
+            Text(
+                "「${record.personName}」名下共 ${record.personRecordCount} 笔账单，保存后会一起改成「$newPersonName」",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
 
         DropdownField(
             "渠道", channels.map { it.id to it.name }, form.channelId,
@@ -615,6 +680,23 @@ private fun TransferEditForm(
     }
 
     DiscardConfirmDialog(show = showDiscard, onStay = { showDiscard = false }, onDiscard = onClose, what = "这次修改")
+
+    if (showPersonConfirm) {
+        AlertDialog(
+            onDismissRequest = { showPersonConfirm = false },
+            title = { Text("关联人一起改？") },
+            text = {
+                Text("「${record.personName}」名下共有 ${record.personRecordCount} 笔账单，关联人都会一起改成「$newPersonName」。")
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    showPersonConfirm = false
+                    performSave()
+                }) { Text("一起改") }
+            },
+            dismissButton = { TextButton(onClick = { showPersonConfirm = false }) { Text("取消") } },
+        )
+    }
 }
 
 /** 还款日条目的修改表单状态：从账单当前值初始化 */
