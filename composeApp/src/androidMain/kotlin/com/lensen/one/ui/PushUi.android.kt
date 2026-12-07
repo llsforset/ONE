@@ -28,6 +28,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.core.app.NotificationManagerCompat
 import com.lensen.one.data.PushManager
+import com.lensen.one.data.TokenStore
 
 private const val PREFS = "one_push"
 private const val KEY_PERMISSION_ASKED = "notificationPermissionAsked"
@@ -59,13 +60,13 @@ actual fun NotificationPermissionRequest() {
 }
 
 /**
- * 设置页「通用」里：有需要用户处理的情况才显示。
+ * 「我 → 通知与后台连接」里：有需要用户处理的情况才显示（都正常时什么都不画，调用方自己显示「都正常」）。
  * - 系统通知被关掉（拒绝过权限、或在系统设置里关的）：一行「去开启」
  * - 省电策略还管着这个 App：一行「设为不受限制」——长连接靠前台服务维持，
  *   被省电策略在后台清掉的话就收不到通知
  */
 @Composable
-actual fun NotificationSettingItem() {
+actual fun NotificationSettingItem(onChanged: () -> Unit) {
     val context = LocalContext.current
     var enabled by remember { mutableStateOf(notificationsEnabled(context)) }
     var unrestricted by remember { mutableStateOf(ignoringBatteryOptimizations(context)) }
@@ -73,6 +74,7 @@ actual fun NotificationSettingItem() {
     val opener = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) {
         enabled = notificationsEnabled(context)
         unrestricted = ignoringBatteryOptimizations(context)
+        onChanged()
     }
     if (enabled && unrestricted) return
 
@@ -107,6 +109,18 @@ actual fun NotificationSettingItem() {
             }
         }
     }
+}
+
+actual fun notificationIssue(): String? {
+    // Application 还没初始化这类情况一律当作「没问题」
+    return runCatching {
+        val context = TokenStore.applicationContext
+        when {
+            !notificationsEnabled(context) -> "系统通知没开启，收不到提醒"
+            !ignoringBatteryOptimizations(context) -> "省电策略可能清理后台的 ONE"
+            else -> null
+        }
+    }.getOrNull()
 }
 
 @Composable

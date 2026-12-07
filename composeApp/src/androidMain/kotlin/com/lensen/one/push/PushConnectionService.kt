@@ -17,6 +17,7 @@ import com.lensen.one.data.AppLog
 import com.lensen.one.data.ConversationView
 import com.lensen.one.data.MemberInfo
 import com.lensen.one.data.PushEvents
+import com.lensen.one.data.PushManager
 import com.lensen.one.data.PushNotice
 import com.lensen.one.data.SessionExpiredException
 import com.lensen.one.data.StoredSession
@@ -118,6 +119,11 @@ class PushConnectionService : Service() {
 
         // 被系统杀掉后会带着空 intent 重启：那时已经退出登录了就没什么可连的
         if (tokenStore.read() == null) {
+            stopSelf()
+            return START_NOT_STICKY
+        }
+        // 在阴阳（假）界面里不连：真消息的通知不能冒出来（见 PushManager.silence）
+        if (PushManager.silenced) {
             stopSelf()
             return START_NOT_STICKY
         }

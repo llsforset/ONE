@@ -257,6 +257,13 @@ data class MemberBrief(
     val role: String,
 )
 
+/** 关联人预选名单里的一项：账号人物带 memberId（客户端按它对上账号），手写的没有 */
+data class PersonSuggestion(
+    val id: Long,
+    val name: String,
+    val memberId: Long? = null,
+)
+
 // ---------- 保留期 ----------
 
 data class RetentionRequest(
@@ -335,11 +342,20 @@ data class ConversationView(
 
 data class ReadBody(val messageId: Long)
 
+/** 发消息：文字（type=TEXT，content 是内容）、图片（type=IMAGE）或语音（type=VOICE，audioSec 是秒数）。
+ *  图片和语音的文件都是 imagePath（上传后的路径）；这三种都不带文字内容也可以。
+ *  quoteId = 引用这个会话里的哪一条（选填）。内容的校验放在 ChatService 里 */
 data class SendMessageBody(
     @field:NotNull val conversationId: Long,
-    @field:NotBlank
-    @field:Size(max = 500)
-    val content: String,
+    val content: String = "",
+    val type: String = "TEXT",
+    val imagePath: String? = null,
+    /** 图片的像素宽高（选填）：客户端先留好位置 */
+    val imageW: Int? = null,
+    val imageH: Int? = null,
+    /** 语音的时长（秒）：语音消息必填 */
+    val audioSec: Int? = null,
+    val quoteId: Long? = null,
 )
 
 data class MessageView(
@@ -349,4 +365,14 @@ data class MessageView(
     val mine: Boolean,
     val content: String,
     val createdAt: LocalDateTime?,
+    /** TEXT / IMAGE / VOICE */
+    val type: String = "TEXT",
+    val imageW: Int? = null,
+    val imageH: Int? = null,
+    /** 语音消息的时长（秒） */
+    val audioSec: Int? = null,
+    /** 引用的快照：哪一条、谁发的、内容摘要（图片写「[图片]」） */
+    val quoteId: Long? = null,
+    val quoteName: String? = null,
+    val quoteText: String? = null,
 )

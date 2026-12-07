@@ -215,6 +215,25 @@ check "自己发的不算未读" "$(conv_unread "$TOKEN_S")" "[0]"
 check "非参与者不能标记已读=404" "$(api PUT "/api/chat/conversations/$CONV/read" "$TOKEN_A2" "{\"messageId\":$LAST_ID}" | jget "d['code']")" 40400
 api PUT "/api/chat/conversations/$CONV/read" "$TOKEN_A" "{\"messageId\":$LAST_ID}" >/dev/null
 check "标记已读后未读=0" "$(conv_unread "$TOKEN_A")" "[0]"
+# --- 图片消息 + 引用：图片只能是传上来的文件，引用只能引用同一个会话里的消息；图片只有会话双方能取 ---
+FIRST_ID=$(api GET "/api/chat/messages?conversationId=$CONV&sinceId=0" "$TOKEN_A" "" | jget "d['data'][0]['id']")
+IMG_C=$(up "$TOKEN_S" "$TMP.png" image/png | jget "d['data']['path']")
+IMSG=$(api POST /api/chat/messages "$TOKEN_S" "{\"conversationId\":$CONV,\"type\":\"IMAGE\",\"imagePath\":\"$IMG_C\",\"imageW\":1,\"imageH\":1,\"quoteId\":$FIRST_ID}")
+IMSG_ID=$(echo "$IMSG" | jget "d['data']['id']")
+check "发图片消息（带引用）" "$(echo "$IMSG" | jget "(d['code'], d['data']['type'], d['data']['quoteText'])")" "(0, 'IMAGE', '这周转你5000，查收')"
+check "图片不存在的路径=400" "$(api POST /api/chat/messages "$TOKEN_S" "{\"conversationId\":$CONV,\"type\":\"IMAGE\",\"imagePath\":\"209901/no.png\"}" | jget "d['code']")" 40000
+img_code() { curl -s -o /dev/null -w '%{http_code}' -H "Authorization: Bearer $1" "$BASE/api/chat/messages/$IMSG_ID/image"; }
+check "图片：会话方能取 200，非参与者 404" "$(img_code "$TOKEN_A"):$(img_code "$TOKEN_A2")" "200:404"
+# --- 语音消息：文件同样只能是传上来的，时长 1–60 秒；只有会话双方能取 ---
+printf '\x00\x00\x00\x18ftypM4A \x00\x00\x00\x00M4A mp42isom' > "$TMP.m4a"
+SND=$(up "$TOKEN_S" "$TMP.m4a" audio/mp4 | jget "d['data']['path']")
+VMSG=$(api POST /api/chat/messages "$TOKEN_S" "{\"conversationId\":$CONV,\"type\":\"VOICE\",\"imagePath\":\"$SND\",\"audioSec\":3}")
+VMSG_ID=$(echo "$VMSG" | jget "d['data']['id']")
+check "发语音消息" "$(echo "$VMSG" | jget "(d['code'], d['data']['type'], d['data']['audioSec'])")" "(0, 'VOICE', 3)"
+check "语音时长不对=400" "$(api POST /api/chat/messages "$TOKEN_S" "{\"conversationId\":$CONV,\"type\":\"VOICE\",\"imagePath\":\"$SND\",\"audioSec\":999}" | jget "d['code']")" 40000
+voice_code() { curl -s -o /dev/null -w '%{http_code}' -H "Authorization: Bearer $1" "$BASE/api/chat/messages/$VMSG_ID/audio"; }
+check "语音：会话方能取 200，非参与者 404" "$(voice_code "$TOKEN_A"):$(voice_code "$TOKEN_A2")" "200:404"
+check "会话列表最后一条的预览是「[语音]」" "$(api GET /api/chat/conversations "$TOKEN_A" "" | python3 -c "import json,sys; d=json.load(sys.stdin)['data']; print([x['lastMessage'] for x in d if x['id']==$CONV])")" "['[语音]']"
 
 # --- 待办：编辑 / 完成 / 重复 ---
 check "别人不能改待办(管理员也不行)=403" "$(api PUT "/api/records/$TDID/todo" "$TOKEN_A" '{"title":"x"}' | jget "d['code']")" 40301
@@ -269,6 +288,9 @@ check "已结算未还款、已还款未结算的老账都不清理" "$(api GET 
 check "改保留期后返回受影响笔数" "$(api PUT /api/retention "$TOKEN_A" '{"months":6}' | python3 -c "import json,sys; print(sorted(json.load(sys.stdin)['data']['affected'], key=int)==['1','3','6','12'])")" "True"
 
 echo
+echo "=== 15. 关联人预选名单 ==="
+check "关联人预选：列出人物且成员不能访问" "$(api GET /api/persons "$TOKEN_A" "" | jget "(d['code'], len(d['data']) >= 2)"):$(api GET /api/persons "$TOKEN_S" "" | jget "d['code']")" "(0, True):40301"
+
 echo "========== 结果: $pass 通过 / $fail 失败 =========="
 rm -f "$TMP.png"
 exit $fail

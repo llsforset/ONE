@@ -232,8 +232,11 @@ class Jobs(
         if (deleted > 0) log.info("过期清理：删除 {} 条账单", deleted)
 
         // 选了材料却没保存表单的上传文件没有任何账目引用，没人删它，一起清掉
+        // 账目的材料和聊天图片都算有人用：选了却没保存的上传文件没有任何引用，没人删它，一起清掉
         val referenced = recordMapper.selectObjs<String>(
             QueryWrapper<Record>().select("image_path").isNotNull("image_path")
+        ).toSet() + messageMapper.selectObjs<String>(
+            QueryWrapper<com.lensen.one.server.entity.Message>().select("image_path").isNotNull("image_path")
         ).toSet()
         val orphans = fileStorageService.deleteOrphans(referenced)
         if (orphans > 0) log.info("过期清理：删除 {} 个未使用的上传文件", orphans)
@@ -243,9 +246,10 @@ class Jobs(
     @Scheduled(fixedDelay = 3_600_000, initialDelay = 180_000)
     fun cleanupChatMessages() {
         val cutoff = LocalDateTime.now().minusMonths(3)
-        val deleted = messageMapper.delete(
-            QueryWrapper<com.lensen.one.server.entity.Message>().lt("created_at", cutoff)
-        )
+        // 带图片的消息连图片文件一起删
+        val old = QueryWrapper<com.lensen.one.server.entity.Message>().lt("created_at", cutoff)
+        messageMapper.selectList(old).filter { it.imagePath != null }.forEach { fileStorageService.delete(it.imagePath!!) }
+        val deleted = messageMapper.delete(old)
         if (deleted > 0) log.info("聊天记录清理：删除 {} 条消息", deleted)
     }
 }

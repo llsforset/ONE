@@ -7,7 +7,10 @@ import com.lensen.one.server.dto.MessageView
 import com.lensen.one.server.dto.ReadBody
 import com.lensen.one.server.dto.SendMessageBody
 import com.lensen.one.server.service.ChatService
+import com.lensen.one.server.service.FileStorageService
+import jakarta.servlet.http.HttpServletResponse
 import jakarta.validation.Valid
+import java.nio.file.Files
 import org.springframework.web.bind.annotation.GetMapping
 import org.springframework.web.bind.annotation.PathVariable
 import org.springframework.web.bind.annotation.PostMapping
@@ -19,7 +22,7 @@ import org.springframework.web.bind.annotation.RestController
 
 @RestController
 @RequestMapping("/api/chat")
-class ChatController(private val chatService: ChatService) {
+class ChatController(private val chatService: ChatService, private val fileStorageService: FileStorageService) {
 
     /** 会话列表（永久保留，按最近消息排序） */
     @GetMapping("/conversations")
@@ -46,5 +49,25 @@ class ChatController(private val chatService: ChatService) {
 
     @PostMapping("/messages")
     fun send(@Valid @RequestBody req: SendMessageBody): ApiResponse<MessageView> =
-        ApiResponse.ok(chatService.send(req.conversationId, req.content))
+        ApiResponse.ok(chatService.send(req.conversationId, req))
+
+    /** 聊天图片（鉴权：只有会话双方能取，不支持无凭证直链） */
+    @GetMapping("/messages/{id}/image")
+    fun image(@PathVariable id: Long, response: HttpServletResponse) {
+        val path = chatService.messageImage(id)
+        val file = fileStorageService.open(path)
+        response.contentType = fileStorageService.mimeOf(path)
+        response.setHeader("Cache-Control", "private, max-age=3600")
+        Files.copy(file, response.outputStream)
+    }
+
+    /** 聊天语音（同样只有会话双方能取） */
+    @GetMapping("/messages/{id}/audio")
+    fun audio(@PathVariable id: Long, response: HttpServletResponse) {
+        val path = chatService.messageAudio(id)
+        val file = fileStorageService.open(path)
+        response.contentType = fileStorageService.mimeOf(path)
+        response.setHeader("Cache-Control", "private, max-age=3600")
+        Files.copy(file, response.outputStream)
+    }
 }

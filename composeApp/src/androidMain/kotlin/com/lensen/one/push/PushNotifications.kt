@@ -98,5 +98,10 @@ object PushNotifications {
         NotificationManagerCompat.from(context).cancel(conversationIdOf(conversationId))
     }
 
+    /** 清掉这个 App 弹过的所有通知（进阴阳界面的时候：真消息的通知不能留在通知栏里） */
+    fun cancelAll(context: Context) {
+        NotificationManagerCompat.from(context).cancelAll()
+    }
+
     private fun conversationIdOf(conversationId: Long): Int = ((ID_CONVERSATION_BASE + conversationId) and 0x7FFFFFFF).toInt()
 }

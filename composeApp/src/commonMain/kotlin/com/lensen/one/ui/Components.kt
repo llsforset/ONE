@@ -73,6 +73,7 @@ import androidx.compose.ui.unit.dp
 import com.lensen.one.data.ApiException
 import com.lensen.one.data.AppLog
 import com.lensen.one.data.MemberBrief
+import com.lensen.one.data.PersonSuggestion
 import com.lensen.one.data.RecordView
 import com.lensen.one.data.SessionExpiredException
 import kotlinx.coroutines.CancellationException
@@ -579,7 +580,8 @@ private fun StatusAction(done: Boolean, todoLabel: String, doneLabel: String, on
 }
 
 /**
- * 合并后的账单卡：同一天、同一个关联人的账单在日历的「详情条目」里合成一张，金额相加。
+ * 合并后的账单卡：同一个关联人的账单合成一张，金额相加。日历的「详情条目」里是同一天的；
+ * 账目总览里点进去的列表不要求同一天，几笔不在同一天时副标题写成日期范围。
  * 一张卡里只有转账日的账单，或者只有还款日的账单（repayment），所以只有一个状态、一个按钮：
  * 点卡片上的状态按钮，里面所有账单的状态一起变。点卡片本身是展开，看里面是哪几笔，
  * 每一笔自己的状态标签左边有它自己的按钮（只管这一笔），点行上别的地方是打开它自己的详情。
@@ -619,7 +621,13 @@ fun MergedBillCard(
                         channels.forEach { TagText(it, MaterialTheme.colorScheme.primary) }
                     }
                     Text(text = first.personName, style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium)
-                    val day = (if (repayment) first.repayAt else first.occurAt)?.take(10) ?: ""
+                    // 几笔在同一天就写这一天；不在同一天（总览里按人合并的）写最早到最晚
+                    val days = records.map { (if (repayment) it.repayAt else it.occurAt)?.take(10) ?: "" }.filter { it.isNotEmpty() }
+                    val day = when {
+                        days.isEmpty() -> ""
+                        days.distinct().size == 1 -> days.first()
+                        else -> "${shortDay(days.min(), days.first())} 至 ${shortDay(days.max(), days.first())}"
+                    }
                     Text(
                         text = "共 ${records.size} 笔 · ${if (repayment) "还款" else "转账"} $day",
                         style = MaterialTheme.typography.bodySmall,
@@ -722,11 +730,23 @@ fun MergedBillCard(
     }
 }
 
-/** 关联人：可选已有账号，也可直接手写姓名；输入时按昵称/用户名过滤（记一笔、条目详情共用） */
+/** 日期的短写法：和 fromSameYear 同一年就写「12月20日」，跨年写全「2027年1月9日」 */
+private fun shortDay(iso: String, fromSameYear: String): String {
+    val parts = iso.split("-")
+    return if (parts.size == 3 && parts[0] == fromSameYear.take(4)) "${parts[1].toInt()} 月 ${parts[2].toInt()} 日" else iso
+}
+
+/**
+ * 关联人输入框 + 预选下拉（记一笔、条目详情共用）。下拉里是账号（名字 + 用户名）和这个团队里已经有名字的关联人，
+ * 最近记过账的在前；一次最多列 [PERSON_SUGGESTION_MAX] 个，不全量列出，边输入边筛，名字开头的排在前面。
+ * 选账号回调 onSelect（带账号 id）；选一个只是名字的回调 onPickName（等于替用户把这个名字打进输入框）。
+ * 一个都没有时不弹菜单，输入的姓名会作为手写关联人
+ */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun PersonCombo(
     accounts: List<MemberBrief>,
+    persons: List<PersonSuggestion> = emptyList(),
     text: String,
     selectedId: Long?,
     expanded: Boolean,
@@ -734,13 +754,12 @@ fun PersonCombo(
     onTextChange: (String) -> Unit,
     onExpandedChange: (Boolean) -> Unit,
     onSelect: (MemberBrief) -> Unit,
+    onPickName: (String) -> Unit = {},
 ) {
     val keyword = text.trim()
-    val matches = accounts.filter {
-        keyword.isEmpty() || it.displayName.contains(keyword, ignoreCase = true) || it.username.contains(keyword, ignoreCase = true)
-    }
-    // 没有匹配的账号时不弹菜单，输入的姓名会作为手写关联人
-    val menuExpanded = expanded && matches.isNotEmpty()
+    val options = remember(accounts, persons, keyword) { personOptions(accounts, persons, keyword) }
+    // 没有可列的就不弹菜单，输入的姓名会作为手写关联人
+    val menuExpanded = expanded && options.isNotEmpty()
     ExposedDropdownMenuBox(
         expanded = menuExpanded,
         onExpandedChange = onExpandedChange,
@@ -750,7 +769,7 @@ fun PersonCombo(
             value = text,
             onValueChange = onTextChange,
             label = { Text("关联人") },
-            placeholder = { Text("选择账号，或直接输入姓名") },
+            placeholder = { Text("选择已有的关联人，或直接输入姓名") },
             singleLine = true,
             isError = !error.isNullOrBlank(),
             supportingText = { if (!error.isNullOrBlank()) Text(error) },
@@ -765,19 +784,74 @@ fun PersonCombo(
             expanded = menuExpanded,
             onDismissRequest = { onExpandedChange(false) },
         ) {
-            matches.forEach { m ->
-                DropdownMenuItem(
-                    text = {
-                        Column {
-                            Text(m.displayName)
-                            Text(m.username, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        }
-                    },
-                    onClick = { onSelect(m) },
-                )
+            options.forEach { option ->
+                when (option) {
+                    is PersonOption.Account -> DropdownMenuItem(
+                        text = {
+                            Column {
+                                Text(option.member.displayName)
+                                Text(option.member.username, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            }
+                        },
+                        onClick = { onSelect(option.member) },
+                    )
+                    is PersonOption.Name -> DropdownMenuItem(
+                        text = { Text(option.person.name) },
+                        onClick = { onPickName(option.person.name) },
+                    )
+                }
             }
         }
     }
+}
+
+/** 下拉里最多列几个：不给全量名单 */
+private const val PERSON_SUGGESTION_MAX = 5
+
+/** 下拉里的一行：一个账号，或者只是一个已有的关联人名字 */
+private sealed interface PersonOption {
+    val name: String
+
+    class Account(val member: MemberBrief) : PersonOption {
+        override val name: String get() = member.displayName
+    }
+
+    class Name(val person: PersonSuggestion) : PersonOption {
+        override val name: String get() = person.name
+    }
+}
+
+/**
+ * 下拉里列哪些。已有的关联人按服务端给的顺序（最近记过账的在前），名下是账号的按账号显示；
+ * 还没记过账的账号排在它们后面；同名的只留第一个。有关键字就只留匹配的，名字开头的排前面
+ */
+private fun personOptions(accounts: List<MemberBrief>, persons: List<PersonSuggestion>, keyword: String): List<PersonOption> {
+    val accountOf = accounts.associateBy { it.id }
+    val listedAccounts = mutableSetOf<Long>()
+    val seenNames = mutableSetOf<String>()
+    val all = mutableListOf<PersonOption>()
+    for (person in persons) {
+        val account = person.memberId?.let { accountOf[it] }
+        val option = if (account != null) {
+            listedAccounts += account.id
+            PersonOption.Account(account)
+        } else {
+            PersonOption.Name(person)
+        }
+        if (seenNames.add(option.name.lowercase())) all += option
+    }
+    for (member in accounts) {
+        if (member.id !in listedAccounts && seenNames.add(member.displayName.lowercase())) all += PersonOption.Account(member)
+    }
+    val matched = if (keyword.isEmpty()) {
+        all
+    } else {
+        all.filter {
+            it.name.contains(keyword, ignoreCase = true) ||
+                (it is PersonOption.Account && it.member.username.contains(keyword, ignoreCase = true))
+        }
+    }
+    return matched.sortedBy { !it.name.startsWith(keyword, ignoreCase = true) }.take(PERSON_SUGGESTION_MAX)
 }
 
 /** 待办的完成框，在卡片右下角（18dp）：点一下把这一次标成完成 / 取消完成 */

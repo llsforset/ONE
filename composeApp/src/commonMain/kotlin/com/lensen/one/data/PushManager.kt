@@ -16,6 +16,12 @@ expect object PushManager {
 
     /** 退出登录、会话失效时调用：断开连接 */
     fun onLoggedOut()
+
+    /**
+     * 进了阴阳（假）界面：断开连接、清掉已经弹出来的通知，直到下次 [onLoggedIn] 才恢复。
+     * 假界面里不能冒出真消息的通知
+     */
+    fun silence()
 }
 
 /**

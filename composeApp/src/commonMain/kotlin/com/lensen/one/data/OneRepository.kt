@@ -107,7 +107,7 @@ class OneRepository(private val api: ApiClient) {
                 repayRemindAt = repayRemindAt,
                 imagePath = imagePath?.takeIf { it.isNotBlank() },
             ),
-        ).data ?: throw ApiException(50000, "创建结果为空")
+        ).data ?: throw ApiException(50000, "创建结果为空").also { personSuggestions = null } // 可能是新关联人：预选名单下次重取
 
     /** 记待办：名称 + 描述 + 开始/结束日期 + 提醒时间 + 备注，仅自己可见 */
     suspend fun createTodo(
@@ -195,6 +195,7 @@ class OneRepository(private val api: ApiClient) {
     /** 管理员修改已审核账单：只传改动的字段（渠道、金额、转账/还款时间、结算状态、材料） */
     suspend fun updateBill(id: Long, body: UpdateBillBody): RecordView =
         api.put<RecordView, UpdateBillBody>("/api/records/$id", body).data ?: throw ApiException(50000, "保存结果为空")
+            .also { personSuggestions = null } // 可能改了关联人：预选名单下次重取
 
     suspend fun uploadImage(bytes: ByteArray, fileName: String, mime: String): UploadView =
         api.uploadImage(bytes, fileName, mime)
@@ -227,6 +228,13 @@ class OneRepository(private val api: ApiClient) {
     suspend fun setRetentionMonths(months: Int): RetentionView =
         api.put<RetentionView, RetentionBody>("/api/retention", RetentionBody(months)).data ?: RetentionView(months)
 
+    // ---------- 关联人预选 ----------
+
+    /** 关联人预选名单（管理员）：这个团队里出现过的关联人，最近记过账的在前。取一次就缓存，记了账 / 改了账之后作废重取 */
+    private var personSuggestions: List<PersonSuggestion>? = null
+
+    suspend fun persons(): List<PersonSuggestion> = personSuggestions ?: api.get<List<PersonSuggestion>>("/api/persons").data.orEmpty().also { personSuggestions = it }
+
     // ---------- 聊天（本地缓存 + 联网刷新） ----------
 
     private val chatCache = ChatCache(LocalCache())
@@ -255,13 +263,36 @@ class OneRepository(private val api: ApiClient) {
         runCatching { api.put<Unit, ReadBody>("/api/chat/conversations/$conversationId/read", ReadBody(messageId)) }
     }
 
-    suspend fun sendMessage(conversationId: Long, content: String): MessageView =
+    suspend fun sendMessage(conversationId: Long, content: String, quoteId: Long? = null): MessageView =
         api.post<MessageView, SendMessageBody>(
-            "/api/chat/messages", SendMessageBody(conversationId, content.trim()),
+            "/api/chat/messages", SendMessageBody(conversationId, content.trim(), quoteId = quoteId),
         ).data ?: throw ApiException(50000, "发送失败")
 
+    /** 发一张图：imagePath 是已经传上去的图片（见 [uploadImage]），width / height 是它的像素宽高 */
+    suspend fun sendImage(conversationId: Long, imagePath: String, width: Int?, height: Int?, quoteId: Long? = null): MessageView =
+        api.post<MessageView, SendMessageBody>(
+            "/api/chat/messages",
+            SendMessageBody(conversationId, type = "IMAGE", imagePath = imagePath, imageW = width, imageH = height, quoteId = quoteId),
+        ).data ?: throw ApiException(50000, "发送失败")
+
+    /** 发一条语音：audioPath 是已经传上去的语音（见 [uploadImage]，同一个上传接口），seconds 是有多少秒 */
+    suspend fun sendVoice(conversationId: Long, audioPath: String, seconds: Int, quoteId: Long? = null): MessageView =
+        api.post<MessageView, SendMessageBody>(
+            "/api/chat/messages",
+            SendMessageBody(conversationId, type = "VOICE", imagePath = audioPath, audioSec = seconds, quoteId = quoteId),
+        ).data ?: throw ApiException(50000, "发送失败")
+
+    /** 取聊天里的图片（只有会话双方能取） */
+    suspend fun fetchMessageImage(messageId: Long): ByteArray = api.fetchBytes("/api/chat/messages/$messageId/image")
+
+    /** 取聊天里的语音（只有会话双方能取） */
+    suspend fun fetchMessageAudio(messageId: Long): ByteArray = api.fetchBytes("/api/chat/messages/$messageId/audio")
+
     /** 退出登录时清空本地缓存 */
-    fun clearCache() = chatCache.clear()
+    fun clearCache() {
+        chatCache.clear()
+        personSuggestions = null
+    }
 
     // ---------- 版本更新 ----------
 

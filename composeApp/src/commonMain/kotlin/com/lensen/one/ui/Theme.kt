@@ -57,6 +57,8 @@ data class OneColors(
     val eventBarAlpha: Float,
     // 日历头部「账目总览」四个字的渐变（紫 → 粉 → 琥珀），和旁边青色的「今天」区分开
     val overviewEntry: List<Color>,
+    // 「我」页上分组卡片的底色、设置页里预览框的底色：比页面底色高一点，和主题色同一个色系
+    val settingCard: Color,
 )
 
 private val LightOneColors = OneColors(
@@ -72,6 +74,7 @@ private val LightOneColors = OneColors(
     billFabContent = Color(0xFF1B7A5E),
     eventBarAlpha = 0.84f,
     overviewEntry = listOf(Color(0xFF8E24AA), Color(0xFFD81B60), Color(0xFFE65100)),
+    settingCard = Color(0xFFF2F7F6),
 )
 
 private val DarkOneColors = OneColors(
@@ -87,6 +90,7 @@ private val DarkOneColors = OneColors(
     billFabContent = Color(0xFF7ADBC8),
     eventBarAlpha = 0.62f,
     overviewEntry = listOf(Color(0xFFCE93D8), Color(0xFFF48FB1), Color(0xFFFFB74D)),
+    settingCard = Color(0xFF26262B),
 )
 
 /** 主题模式（存在本机偏好里）：跟随系统 / 始终浅色 / 始终深色 */
@@ -97,6 +101,9 @@ object ThemeMode {
 }
 
 val LocalOneColors = staticCompositionLocalOf { LightOneColors }
+
+/** 系统自己的 Density（不含 App 内调的字体大小）：聊天界面单独换字体大小时，要在它上面重新乘 */
+val LocalSystemDensity = staticCompositionLocalOf { Density(1f, 1f) }
 
 /** 语义色快捷访问 */
 object OnePalette {
@@ -132,7 +139,21 @@ fun OneTheme(
     val oneColors = if (darkTheme) DarkOneColors else LightOneColors
     val system = LocalDensity.current
     val scaled = Density(system.density, system.fontScale * fontScale)
-    CompositionLocalProvider(LocalOneColors provides oneColors, LocalDensity provides scaled) {
+    CompositionLocalProvider(
+        LocalOneColors provides oneColors,
+        LocalDensity provides scaled,
+        LocalSystemDensity provides system,
+    ) {
         MaterialTheme(colorScheme = colors, content = content)
     }
+}
+
+/**
+ * 聊天界面单独的字体大小：乘在系统字体缩放上，把全局那一档换掉（没单独设过时调用方传的就是全局的值）。
+ * 包在哪，哪里的文字就按这个大小显示
+ */
+@Composable
+fun ChatFontScale(scale: Float, content: @Composable () -> Unit) {
+    val base = LocalSystemDensity.current
+    CompositionLocalProvider(LocalDensity provides Density(base.density, base.fontScale * scale), content = content)
 }

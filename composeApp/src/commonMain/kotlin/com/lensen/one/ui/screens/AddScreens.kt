@@ -43,6 +43,7 @@ import androidx.compose.ui.unit.dp
 import com.lensen.one.data.MemberBrief
 import com.lensen.one.data.MemberInfo
 import com.lensen.one.data.OneRepository
+import com.lensen.one.data.PersonSuggestion
 import com.lensen.one.data.PresetView
 import com.lensen.one.data.RecordView
 import com.lensen.one.data.UpdateTodoBody
@@ -249,6 +250,8 @@ fun AddBillScreen(
     val isAdmin = member.role == "ADMIN"
     var channels by remember { mutableStateOf<List<PresetView>>(emptyList()) }
     var accounts by remember { mutableStateOf<List<MemberBrief>>(emptyList()) }
+    /** 这个团队里已经有名字的关联人，给下拉预选用 */
+    var persons by remember { mutableStateOf<List<PersonSuggestion>>(emptyList()) }
     var channelId by remember { mutableStateOf<Long?>(null) }
     var amountText by remember { mutableStateOf("") }
     var imageBytes by remember { mutableStateOf<ByteArray?>(null) }
@@ -286,6 +289,7 @@ fun AddBillScreen(
         loadOr(onSessionExpired, showMessage, "bill-form") {
             channels = repo.channels()
             if (isAdmin) accounts = repo.members()
+            if (isAdmin) persons = repo.persons()
         }
     }
 
@@ -360,6 +364,7 @@ fun AddBillScreen(
                 if (isAdmin) {
                     PersonCombo(
                         accounts = accounts,
+                        persons = persons,
                         text = personText,
                         selectedId = relatedMemberId,
                         expanded = personExpanded,
@@ -373,6 +378,11 @@ fun AddBillScreen(
                         onSelect = {
                             personText = it.displayName
                             relatedMemberId = it.id
+                            personExpanded = false
+                        },
+                        onPickName = {
+                            personText = it
+                            relatedMemberId = null
                             personExpanded = false
                         },
                     )
@@ -492,9 +502,11 @@ fun AddTodoScreen(
     val initMinute = remember { currentMinute() }
     var title by remember { mutableStateOf(existing?.title ?: "") }
     var description by remember { mutableStateOf(existing?.remark ?: "") }
-    // 开始时间默认当前时刻（写死 09:00 的话过了早上九点就存不了）；在日历上先点了格子就是那一天的这个时刻
+    // 开始时间默认当前时刻（写死 09:00 的话过了早上九点就存不了）；在日历上先点了格子就是那一天的这个时刻。
+    // 默认值记下来，关表单时拿它比「改没改过」（不能临时再取一次今天，跨过零点就不一样了）
+    val defaultStart = remember { initialDate ?: DateUtil.today() }
     var startDate by remember {
-        mutableStateOf(existing?.occurAt?.let { DateUtil.dateOf(it) } ?: initialDate ?: DateUtil.today())
+        mutableStateOf(existing?.occurAt?.let { DateUtil.dateOf(it) } ?: defaultStart)
     }
     var startHour by remember { mutableIntStateOf(existing?.occurAt?.substring(11, 13)?.toIntOrNull() ?: initHour) }
     var startMinute by remember { mutableIntStateOf(existing?.occurAt?.substring(14, 16)?.toIntOrNull() ?: initMinute) }
@@ -549,12 +561,14 @@ fun AddTodoScreen(
     // 有没有没保存的改动：新建看是不是碰过任何一项，编辑看和原来比有没有变
     val dirty = if (existing == null) {
         title.isNotEmpty() || description.isNotEmpty() || repeat != "NONE" ||
-            startDate != (initialDate ?: DateUtil.today()) || startHour != initHour || startMinute != initMinute ||
-            endDate != null || note.isNotEmpty() || !remindOn
+            startDate != defaultStart || startHour != initHour || startMinute != initMinute ||
+            endDate != null || note.isNotEmpty() || remindOn
     } else {
         title.trim() != (existing.title ?: "") || description.trim() != (existing.remark ?: "") || repeat != existing.repeat ||
             occurAt != existing.occurAt || endAt != existing.endAt || note.trim() != (existing.note ?: "") ||
-            remindAtFor(remindPicked) != existing.remindAt
+            // 直接比选中的时间。提醒时间已经过去的待办，不能拿「过滤掉过去时间之后的结果」来比，
+            // 不然没改也会被当成改过，一关就问「放弃这次修改？」
+            remindPicked != existing.remindAt
     }
 
     fun requestClose() {

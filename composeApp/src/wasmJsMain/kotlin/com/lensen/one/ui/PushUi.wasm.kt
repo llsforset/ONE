@@ -6,4 +6,7 @@ import androidx.compose.runtime.Composable
 actual fun NotificationPermissionRequest() = Unit
 
 @Composable
-actual fun NotificationSettingItem() = Unit
+actual fun NotificationSettingItem(onChanged: () -> Unit) = Unit
+
+/** Web 没有系统通知和省电策略 */
+actual fun notificationIssue(): String? = null

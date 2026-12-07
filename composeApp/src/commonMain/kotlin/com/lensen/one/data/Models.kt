@@ -113,6 +113,35 @@ data class MessageView(
     val mine: Boolean,
     val content: String,
     val createdAt: String? = null,
+    /** TEXT 文字 / IMAGE 图片 / VOICE 语音（文件在 content 之外，按消息 id 另取） */
+    val type: String = "TEXT",
+    /** 语音消息的时长（秒）。字段名和服务端一致（audioSec） */
+    val audioSec: Int? = null,
+    /** 图片的像素宽高：先按它留好位置，图到了不跳动 */
+    val imageW: Int? = null,
+    val imageH: Int? = null,
+    /** 引用的快照：哪一条、谁发的、内容摘要（图片写「[图片]」）。原消息被清理后快照还在 */
+    val quoteId: Long? = null,
+    val quoteName: String? = null,
+    val quoteText: String? = null,
+) {
+    val isImage: Boolean get() = type == "IMAGE"
+    val isVoice: Boolean get() = type == "VOICE"
+
+    /** 引用、列表预览里的摘要 */
+    val summary: String get() = when {
+        isImage -> "[图片]"
+        isVoice -> "[语音]"
+        else -> content
+    }
+}
+
+/** 关联人预选名单里的一项：账号人物带 memberId（按它对上账号），手写的没有 */
+@Serializable
+data class PersonSuggestion(
+    val id: Long,
+    val name: String,
+    val memberId: Long? = null,
 )
 
 // ---------- 请求体 ----------
@@ -262,8 +291,19 @@ data class AssignBody(val adminId: Long? = null)
 @Serializable
 data class CreateConversationBody(val peerChatId: String)
 
+/** 发消息：文字（content 是内容）或图片（imagePath 是上传后的路径，content 为空）；quoteId = 引用这个会话里的哪一条 */
 @Serializable
-data class SendMessageBody(val conversationId: Long, val content: String)
+data class SendMessageBody(
+    val conversationId: Long,
+    val content: String = "",
+    val type: String = "TEXT",
+    val imagePath: String? = null,
+    val imageW: Int? = null,
+    val imageH: Int? = null,
+    /** 语音的时长（秒）：type=VOICE 时必填 */
+    val audioSec: Int? = null,
+    val quoteId: Long? = null,
+)
 
 /** 服务端最新版本信息（/api/app/latest） */
 @Serializable

@@ -53,6 +53,7 @@ import com.lensen.one.ui.BackHandler
 import com.lensen.one.ui.DateUtil
 import com.lensen.one.ui.EmptyHint
 import com.lensen.one.ui.OnePalette
+import com.lensen.one.ui.MergedBillCard
 import com.lensen.one.ui.RecordCard
 import com.lensen.one.ui.formatAmount
 import com.lensen.one.ui.safeCall
@@ -250,13 +251,21 @@ fun BillOverviewScreen(
         if (drill != null) drill = null else onClose()
     }
 
-    /** 卡片上直接切换结算状态（只有管理员、已审核的账单才给这个按钮）；还款状态不受影响 */
-    fun toggleSettled(record: RecordView) {
-        val target = record.settlement != "SETTLED"
+    // 详情条目里展开着的那张合并卡片（一次只展开一张）
+    var expandedKey by remember { mutableStateOf<String?>(null) }
+
+    /**
+     * 直接切换结算状态（只有管理员、已审核的账单才给这个按钮）；还款状态不受影响。
+     * 传一张合并卡里的所有账单时：只要有一笔没结算就全部标成已结，全都结算了就全部改回未结算
+     */
+    fun toggleSettled(items: List<RecordView>) {
+        val target = items.any { it.settlement != "SETTLED" }
         scope.launch {
             safeCall(setBusy, showMessage, onSessionExpired) {
-                val updated = repo.setSettled(record, target)
-                overrides = overrides + (updated.id to updated)
+                items.forEach { r ->
+                    val updated = repo.setSettled(r, target)
+                    overrides = overrides + (updated.id to updated)
+                }
                 outTick++
                 showMessage(if (target) "已标记结清" else "已改回未结算")
                 onChanged()
@@ -264,13 +273,15 @@ fun BillOverviewScreen(
         }
     }
 
-    /** 卡片上直接切换还款状态；结算状态不受影响。还了之后这笔账会从「当前未还」里消失 */
-    fun toggleRepaid(record: RecordView) {
-        val target = record.repayment != "REPAID"
+    /** 直接切换还款状态；结算状态不受影响。还了之后这笔账会从「当前未还」里消失。合并卡同上 */
+    fun toggleRepaid(items: List<RecordView>) {
+        val target = items.any { it.repayment != "REPAID" }
         scope.launch {
             safeCall(setBusy, showMessage, onSessionExpired) {
-                val updated = repo.setRepaid(record, target)
-                overrides = overrides + (updated.id to updated)
+                items.forEach { r ->
+                    val updated = repo.setRepaid(r, target)
+                    overrides = overrides + (updated.id to updated)
+                }
                 outTick++
                 showMessage(if (target) "已标记还款" else "已改回未还款")
                 onChanged()
@@ -322,6 +333,16 @@ fun BillOverviewScreen(
                         // 最新的在前：按还款日条目看的按还款日期排，其余按转账日期
                         .sortedByDescending { if (current.bucket in repayBuckets) it.repayAt ?: "" else it.occurAt ?: "" }
                 }
+                // 按关联人合并：同一个人的账合成一张卡，不要求同一天（这一页里的条目本来就是同一种：转账的或还款的，
+                // 转账不会和还款合在一起）。只有一笔的还是一张普通卡片。哪个人最新的一笔越靠前，越排在前面
+                val groups = remember(bills, repayment) {
+                    val dayOf: (RecordView) -> String = { (if (repayment) it.repayAt else it.occurAt) ?: "" }
+                    bills.groupBy { keyOf(it) }
+                        .map { (key, list) -> Triple(key, list.first().personName, list) }
+                        .sortedByDescending { (_, _, list) -> list.maxOf(dayOf) }
+                }
+                // 换了一页，上一张展开的卡片收起来
+                LaunchedEffect(current) { expandedKey = null }
                 LazyColumn(
                     modifier = Modifier.fillMaxSize(),
                     contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 24.dp),
@@ -336,7 +357,7 @@ fun BillOverviewScreen(
                                 // 某个人本月的全部账单
                                 current.bucket == Bucket.ALL -> "${month.monthNumber} 月的账单 ${bills.size} 笔，按转账时间从新到旧"
                                 // 某一类账：所有人的，或某个人的
-                                else -> "共 ${bills.size} 笔 · ¥$total · 按日期从新到旧"
+                                else -> "共 ${bills.size} 笔 · ¥$total · 同一个关联人的合成一张卡，最新的在前"
                             },
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -357,19 +378,37 @@ fun BillOverviewScreen(
                             )
                         }
                     }
-                    items(bills, key = { it.id }) { r ->
+                    items(groups, key = { it.first }) { (key, _, list) ->
                         // 一张卡是一个条目、一个按钮（repayment 见上面取数处的说明）
-                        val approved = isAdmin && r.status == "APPROVED"
-                        RecordCard(
-                            r,
-                            repayment = repayment,
-                            // 这里都是已审核的账，徽章就不重复了，留给状态按钮的地方
-                            showStatus = r.status != "APPROVED",
-                            onClick = { onOpenRecord(r.id) },
-                            onToggle = if (approved) {
-                                { if (repayment) toggleRepaid(r) else toggleSettled(r) }
-                            } else null,
-                        )
+                        fun approved(r: RecordView) = isAdmin && r.status == "APPROVED"
+                        if (list.size == 1) {
+                            val r = list.first()
+                            RecordCard(
+                                r,
+                                repayment = repayment,
+                                // 这里都是已审核的账，徽章就不重复了，留给状态按钮的地方
+                                showStatus = r.status != "APPROVED",
+                                onClick = { onOpenRecord(r.id) },
+                                onToggle = if (approved(r)) {
+                                    { if (repayment) toggleRepaid(listOf(r)) else toggleSettled(listOf(r)) }
+                                } else null,
+                            )
+                        } else {
+                            // 同一个人的几笔合成一张：卡片上的按钮管全部，展开后每一笔有自己的按钮
+                            MergedBillCard(
+                                records = list,
+                                repayment = repayment,
+                                expanded = expandedKey == key,
+                                onToggleExpand = { expandedKey = if (expandedKey == key) null else key },
+                                onOpenRecord = { onOpenRecord(it.id) },
+                                onToggle = if (list.all { approved(it) }) {
+                                    { if (repayment) toggleRepaid(list) else toggleSettled(list) }
+                                } else null,
+                                onToggleOne = { r ->
+                                    if (approved(r)) { if (repayment) toggleRepaid(listOf(r)) else toggleSettled(listOf(r)) }
+                                },
+                            )
+                        }
                     }
                 }
             } else {

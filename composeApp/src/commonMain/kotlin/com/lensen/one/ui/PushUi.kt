@@ -10,8 +10,15 @@ import androidx.compose.runtime.Composable
 expect fun NotificationPermissionRequest()
 
 /**
- * 设置页「通用」里的一项：系统通知被关掉时显示一行「去开启」（拒绝过权限、或在系统设置里关掉的）。
+ * 「我 → 通知与后台连接」里的一项：系统通知被关掉时显示一行「去开启」（拒绝过权限、或在系统设置里关掉的）。
+ * 从系统设置页回来后调 onChanged：调用方据此重新判断还有没有问题
  * 通知正常时不显示任何东西。
  */
 @Composable
-expect fun NotificationSettingItem()
+expect fun NotificationSettingItem(onChanged: () -> Unit = {})
+
+/**
+ * 通知和后台连接现在有没有要用户处理的事（系统通知被关了、省电策略还管着这个 App）。
+ * 有就返回一句话说明，「我」页据此显示「通知与后台连接」这个入口；都正常返回 null。桌面和 Web 没有这些，恒为 null
+ */
+expect fun notificationIssue(): String?

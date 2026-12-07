@@ -1,6 +1,13 @@
 package com.lensen.one.ui.screens
 
 import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -23,6 +30,8 @@ import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -47,9 +56,11 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -66,6 +77,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.lensen.one.data.OneRepository
 import com.lensen.one.data.RecordView
+import com.lensen.one.data.SessionExpiredException
 import com.lensen.one.ui.BackHandler
 import com.lensen.one.ui.DateUtil
 import com.lensen.one.ui.expandRecurring
@@ -76,7 +88,11 @@ import com.lensen.one.ui.TodoCard
 import com.lensen.one.ui.formatMoney
 import com.lensen.one.ui.loadOr
 import com.lensen.one.ui.safeCall
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.datetime.DateTimeUnit
 import kotlinx.datetime.LocalDate
 import kotlinx.datetime.minus
@@ -174,6 +190,89 @@ private fun rowHeightFor(lanes: Int): Dp =
     maxOf(ROW_HEIGHT, BAR_TOP + BAR_HEIGHT * lanes + BAR_GAP * (lanes - 1) + 4.dp)
 
 /**
+ * 月历分页里的一页，就是一个月的日期格子（星期标题在分页外面，不跟着滑）。
+ * selected 是当前页上选中的那一天；相邻的月份不是当前页，传 null（不高亮）。
+ * 收起成一行时留的是 selected（没有就看 anchor，这个月的「同一天」）所在的那一周：两边翻过来正好接上
+ */
+@Composable
+private fun MonthPage(
+    month: LocalDate,
+    records: List<RecordView>,
+    anchor: LocalDate,
+    selected: LocalDate?,
+    collapsed: Boolean,
+    onSelect: (LocalDate) -> Unit,
+) {
+    val weeks = remember(month) { DateUtil.monthGrid(month).chunked(7) }
+    val expanded = remember(records, month) { expandedFor(month, records) }
+
+    // 每周各事件落在哪一行；6 行的月份下方空间紧，最多排 3 行，其余月份 4 行，再多的折叠成 +N
+    val maxLanes = if (weeks.size >= 6) 3 else 4
+    val layouts = remember(month, expanded, maxLanes) { weeks.map { layoutWeek(it, expanded, maxLanes) } }
+    val lanesNeeded = (layouts.maxOfOrNull { w -> w.maxOfOrNull { it.second } ?: -1 } ?: -1) + 1
+    val rowHeight = rowHeightFor(minOf(lanesNeeded, maxLanes))
+
+    // 收起成一行时留哪一周：选中的那一天（没选中就看这个月的同一天）所在的那一周
+    val keep = selected ?: anchor
+    val keepIndex = weeks.indexOfFirst { week -> week.any { it == keep } }.coerceAtLeast(0)
+
+    // 分页里的一页是个盒子，几周要自己竖着摞起来
+    Column(Modifier.fillMaxWidth()) {
+        weeks.forEachIndexed { i, week ->
+            GridCell(visible = !collapsed || i == keepIndex, height = rowHeight) {
+                WeekRow(
+                    week = week,
+                    placed = layouts[i],
+                    maxLanes = maxLanes,
+                    rowHeight = rowHeight,
+                    selected = selected,
+                    onSelect = { it?.let(onSelect) },
+                )
+            }
+        }
+    }
+}
+
+/** 月历分页里「今天」所在的页号。页号没有上下限，往两边都能一直翻，所以放在一个很大的数的正中间 */
+private const val HOME_PAGE = 1 shl 30
+
+/**
+ * 并行拉几个月的账单和待办。哪个月失败就跳过哪个月（onFailed 里报告），不让一个月拖住整页；
+ * 会话失效、页面被切走照常往上抛
+ */
+private suspend fun loadMonths(
+    repo: OneRepository,
+    keys: List<String>,
+    onFailed: (String) -> Unit,
+): Map<String, List<RecordView>> = coroutineScope {
+    keys.map { key ->
+        async {
+            try {
+                key to repo.recordsMonth(key)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: SessionExpiredException) {
+                throw e
+            } catch (e: Exception) {
+                onFailed(key)
+                null
+            }
+        }
+    }.awaitAll().filterNotNull().toMap()
+}
+
+/** 这个月的月历网格里，重复待办展开成每一次之后、真正会落进网格的记录。
+ *  首尾两周带着上月/下月的几天（网格里是空位），范围按整周的头尾算 */
+private fun expandedFor(month: LocalDate, records: List<RecordView>): List<RecordView> {
+    val weeks = DateUtil.monthGrid(month).chunked(7)
+    val firstLead = weeks.first().indexOfFirst { it != null }
+    val lastTail = weeks.last().indexOfLast { it != null }
+    val from = weeks.first()[firstLead]!!.minus(firstLead, DateTimeUnit.DAY)
+    val to = weeks.last()[lastTail]!!.plus(6 - lastTail, DateTimeUnit.DAY)
+    return expandRecurring(records, from, to)
+}
+
+/**
  * 日历（苹果日历式）：事件横条直接画在行画布上。
  * - 账单：转账日与还款日各一条，同一天合并成一条，条上一律只显示金额（文字只留给待办）。
  *   同一天、同一个关联人的账单再合成一条，金额相加（合并只是为了看着省事，底下的记录还是各管各的）。
@@ -184,10 +283,11 @@ private fun rowHeightFor(lanes: Int): Dp =
  * - 点格子查看下方「详情条目」；点条目打开条目详情；卡片上可以直接「标记已结 / 已还」，
  *   合并的卡片（MergedBillCard）点状态按钮里面所有账单一起变；
  *   底部固定操作条双入口：记待办 / 记一笔（不悬浮、不压卡片）；顶部「账目总览」看本月与按人的统计
- * - 手势（月历、「详情条目」的标题和列表上都行，底部两个按钮除外；只看不拦，不影响点击和列表滚动）：
+ * - 翻月：月历是一个月一页的横向分页，日期格子跟着手指走，松手过了半页才翻过去（和别的日历软件一样）；
+ *   两边各一个月的数据提前备好。顶上年月那一行、下面的列表上左右滑也能翻月（那种是整页滑过去）
+ * - 其他手势（月历、「详情条目」的标题和列表上都行，底部两个按钮除外；只看不拦，不影响点击和列表滚动）：
  *   往上滑 = 月历收缩成一行，只留选中的那一天所在的那一周（默认选中的是今天），下面的详情顶上来、照常滚动；
- *   往下滑 = 复原；往左滑 = 下个月，往右滑 = 上个月。月历收着的时候列表不下拉刷新（往下滑是展开月历），
- *   展开着的时候照旧可以下拉刷新
+ *   往下滑 = 复原。月历收着的时候列表不下拉刷新（往下滑是展开月历），展开着的时候照旧可以下拉刷新
  */
 @Composable
 fun CalendarScreen(
@@ -205,9 +305,17 @@ fun CalendarScreen(
     onOpenRecord: (recordId: Long, entry: BillEntry, date: String?) -> Unit = { _, _, _ -> },
     onChanged: () -> Unit = {},
 ) {
-    var month by remember { mutableStateOf(DateUtil.today()) }
+    // 今天在 HOME_PAGE 那一页；别的页 = 这个月的同一个日子往前 / 往后数几个月
+    val startMonth = remember { DateUtil.today() }
+    fun monthOf(page: Int): LocalDate = DateUtil.addMonths(startMonth, page - HOME_PAGE)
+    val pager = rememberPagerState(initialPage = HOME_PAGE) { Int.MAX_VALUE }
+    // 翻到哪一页了：拖着的时候过了半页就算翻过去，顶上的年月、下面的详情跟着换
+    var page by remember { mutableIntStateOf(HOME_PAGE) }
+    val month = monthOf(page)
     var selected by remember { mutableStateOf(DateUtil.today()) }
-    var records by remember { mutableStateOf<List<RecordView>>(emptyList()) }
+    /** 各个月的账单和待办。当前月和它两边各一个月都提前备好，翻过去不用等 */
+    var recordsByMonth by remember { mutableStateOf<Map<String, List<RecordView>>>(emptyMap()) }
+    val records = recordsByMonth[DateUtil.monthKey(month)] ?: emptyList()
     var refreshing by remember { mutableStateOf(false) }
     var showOverview by remember { mutableStateOf(false) }
     /** 月历收缩成一行（选中日期所在的那一周）：给下面的详情腾地方 */
@@ -218,13 +326,33 @@ fun CalendarScreen(
     var expandedKey by remember { mutableStateOf<String?>(null) }
     val scope = rememberCoroutineScope()
 
-    LaunchedEffect(month, refreshTick) {
-        loadOr(onSessionExpired, showMessage, "calendar") {
-            records = repo.recordsMonth(DateUtil.monthKey(month))
+    // 翻到新一页：选中日换成那个月的「同一天」（回到今天那一页就是今天），和点箭头翻月一个效果
+    LaunchedEffect(pager) {
+        snapshotFlow { pager.settledPage }.collect { p ->
+            page = p
+            selected = monthOf(p)
+        }
+    }
+
+    // 当前月和两边各一个月一起拉；翻月、数据有变动（refreshTick）时都重拉这三个月
+    LaunchedEffect(page, refreshTick) {
+        val keys = ((page - 1)..(page + 1)).map { DateUtil.monthKey(monthOf(it)) }
+        try {
+            val fresh = loadMonths(repo, keys) { showMessage("有月份的账目没加载出来，下拉可以重试") }
+            // 只留着前后三个月的，翻得再远也不会越攒越多
+            val keep = ((page - 3)..(page + 3)).map { DateUtil.monthKey(monthOf(it)) }.toSet()
+            recordsByMonth = (recordsByMonth + fresh).filterKeys { it in keep }
+        } catch (_: SessionExpiredException) {
+            onSessionExpired()
         }
     }
     // 换了一天，上一张展开的卡片收起来
     LaunchedEffect(selected) { expandedKey = null }
+
+    /** 某一笔账 / 待办在服务端改过了：所有加载过的月份里它的那份都换成新的 */
+    fun replaceRecord(updated: RecordView) {
+        recordsByMonth = recordsByMonth.mapValues { (_, list) -> list.map { if (it.id == updated.id) updated else it } }
+    }
 
     if (showOverview) {
         BillOverviewScreen(
@@ -257,7 +385,7 @@ fun CalendarScreen(
             safeCall(setBusy, showMessage, onSessionExpired) {
                 items.forEach { r ->
                     val updated = repo.setSettled(r, target)
-                    records = records.map { if (it.id == updated.id) updated else it }
+                    replaceRecord(updated)
                 }
                 showMessage(if (target) "已标记结清" else "已改回未结算")
                 onChanged()
@@ -272,7 +400,7 @@ fun CalendarScreen(
             safeCall(setBusy, showMessage, onSessionExpired) {
                 items.forEach { r ->
                     val updated = repo.setRepaid(r, target)
-                    records = records.map { if (it.id == updated.id) updated else it }
+                    replaceRecord(updated)
                 }
                 showMessage(if (target) "已标记还款" else "已改回未还款")
                 onChanged()
@@ -285,21 +413,13 @@ fun CalendarScreen(
         scope.launch {
             safeCall(setBusy, showMessage, onSessionExpired) {
                 val updated = repo.setTodoDone(record.id, date, done)
-                records = records.map { if (it.id == record.id) it.copy(doneDates = updated.doneDates) else it }
+                replaceRecord(record.copy(doneDates = updated.doneDates))
                 onChanged()
             }
         }
     }
 
-    val weeks = remember(month) { DateUtil.monthGrid(month).chunked(7) }
-    // 重复待办展开成当月网格范围内的每一次。首尾两周带着上月/下月的几天（网格里是空位），范围按整周的头尾算
-    val expanded = remember(records, month) {
-        val firstLead = weeks.first().indexOfFirst { it != null }
-        val lastTail = weeks.last().indexOfLast { it != null }
-        val from = weeks.first()[firstLead]!!.minus(firstLead, DateTimeUnit.DAY)
-        val to = weeks.last()[lastTail]!!.plus(6 - lastTail, DateTimeUnit.DAY)
-        expandRecurring(records, from, to)
-    }
+    val expanded = remember(records, month) { expandedFor(month, records) }
 
     fun coversDay(r: RecordView, prefix: String): Boolean {
         val start = r.occurAt?.take(10) ?: return false
@@ -330,53 +450,69 @@ fun CalendarScreen(
             .map { group -> DayEntry(group.map { it.record }, group.first().repay) }
     }
 
-    // 每周各事件落在哪一行；6 行的月份下方空间紧，最多排 3 行，其余月份 4 行，再多的折叠成 +N
-    val maxLanes = if (weeks.size >= 6) 3 else 4
-    val layouts = remember(month, expanded, maxLanes) { weeks.map { layoutWeek(it, expanded, maxLanes) } }
-    val lanesNeeded = (layouts.maxOfOrNull { w -> w.maxOfOrNull { it.second } ?: -1 } ?: -1) + 1
-    val rowHeight = rowHeightFor(minOf(lanesNeeded, maxLanes))
+    /** 左右滑一下 = 翻一页（整页滑过去） */
+    fun goTo(delta: Int) {
+        scope.launch { pager.animateScrollToPage(pager.settledPage + delta) }
+    }
 
-    // 收缩成一行时留哪一周：选中日期所在的那一周（selected 一直有值，默认是今天）
-    val selectedIndex = weeks.indexOfFirst { week -> week.any { it == selected } }.coerceAtLeast(0)
+    fun goToday() {
+        selected = DateUtil.today()
+        scope.launch {
+            // 隔了好几个月就直接跳过去，一页页翻太慢
+            if (abs(pager.settledPage - HOME_PAGE) > 1) pager.scrollToPage(HOME_PAGE) else pager.animateScrollToPage(HOME_PAGE)
+        }
+    }
+
+    val onSwipeUp: () -> Unit = { collapsed = true }
+    val onSwipeDown: () -> Unit = {
+        // 这一下是把月历展开。月历一展开，列表的下拉刷新就恢复可用了，
+        // 手指还没抬起来的那半段滑动会被它当成下拉刷新——所以抬手之前先屏蔽掉
+        if (collapsed) {
+            collapsed = false
+            pullBlocked = true
+        }
+    }
+    val onGestureEnd: () -> Unit = { pullBlocked = false }
 
     Box(Modifier.fillMaxSize()) {
         // 收缩着月历时返回键先复原，而不是退出 App
         BackHandler(enabled = collapsed) { collapsed = false }
         Column(Modifier.fillMaxSize().padding(horizontal = 16.dp)) {
-            // 月历、「详情条目」的标题和列表都在这一块里：在它上面任何位置上滑 = 月历收成一行、下滑 = 复原，
-            // 左右滑 = 切到下月 / 上月。底部操作条在它外面，按钮上滑动不触发。
-            // 手势只看不拦，格子点击、卡片点击、列表滚动照常响应
+            // 顶上年月这一行 + 星期标题：不跟着手指滑，左右滑一下翻一页
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .weight(1f)
                     .onSwipe(
-                        onSwipeUp = { collapsed = true },
-                        onSwipeDown = {
-                            // 这一下是把月历展开。月历一展开，列表的下拉刷新就恢复可用了，
-                            // 手指还没抬起来的那半段滑动会被它当成下拉刷新——所以抬手之前先屏蔽掉
-                            if (collapsed) {
-                                collapsed = false
-                                pullBlocked = true
-                            }
-                        },
+                        onSwipeUp = onSwipeUp,
+                        onSwipeDown = onSwipeDown,
                         // 手指往左划是看下个月，往右划是看上个月（和顶上两个箭头一个意思）
-                        onSwipeLeft = { month = DateUtil.addMonths(month, 1); selected = month },
-                        onSwipeRight = { month = DateUtil.addMonths(month, -1); selected = month },
-                        onGestureEnd = { pullBlocked = false },
+                        onSwipeLeft = { goTo(1) },
+                        onSwipeRight = { goTo(-1) },
+                        onGestureEnd = onGestureEnd,
                     ),
             ) {
                 Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
-                    IconButton(onClick = { month = DateUtil.addMonths(month, -1); selected = month }) {
+                    IconButton(onClick = { goTo(-1) }) {
                         Icon(Icons.Outlined.ChevronLeft, contentDescription = "上月")
                     }
-                    Text(
-                        "${month.year} 年 ${month.monthNumber} 月",
-                        style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.Bold,
-                        maxLines = 1,
+                    // 年月跟着翻页的方向滑进滑出：往后翻新的从右边进来，往回翻从左边进来
+                    AnimatedContent(
+                        targetState = month,
+                        transitionSpec = {
+                            val forward = targetState > initialState
+                            (slideInHorizontally { if (forward) it else -it } + fadeIn()) togetherWith
+                                (slideOutHorizontally { if (forward) -it else it } + fadeOut())
+                        },
+                        label = "monthLabel",
                         modifier = Modifier.weight(1f),
-                    )
+                    ) { m ->
+                        Text(
+                            "${m.year} 年 ${m.monthNumber} 月",
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1,
+                        )
+                    }
                     TextButton(
                         onClick = { showOverview = true },
                         contentPadding = PaddingValues(horizontal = 6.dp),
@@ -390,40 +526,61 @@ fun CalendarScreen(
                         )
                     }
                     TextButton(
-                        onClick = { month = DateUtil.today(); selected = month },
+                        onClick = { goToday() },
                         contentPadding = PaddingValues(horizontal = 6.dp),
                     ) { Text("今天") }
-                    IconButton(onClick = { month = DateUtil.addMonths(month, 1); selected = month }) {
+                    IconButton(onClick = { goTo(1) }) {
                         Icon(Icons.Outlined.ChevronRight, contentDescription = "下月")
                     }
                 }
 
-                // 收缩时星期标题和其余几周的高度收到 0，选中的那一周留着：下面的详情平滑地顶上来
-                Column(Modifier.fillMaxWidth()) {
-                    GridCell(visible = !collapsed, height = WEEKDAY_HEIGHT) {
-                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                            listOf("一", "二", "三", "四", "五", "六", "日").forEach { d ->
-                                Box(Modifier.size(40.dp), contentAlignment = Alignment.Center) {
-                                    Text(d, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                                }
+                // 收缩时星期标题的高度收到 0，下面的详情平滑地顶上来
+                GridCell(visible = !collapsed, height = WEEKDAY_HEIGHT) {
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                        listOf("一", "二", "三", "四", "五", "六", "日").forEach { d ->
+                            Box(Modifier.size(40.dp), contentAlignment = Alignment.Center) {
+                                Text(d, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
                             }
                         }
                     }
-
-                    weeks.forEachIndexed { i, week ->
-                        GridCell(visible = !collapsed || i == selectedIndex, height = rowHeight) {
-                            WeekRow(
-                                week = week,
-                                placed = layouts[i],
-                                maxLanes = maxLanes,
-                                rowHeight = rowHeight,
-                                selected = selected,
-                                onSelect = { it?.let { selected = it } },
-                            )
-                        }
-                    }
                 }
+            }
 
+            // 月历：一个月一页，横向分页。在这上面上下滑还是「收成一行 / 复原」；
+            // 左右滑由分页自己处理（格子跟着手指走），这里不能再管，不然会跟手指抢
+            HorizontalPager(
+                state = pager,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .onSwipe(onSwipeUp = onSwipeUp, onSwipeDown = onSwipeDown, onGestureEnd = onGestureEnd)
+                    // 5 行的月份和 6 行的月份高度不一样：换页的时候高度平滑地变，不突然跳一下
+                    .animateContentSize(),
+            ) { p ->
+                val pageMonth = monthOf(p)
+                MonthPage(
+                    month = pageMonth,
+                    records = recordsByMonth[DateUtil.monthKey(pageMonth)] ?: emptyList(),
+                    anchor = pageMonth,
+                    // 只有当前这一页有选中的日子；两边的是相邻月份，翻过去之前不高亮
+                    selected = if (p == page) selected else null,
+                    collapsed = collapsed,
+                    onSelect = { selected = it },
+                )
+            }
+
+            // 「详情条目」的标题 + 列表：上下滑是收起 / 复原，左右滑翻一页
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .weight(1f)
+                    .onSwipe(
+                        onSwipeUp = onSwipeUp,
+                        onSwipeDown = onSwipeDown,
+                        onSwipeLeft = { goTo(1) },
+                        onSwipeRight = { goTo(-1) },
+                        onGestureEnd = onGestureEnd,
+                    ),
+            ) {
                 val dayList = entriesOn(selected)
                 Text(
                     "${selected.monthNumber} 月 ${selected.dayOfMonth} 日 · 详情条目",
@@ -474,9 +631,13 @@ fun CalendarScreen(
                                     scope.launch {
                                         refreshing = true
                                         try {
-                                            records = repo.recordsMonth(DateUtil.monthKey(month))
+                                            val keys = ((page - 1)..(page + 1)).map { DateUtil.monthKey(monthOf(it)) }
+                                            val fresh = loadMonths(repo, keys) { showMessage("刷新失败，请检查网络") }
+                                            recordsByMonth = recordsByMonth + fresh
                                         } catch (e: kotlinx.coroutines.CancellationException) {
                                             throw e
+                                        } catch (_: SessionExpiredException) {
+                                            onSessionExpired()
                                         } catch (_: Exception) {
                                             showMessage("刷新失败，请检查网络")
                                         } finally {
@@ -718,7 +879,8 @@ private fun WeekRow(
     placed: List<Pair<WeekEvent, Int>>,
     maxLanes: Int,
     rowHeight: Dp,
-    selected: LocalDate,
+    /** 选中的那一天；相邻月份没有，为 null */
+    selected: LocalDate?,
     onSelect: (LocalDate?) -> Unit,
 ) {
     BoxWithConstraints(Modifier.fillMaxWidth().height(rowHeight)) {

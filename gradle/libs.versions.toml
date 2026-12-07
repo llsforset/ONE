@@ -7,6 +7,9 @@ composeMaterial3 = "1.9.0"
 ktor = "3.6.2"
 kotlinxSerializationJson = "1.13.0"
 kotlinxDatetime = "0.7.1"
+androidxCamera = "1.4.2"
+androidxBiometric = "1.4.0"
+androidxFragment = "1.8.9"
 
 androidCompileSdk = "36"
 androidMinSdk = "24"
@@ -26,6 +29,14 @@ ktor-client-okhttp = { module = "io.ktor:ktor-client-okhttp", version.ref = "kto
 ktor-client-cio = { module = "io.ktor:ktor-client-cio", version.ref = "ktor" }
 kotlinx-serialization-json = { module = "org.jetbrains.kotlinx:kotlinx-serialization-json", version.ref = "kotlinxSerializationJson" }
 kotlinx-datetime = { module = "org.jetbrains.kotlinx:kotlinx-datetime", version.ref = "kotlinxDatetime" }
+# 聊天里的拍照页（CameraX）：core + camera2 出图，lifecycle 让取景跟着页面起停，view 提供取景控件
+androidx-camera-core = { module = "androidx.camera:camera-core", version.ref = "androidxCamera" }
+androidx-camera-camera2 = { module = "androidx.camera:camera-camera2", version.ref = "androidxCamera" }
+androidx-camera-lifecycle = { module = "androidx.camera:camera-lifecycle", version.ref = "androidxCamera" }
+androidx-camera-view = { module = "androidx.camera:camera-view", version.ref = "androidxCamera" }
+# 应用锁的指纹 / 面容解锁：biometric 弹系统的验证框，它要挂在 FragmentActivity 上（fragment 提供）
+androidx-biometric = { module = "androidx.biometric:biometric", version.ref = "androidxBiometric" }
+androidx-fragment-ktx = { module = "androidx.fragment:fragment-ktx", version.ref = "androidxFragment" }
 
 [plugins]
 androidApplication = { id = "com.android.application", version.ref = "agp" }

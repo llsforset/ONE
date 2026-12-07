@@ -33,7 +33,11 @@ class Conversation {
     var createdAt: LocalDateTime? = null
 }
 
-/** 聊天消息（3 个月硬清理） */
+/**
+ * 聊天消息（3 个月硬清理）。msgType 是 TEXT（content 是文字）、IMAGE（content 是空串，图在 imagePath）
+ * 或 VOICE（语音文件也在 imagePath，audioSec 是有多少秒）。
+ * quote* 是引用的快照：引用的那条消息以后可能被清理，快照留着，引用照样看得懂
+ */
 @TableName("message")
 class Message {
     @TableId(type = IdType.AUTO)
@@ -45,6 +49,28 @@ class Message {
     var senderId: Long = 0
     var content: String = ""
     var createdAt: LocalDateTime? = null
+
+    /** TEXT / IMAGE / VOICE */
+    var msgType: String = "TEXT"
+    /** 图片、语音消息的文件（相对上传根目录） */
+    var imagePath: String? = null
+    var imageW: Int? = null
+    var imageH: Int? = null
+    var quoteId: Long? = null
+    var quoteName: String? = null
+    var quoteText: String? = null
+    /** 语音消息的时长（秒） */
+    var audioSec: Int? = null
+
+    val isImage: Boolean get() = msgType == "IMAGE"
+    val isVoice: Boolean get() = msgType == "VOICE"
+
+    /** 列表里那一行、引用里的摘要：图片写「[图片]」，语音写「[语音]」 */
+    fun preview(): String = when {
+        isImage -> "[图片]"
+        isVoice -> "[语音]"
+        else -> content
+    }
 }
 
 /** 会话已读位置：每人每个会话一条，记已读到的最后一条消息 id */

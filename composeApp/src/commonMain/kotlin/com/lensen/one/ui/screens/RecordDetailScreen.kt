@@ -60,6 +60,7 @@ import androidx.compose.ui.window.DialogProperties
 import com.lensen.one.data.MemberBrief
 import com.lensen.one.data.MemberInfo
 import com.lensen.one.data.OneRepository
+import com.lensen.one.data.PersonSuggestion
 import com.lensen.one.data.PresetView
 import com.lensen.one.data.RecordView
 import com.lensen.one.data.UpdateBillBody
@@ -219,10 +220,12 @@ fun RecordDetailScreen(
                     entry = entry,
                     editable = isAdmin && r.status == "APPROVED",
                     onClose = onClose,
+                    // 保存成功就收回去，回到点开它的那个列表（保存成功的提示在外层照样看得见）
                     onSaved = { updated ->
                         base = updated
                         record = updated
                         onChanged()
+                        onClose()
                     },
                     onSwitchEntry = onSwitchEntry,
                     setBusy = setBusy,
@@ -499,6 +502,8 @@ private fun TransferEditForm(
     var form by remember(record.id) { mutableStateOf(TransferForm(record)) }
     var channels by remember { mutableStateOf<List<PresetView>>(emptyList()) }
     var accounts by remember { mutableStateOf<List<MemberBrief>>(emptyList()) }
+    /** 这个团队里已经有名字的关联人，给下拉预选用 */
+    var persons by remember { mutableStateOf<List<PersonSuggestion>>(emptyList()) }
     var submitted by remember { mutableStateOf(false) }
     var showDiscard by remember { mutableStateOf(false) }
     /** 改了关联人、而且这个人物名下不止一笔：保存前先确认（会一起改） */
@@ -516,6 +521,7 @@ private fun TransferEditForm(
         loadOr(onSessionExpired, showMessage, "bill-detail") {
             channels = repo.channels()
             accounts = repo.members()
+            persons = repo.persons()
         }
     }
 
@@ -600,6 +606,7 @@ private fun TransferEditForm(
         // 关联人可以改：选别的账号，或者手写姓名。改的是这个人物名下的所有账单，不止这一笔
         PersonCombo(
             accounts = accounts,
+            persons = persons,
             text = form.personText,
             selectedId = form.personMemberId,
             expanded = form.personExpanded,
@@ -613,6 +620,11 @@ private fun TransferEditForm(
             onSelect = {
                 form.personText = it.displayName
                 form.personMemberId = it.id
+                form.personExpanded = false
+            },
+            onPickName = {
+                form.personText = it
+                form.personMemberId = null
                 form.personExpanded = false
             },
         )

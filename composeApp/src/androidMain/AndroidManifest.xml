@@ -12,6 +12,13 @@
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
     <!-- 设置页里「把 ONE 设为不受省电限制」要用的系统弹窗 -->
     <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
+    <!-- 聊天里可以拍照发图：App 自己的取景页要相机权限（第一次点「拍照」时申请）。
+         没有摄像头的设备也能装、其他功能照常能用 -->
+    <uses-permission android:name="android.permission.CAMERA" />
+    <uses-feature android:name="android.hardware.camera" android:required="false" />
+    <!-- 聊天按住说话要录音：第一次用时才申请 -->
+    <uses-permission android:name="android.permission.RECORD_AUDIO" />
+    <uses-feature android:name="android.hardware.microphone" android:required="false" />
 
     <application
         android:name=".OneApp"

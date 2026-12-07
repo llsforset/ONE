@@ -63,6 +63,14 @@ kotlin {
         val androidMain by getting {
             dependencies {
                 implementation(libs.androidx.activity.compose)
+                // 聊天里拍照用的应用内相机页（见 Camera.android.kt），只在安卓上有
+                implementation(libs.androidx.camera.core)
+                implementation(libs.androidx.camera.camera2)
+                implementation(libs.androidx.camera.lifecycle)
+                implementation(libs.androidx.camera.view)
+                // 应用锁的指纹解锁（见 ui/Biometric.android.kt）
+                implementation(libs.androidx.biometric)
+                implementation(libs.androidx.fragment.ktx)
                 // OkHttp 引擎：连接池自带「服务端已关闭的空闲连接」检测与自动重连。
                 // Ktor 默认依赖 OkHttp 5.x（要求 compileSdk 37），这里锁定 4.12
                 implementation(libs.ktor.client.okhttp)
@@ -96,8 +104,8 @@ android {
         applicationId = "com.lensen.one"
         minSdk = libs.versions.androidMinSdk.get().toInt()
         targetSdk = libs.versions.androidTargetSdk.get().toInt()
-        versionCode = 9
-        versionName = "1.1.5"
+        versionCode = 10
+        versionName = "1.1.6"
     }
 
     packaging {
