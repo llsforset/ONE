@@ -26,6 +26,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -38,6 +39,8 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.lensen.one.data.MemberBrief
@@ -59,7 +62,7 @@ import kotlinx.coroutines.launch
  * 用户管理与审核分配列出全员，可按用户名 / 昵称搜索
  */
 
-/** 用户管理：新增用户、搜索、升降管理员 */
+/** 用户管理：新增用户、搜索、升降管理员、按人开关简洁视图 */
 @Composable
 fun UsersScreen(
     repo: OneRepository,
@@ -88,6 +91,10 @@ fun UsersScreen(
     // 改角色：先说清楚后果，等确认
     var roleTarget by remember { mutableStateOf<MemberBrief?>(null) }
     var roleError by remember { mutableStateOf<String?>(null) }
+
+    // 改简洁视图：同样先说清楚后果，等确认
+    var viewTarget by remember { mutableStateOf<MemberBrief?>(null) }
+    var viewError by remember { mutableStateOf<String?>(null) }
 
     val scope = rememberCoroutineScope()
 
@@ -135,12 +142,27 @@ fun UsersScreen(
                 Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
                     Column(Modifier.weight(1f)) {
                         Text("${m.displayName}（${m.username}）", style = MaterialTheme.typography.bodyMedium)
-                        Text(
-                            if (m.role == "ADMIN") "管理员" else "成员",
-                            style = MaterialTheme.typography.labelMedium,
-                            color = if (m.role == "ADMIN") MaterialTheme.colorScheme.primary
-                            else MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
+                        // 第二行：身份在左，简洁视图的开关靠右（放在名字旁边会把名字挤得折行）
+                        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                            Text(
+                                if (m.role == "ADMIN") "管理员" else "成员",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = if (m.role == "ADMIN") MaterialTheme.colorScheme.primary
+                                else MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                            Spacer(Modifier.weight(1f))
+                            // 简洁视图按人开关：拨一下先说清楚后果，等确认
+                            Text(
+                                "简洁视图",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                            Switch(
+                                checked = m.simpleView,
+                                onCheckedChange = { viewError = null; viewTarget = m },
+                                modifier = Modifier.semantics { contentDescription = "简洁视图" },
+                            )
+                        }
                     }
                     TextButton(onClick = { roleError = null; roleTarget = m }) {
                         Text(if (m.role == "ADMIN") "降为成员" else "升为管理员")
@@ -197,6 +219,51 @@ fun UsersScreen(
                 }
             },
             dismissButton = { TextButton(onClick = { roleTarget = null }) { Text("取消") } },
+        )
+    }
+
+    // 改简洁视图：先说清楚后果
+    viewTarget?.let { m ->
+        val enable = !m.simpleView
+        val self = m.id == me.id
+        AlertDialog(
+            onDismissRequest = { viewTarget = null },
+            title = { Text(if (enable) "给 ${m.displayName} 开简洁视图？" else "给 ${m.displayName} 关简洁视图？") },
+            text = {
+                Column {
+                    Text(
+                        when {
+                            // 自己给自己开：改完当前登录立刻失效，回到登录页
+                            enable && self -> "开了之后你这边只剩聊天、待办和设置：记账、审核相关的都看不到，也不能再提交账单。改完后需要重新登录。"
+                            enable -> "开了之后 TA 只能用聊天、待办和设置：记账、审核相关的都看不到，也不能再提交账单。TA 需要重新登录后才会生效。"
+                            self -> "关掉之后记账、审核相关的功能恢复。改完后需要重新登录。"
+                            else -> "关掉之后 TA 重新登录，记账、审核相关的功能就恢复了。"
+                        },
+                    )
+                    // 比如「成员不存在」
+                    FieldError(viewError)
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    scope.launch {
+                        dialogCall(setBusy, onError = { viewError = it }, onSessionExpired) {
+                            repo.setSimpleView(m.id, enable)
+                            viewTarget = null
+                            if (self) {
+                                showMessage("简洁视图已变更，请重新登录")
+                                onLogout()
+                            } else {
+                                showMessage(if (enable) "已开简洁视图，TA 需要重新登录" else "已关简洁视图，TA 需要重新登录")
+                                reload++
+                            }
+                        }
+                    }
+                }) {
+                    Text(if (enable) "开启" else "关闭", color = MaterialTheme.colorScheme.primary)
+                }
+            },
+            dismissButton = { TextButton(onClick = { viewTarget = null }) { Text("取消") } },
         )
     }
 

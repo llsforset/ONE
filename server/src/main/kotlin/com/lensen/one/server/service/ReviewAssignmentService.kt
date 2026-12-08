@@ -23,6 +23,7 @@ class ReviewAssignmentService(
 ) {
     /** 全租户的分配关系 + 成员/管理员名字（管理员视角） */
     fun list(): List<ReviewAssignmentView> {
+        SecurityUtils.requireBillAccess()
         val tenantId = SecurityUtils.principal().tenantId
         val members = memberMapper.selectList(
             QueryWrapper<Member>().eq("tenant_id", tenantId).orderByAsc("id")
@@ -44,6 +45,7 @@ class ReviewAssignmentService(
     /** 指派/变更/取消（adminId=null 取消指派）；变更即时生效，但不重归类存量 pending 项（按需求只影响新提交） */
     @Transactional
     fun assign(memberId: Long, adminId: Long?) {
+        SecurityUtils.requireBillAccess()
         val tenantId = SecurityUtils.principal().tenantId
         val member = memberMapper.selectById(memberId)
             ?.takeIf { it.tenantId == tenantId }

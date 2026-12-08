@@ -270,6 +270,7 @@ class AuthService(
         joinCode = if (member.role == Role.ADMIN) tenant.joinCode else null,
         // 账号对应的账目人物：有账过的账号才有
         personId = member.id?.let { id -> personMapper.selectOne(QueryWrapper<Person>().eq("member_id", id))?.id },
+        simpleView = member.simpleView,
     )
 
     private fun generateJoinCode(): String {

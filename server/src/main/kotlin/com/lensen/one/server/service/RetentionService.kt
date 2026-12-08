@@ -35,12 +35,14 @@ class RetentionService(
     private val recordMapper: RecordMapper,
 ) {
     fun get(): RetentionView {
+        SecurityUtils.requireBillAccess()
         val cfg = retentionConfigMapper.selectList(QueryWrapper<RetentionConfig>()).firstOrNull()
         return RetentionView(cfg?.months ?: DEFAULT_MONTHS, affected())
     }
 
     @Transactional
     fun update(months: Int): RetentionView {
+        SecurityUtils.requireBillAccess()
         if (months !in ALLOWED_MONTHS) {
             throw ApiException(ErrorCode.BAD_REQUEST, "保留月数仅支持 1 / 3 / 6 / 12")
         }

@@ -1,5 +1,9 @@
 package com.lensen.one.ui.screens
 
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -7,6 +11,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.interaction.DragInteraction
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.PressInteraction
@@ -22,6 +27,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -32,6 +38,8 @@ import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
@@ -72,9 +80,11 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.snapshots.SnapshotStateMap
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -87,6 +97,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalClipboardManager
@@ -99,6 +110,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.PopupProperties
 import com.lensen.one.data.AppLog
 import com.lensen.one.data.ConversationView
 import com.lensen.one.data.MemberInfo
@@ -122,6 +134,7 @@ import com.lensen.one.ui.PlainNextKeyboard
 import com.lensen.one.ui.dialogCall
 import com.lensen.one.ui.loadOr
 import com.lensen.one.ui.safeCall
+import kotlin.math.abs
 import kotlin.time.Clock
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -342,8 +355,20 @@ private const val INPUT_MAX_LINES = 5
 /** 语音最长多少秒：到了自动停、按松手发出去（和服务端的上限一致） */
 private const val VOICE_MAX_SEC = 60
 
-/** 表情面板多高 */
-private val EMOJI_PANEL_HEIGHT = 288.dp
+/** 输入栏下面那块面板多高：表情和「+」一样高，两个面板换来换去时输入栏不动 */
+private val PANEL_HEIGHT = 288.dp
+
+/** 面板展开 / 收起用多长时间 */
+private const val PANEL_ANIM_MS = 200
+
+/** 输入栏下面开着的面板 */
+private enum class ChatPanel { EMOJI, PLUS }
+
+/** 挂在输入栏上面的图片最多几张（和微信一样） */
+private const val PENDING_IMAGE_MAX = 9
+
+/** 相册里选好、还没发出去的图片：bytes 是原图（发的时候再压小），preview 是挂在输入栏上面的缩略图 */
+private class PendingImage(val bytes: ByteArray, val mime: String, val name: String, val preview: ImageBitmap)
 
 /**
  * 聊天详情：打开时先显示本地缓存里的记录并全量刷新，之后每 3 秒增量轮询；
@@ -351,10 +376,11 @@ private val EMOJI_PANEL_HEIGHT = 288.dp
  * 退到后台后不再拉：新消息留着未读，回来时再拉。
  * 列表贴着最底下的时候（用户没有往上翻）：来新消息、键盘弹出屏幕变矮，都跟着留在最底下。
  * 输入栏照微信的排法：左边语音，中间输入框，右边表情和「+」。语音是「按住 说话」，松手发出去，往上滑取消；
- * 表情面板里是 emoji，点一下加到输入框里（发出去就是文字）；「+」里是相册和拍照（拍完直接发出去）。
- * 输入框像微信那样文字长了往下换行、跟着长高；长按一条消息可以引用它。
+ * 表情面板里是 emoji，点一下加到输入框里（发出去就是文字）；「+」里是相册和拍照：相册里选的图不马上发，
+ * 先挂在输入栏上面，可以接着打字、点发送才发出去（文字一条、图片每张一条）；拍出来的照片直接发出去。
+ * 面板开在输入栏下面（键盘原来的位置），把输入栏和聊天记录一起往上顶；点聊天区域，面板和键盘都收起、输入栏回到最下面。
+ * 输入框像微信那样文字长了往下换行、跟着长高；长按一整块气泡可以引用它。
  */
-@OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun ChatDetailScreen(
     repo: OneRepository,
@@ -373,16 +399,18 @@ fun ChatDetailScreen(
     var readId by remember(conversation.id) { mutableLongStateOf(0L) }
     /** 正要引用的那条消息：输入框上面显示一行，发出去的时候带上 */
     var quoting by remember(conversation.id) { mutableStateOf<MessageView?>(null) }
-    /** 点「+」出来的面板：相册 / 拍照 */
-    var plusOpen by remember(conversation.id) { mutableStateOf(false) }
+    /** 输入栏下面开着的面板：表情，或者「+」里的相册 / 拍照。null = 没开 */
+    var panel by remember(conversation.id) { mutableStateOf<ChatPanel?>(null) }
     /** 长按着哪一条（弹出「引用 / 复制」） */
     var pressing by remember(conversation.id) { mutableStateOf<MessageView?>(null) }
     /** 点开看大图的那条图片消息 */
     var viewing by remember(conversation.id) { mutableStateOf<MessageView?>(null) }
+    /** 相册里选好、还没发出去的图片：挂在输入栏上面，可以先打字，点发送才发出去 */
+    val pending = remember(conversation.id) { mutableStateListOf<PendingImage>() }
+    /** 正在放大看的、还没发出去的那张图 */
+    var previewing by remember(conversation.id) { mutableStateOf<PendingImage?>(null) }
     /** 已经取到的图片，按消息 id 存：点开大图不用再取一遍 */
     val images = remember(conversation.id) { mutableStateMapOf<Long, ImageBitmap>() }
-    /** 右边「表情」点出来的面板 */
-    var emojiOpen by remember(conversation.id) { mutableStateOf(false) }
     /** 左边的按钮是语音还是键盘：语音的时候输入框换成「按住 说话」 */
     var voiceMode by remember(conversation.id) { mutableStateOf(false) }
     /** 正按着说话 */
@@ -527,37 +555,65 @@ fun ChatDetailScreen(
             .collect { if (stickNow.value) scrollToBottom(animate = false) }
     }
 
+    /** 压小、上传、发出去。相册里选的和拍出来的照片最后都走这里 */
+    suspend fun sendUploadedImage(bytes: ByteArray, quoteId: Long?) {
+        val compressed = withContext(Dispatchers.Default) { compressForChat(bytes) }
+            ?: throw IllegalStateException("这张图片处理不了，换一张试试")
+        val uploaded = repo.uploadImage(compressed.bytes, "chat_${Clock.System.now().toEpochMilliseconds()}.jpg", "image/jpeg")
+        repo.sendImage(
+            conversation.id,
+            uploaded.path,
+            compressed.width.takeIf { it > 0 },
+            compressed.height.takeIf { it > 0 },
+            quoteId,
+        )
+    }
+
+    /** 相册里选了一张：先挂在输入栏上面，不马上发。可以接着打字、再选几张，点发送才发出去 */
+    fun addPending(bytes: ByteArray, mime: String, name: String) {
+        if (pending.size >= PENDING_IMAGE_MAX) {
+            showMessage("一次最多发 $PENDING_IMAGE_MAX 张图片")
+            return
+        }
+        scope.launch {
+            val preview = withContext(Dispatchers.Default) { decodeImageScaled(bytes, 720) }
+            if (preview == null) {
+                showMessage("这张图片处理不了，换一张试试")
+                return@launch
+            }
+            pending.add(PendingImage(bytes, mime, name, preview))
+        }
+    }
+
+    /** 发送：文字一条、挂着的图片每张一条，文字在前；引用跟着第一条发出去 */
     fun send() {
         val text = input.trim()
-        if (text.isEmpty()) return
+        if (text.isEmpty() && pending.isEmpty()) return
         val quote = quoting
+        val attached = pending.toList()
         input = ""
         quoting = null
+        pending.clear()
         stickToBottom = true
         scope.launch {
             safeCall(setBusy, showMessage, onSessionExpired) {
-                repo.sendMessage(conversation.id, text, quote?.id)
+                if (text.isNotEmpty()) repo.sendMessage(conversation.id, text, quote?.id)
+                attached.forEachIndexed { i, image ->
+                    sendUploadedImage(image.bytes, quote?.id.takeIf { text.isEmpty() && i == 0 })
+                }
                 poll(full = false)
             }
         }
     }
 
-    /** 发一张图：先压小、传上去，再发出去。相册里选的和拍出来的照片都走这里，没有「确认发送」那一步 */
+    /** 发一张拍出来的照片：压小、传上去、发出去，没有预览和确认这一步 */
     fun sendImage(bytes: ByteArray) {
+        val quote = quoting
+        quoting = null
+        stickToBottom = true
         scope.launch {
             safeCall(setBusy, showMessage, onSessionExpired) {
-                val compressed = withContext(Dispatchers.Default) { compressForChat(bytes) }
-                    ?: throw IllegalStateException("这张图片处理不了，换一张试试")
-                val uploaded = repo.uploadImage(compressed.bytes, "chat_${Clock.System.now().toEpochMilliseconds()}.jpg", "image/jpeg")
-                stickToBottom = true
-                repo.sendImage(
-                    conversation.id,
-                    uploaded.path,
-                    compressed.width.takeIf { it > 0 },
-                    compressed.height.takeIf { it > 0 },
-                    quoting?.id,
-                )
-                quoting = null
+                sendUploadedImage(bytes, quote?.id)
                 poll(full = false)
             }
         }
@@ -650,6 +706,12 @@ fun ChatDetailScreen(
         }
     }
 
+    /** 点聊天区域：面板收起、键盘收起，输入栏回到最下面 */
+    fun collapseBottom() {
+        panel = null
+        keyboard?.hide()
+    }
+
     // 录满 60 秒系统自己停：按「松手」处理。页面关掉的时候录音、播放都停
     val finishRef = rememberUpdatedState { cancel: Boolean -> finishTalking(cancel) }
     DisposableEffect(recorder, player) {
@@ -662,27 +724,30 @@ fun ChatDetailScreen(
     }
     LaunchedEffect(fieldInteraction) {
         fieldInteraction.interactions.collect {
-            if (it is PressInteraction.Release) {
-                emojiOpen = false
-                plusOpen = false
-            }
+            if (it is PressInteraction.Release) panel = null
         }
     }
 
-    val pickImage = rememberImagePicker { bytes, _, _ -> sendImage(bytes) }
+    val pickImage = rememberImagePicker { bytes, mime, name -> addPending(bytes, mime, name) }
     /** 应用内的拍照页开着：按一下快门照片就直接发出去 */
     var cameraOpen by remember(conversation.id) { mutableStateOf(false) }
 
-    // 一次关一层：拍照页 → 大图 → 面板 → 语音
-    BackHandler(enabled = plusOpen || emojiOpen || viewing != null || cameraOpen || voiceMode) {
+    // 一次关一层：拍照页 → 待发图片的大图 → 已发图片的大图 → 引用菜单 → 面板 → 语音
+    // （引用菜单不抢窗口焦点，返回键会走到这里，得自己关它）
+    BackHandler(enabled = panel != null || pressing != null || viewing != null || previewing != null || cameraOpen || voiceMode) {
         when {
             cameraOpen -> cameraOpen = false
+            previewing != null -> previewing = null
             viewing != null -> viewing = null
-            plusOpen -> plusOpen = false
-            emojiOpen -> emojiOpen = false
+            pressing != null -> pressing = null
+            panel != null -> panel = null
             else -> voiceMode = false
         }
     }
+
+    // 面板收起的动画期间还要画着刚才那个面板的内容，所以记一下最后开的是哪个
+    var lastPanel by remember(conversation.id) { mutableStateOf(ChatPanel.EMOJI) }
+    LaunchedEffect(panel) { panel?.let { lastPanel = it } }
 
     Column(
         Modifier
@@ -706,7 +771,33 @@ fun ChatDetailScreen(
 
         LazyColumn(
             state = listState,
-            modifier = Modifier.weight(1f).padding(horizontal = 12.dp),
+            modifier = Modifier
+                .weight(1f)
+                // 点聊天区域（气泡上、空白处都算）：面板和键盘收起，输入栏回到最下面。
+                // 气泡和列表会先处理手势，所以在最前面（Initial）先看一眼、不消费事件，两边互不影响
+                .pointerInput(Unit) {
+                    awaitEachGesture {
+                        val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+                        var upAt = -1L
+                        while (true) {
+                            val event = awaitPointerEvent(PointerEventPass.Initial)
+                            val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                            if (!change.pressed) {
+                                upAt = change.uptimeMillis
+                                break
+                            }
+                            // 手指滑动过（在滚列表）就不算点
+                            if (abs(change.position.x - down.position.x) > viewConfiguration.touchSlop ||
+                                abs(change.position.y - down.position.y) > viewConfiguration.touchSlop
+                            ) {
+                                break
+                            }
+                        }
+                        // 按住了一会儿才松开的是长按（弹引用菜单），也不算点
+                        if (upAt >= 0 && upAt - down.uptimeMillis < viewConfiguration.longPressTimeoutMillis) collapseBottom()
+                    }
+                }
+                .padding(horizontal = 12.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             items(rows, key = { if (it is ChatRow.Sep) "sep-${it.date}" else (it as ChatRow.Msg).message.id }) { row ->
@@ -726,15 +817,21 @@ fun ChatDetailScreen(
                                 images = images,
                                 repo = repo,
                                 onSessionExpired = onSessionExpired,
-                                onOpenImage = { viewing = msg },
+                                // 点一下气泡：图片是看大图、语音是放 / 停，文字没有别的动作（键盘和面板的收起在列表上统一做）
+                                onClick = {
+                                    when {
+                                        msg.isImage -> viewing = msg
+                                        msg.isVoice -> togglePlay(msg)
+                                    }
+                                },
                                 onLongPress = { pressing = msg },
                                 playing = playingId == msg.id,
-                                onToggleVoice = { togglePlay(msg) },
                             )
-                            // 长按弹出的菜单贴着气泡
+                            // 长按弹出的菜单。不让它抢窗口焦点：抢的话键盘会先收起来、菜单关掉又弹回去，输入栏一跳一跳的
                             DropdownMenu(
                                 expanded = pressing?.id == msg.id,
                                 onDismissRequest = { pressing = null },
+                                properties = PopupProperties(focusable = false),
                             ) {
                                 DropdownMenuItem(
                                     text = { Text("引用") },
@@ -755,6 +852,23 @@ fun ChatDetailScreen(
                                 }
                             }
                         }
+                    }
+                }
+            }
+        }
+
+        // 相册里选好、还没发的图片：挂在输入栏上面。点图放大看，点角上的 × 撤掉
+        if (pending.isNotEmpty()) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(start = 12.dp, end = 12.dp, top = 4.dp)
+                    .horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                pending.forEach { image ->
+                    key(image) {
+                        PendingThumb(image, onOpen = { previewing = image }, onRemove = { pending.remove(image) })
                     }
                 }
             }
@@ -790,24 +904,8 @@ fun ChatDetailScreen(
             }
         }
 
-        // 面板一次只开一个：表情，或者「+」里的相册 / 拍照
-        if (emojiOpen) {
-            EmojiPanel(
-                onPick = { input += it },
-                onDelete = { input = dropLastEmoji(input) },
-                canSend = input.isNotBlank(),
-                onSend = { send() },
-            )
-        }
-        if (plusOpen) {
-            Row(
-                modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 12.dp),
-                horizontalArrangement = Arrangement.spacedBy(20.dp),
-            ) {
-                PlusTile(Icons.Outlined.Image, "相册") { plusOpen = false; pickImage() }
-                PlusTile(Icons.Outlined.PhotoCamera, "拍照") { plusOpen = false; cameraOpen = true }
-            }
-        }
+        // 有文字、或者挂着没发的图片，就能发
+        val canSend = input.isNotBlank() || pending.isNotEmpty()
 
         Row(
             modifier = Modifier.fillMaxWidth().padding(start = 4.dp, end = 6.dp, top = 2.dp, bottom = 6.dp),
@@ -816,7 +914,11 @@ fun ChatDetailScreen(
             // 左边是语音：点一下在「打字」和「按住说话」之间切换
             IconButton(onClick = {
                 voiceMode = !voiceMode
-                if (voiceMode) keyboard?.hide()
+                if (voiceMode) {
+                    // 换成「按住说话」就没有输入框了，面板跟着收起
+                    panel = null
+                    keyboard?.hide()
+                }
             }) {
                 Icon(
                     if (voiceMode) Icons.Outlined.Keyboard else Icons.Outlined.KeyboardVoice,
@@ -845,11 +947,11 @@ fun ChatDetailScreen(
                     interactionSource = fieldInteraction,
                 )
             }
-            // 右边：表情、加号。有文字、而且没开着面板的时候，加号的位置换成「发送」
+            // 右边：表情、加号，再有东西要发（文字或挂着的图片）的时候多一个「发送」。
+            // 加号一直在：挂着图片的时候还能接着从相册里再选几张
             IconButton(onClick = {
-                emojiOpen = !emojiOpen
-                if (emojiOpen) {
-                    plusOpen = false
+                panel = if (panel == ChatPanel.EMOJI) null else ChatPanel.EMOJI
+                if (panel == ChatPanel.EMOJI) {
                     voiceMode = false
                     keyboard?.hide()
                 }
@@ -857,29 +959,51 @@ fun ChatDetailScreen(
                 Icon(
                     Icons.Outlined.EmojiEmotions,
                     contentDescription = "表情",
-                    tint = if (emojiOpen) MaterialTheme.colorScheme.primary else LocalContentColor.current,
+                    tint = if (panel == ChatPanel.EMOJI) MaterialTheme.colorScheme.primary else LocalContentColor.current,
                 )
             }
-            if (!emojiOpen && !plusOpen && input.isNotBlank()) {
+            IconButton(onClick = {
+                panel = if (panel == ChatPanel.PLUS) null else ChatPanel.PLUS
+                if (panel == ChatPanel.PLUS) {
+                    voiceMode = false
+                    keyboard?.hide()
+                }
+            }) {
+                Icon(
+                    Icons.Outlined.Add,
+                    contentDescription = "相册和拍照",
+                    tint = if (panel == ChatPanel.PLUS) MaterialTheme.colorScheme.primary else LocalContentColor.current,
+                )
+            }
+            if (panel == null && canSend) {
                 Button(
                     onClick = { send() },
                     shape = RoundedCornerShape(8.dp),
                     contentPadding = PaddingValues(horizontal = 16.dp, vertical = 0.dp),
                     modifier = Modifier.height(44.dp),
                 ) { Text("发送") }
-            } else {
-                IconButton(onClick = {
-                    plusOpen = !plusOpen
-                    if (plusOpen) {
-                        emojiOpen = false
-                        voiceMode = false
-                        keyboard?.hide()
-                    }
-                }) {
-                    Icon(
-                        Icons.Outlined.Add,
-                        contentDescription = "相册和拍照",
-                        tint = if (plusOpen) MaterialTheme.colorScheme.primary else LocalContentColor.current,
+            }
+        }
+
+        // 面板在输入栏下面、键盘原来的位置：开的时候从上往下展开，把输入栏和聊天记录一起往上顶；
+        // 收起的时候反过来，输入栏回到最下面。一次只开一个，收起的动画期间还画着刚才那个面板
+        AnimatedVisibility(
+            visible = panel != null,
+            enter = expandVertically(animationSpec = tween(PANEL_ANIM_MS)),
+            exit = shrinkVertically(animationSpec = tween(PANEL_ANIM_MS)),
+        ) {
+            Column(Modifier.fillMaxWidth()) {
+                HorizontalDivider()
+                when (panel ?: lastPanel) {
+                    ChatPanel.EMOJI -> EmojiPanel(
+                        onPick = { input += it },
+                        onDelete = { input = dropLastEmoji(input) },
+                        canSend = canSend,
+                        onSend = { send() },
+                    )
+                    ChatPanel.PLUS -> PlusPanel(
+                        onAlbum = { panel = null; pickImage() },
+                        onCamera = { panel = null; cameraOpen = true },
                     )
                 }
             }
@@ -927,6 +1051,19 @@ fun ChatDetailScreen(
         }
     }
 
+    // 放大看一张还没发出去的图：盖住整个聊天页面，点一下或按返回关掉（图还挂着，不会因此发出去或被撤掉）
+    previewing?.let { image ->
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(Color.Black.copy(alpha = 0.94f))
+                .clickable { previewing = null },
+            contentAlignment = Alignment.Center,
+        ) {
+            Image(bitmap = image.preview, contentDescription = null, modifier = Modifier.fillMaxSize(), contentScale = ContentScale.Fit)
+        }
+    }
+
     // 拍照页盖在整个聊天页上面：拍到的照片直接发，关掉就回到聊天
     if (cameraOpen) {
         CameraCapture(
@@ -962,6 +1099,44 @@ private fun PlusTile(icon: androidx.compose.ui.graphics.vector.ImageVector, labe
             }
         }
         Text(label, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+    }
+}
+
+/** 挂在输入栏上面的那张没发出去的图：方形缩略图，点图放大看，右上角的 × 撤掉 */
+@Composable
+private fun PendingThumb(image: PendingImage, onOpen: () -> Unit, onRemove: () -> Unit) {
+    // 外面留出一圈，让探出缩略图一角的 × 不会被挤掉
+    Box(Modifier.padding(top = 10.dp, end = 10.dp)) {
+        Image(
+            bitmap = image.preview,
+            contentDescription = "待发送的图片",
+            contentScale = ContentScale.Crop,
+            modifier = Modifier.size(80.dp).clip(RoundedCornerShape(8.dp)).clickable(onClick = onOpen),
+        )
+        Box(
+            Modifier
+                .align(Alignment.TopEnd)
+                .offset(x = 10.dp, y = (-10).dp)
+                .size(24.dp)
+                .clip(CircleShape)
+                .background(Color.Black.copy(alpha = 0.65f))
+                .clickable(onClick = onRemove),
+            contentAlignment = Alignment.Center,
+        ) {
+            Icon(Icons.Outlined.Close, contentDescription = "撤掉这张图", tint = Color.White, modifier = Modifier.size(16.dp))
+        }
+    }
+}
+
+/** 「+」面板：相册 / 拍照。和表情面板一样高，两个面板换来换去时输入栏不动 */
+@Composable
+private fun PlusPanel(onAlbum: () -> Unit, onCamera: () -> Unit) {
+    Row(
+        modifier = Modifier.fillMaxWidth().height(PANEL_HEIGHT).padding(horizontal = 20.dp, vertical = 12.dp),
+        horizontalArrangement = Arrangement.spacedBy(20.dp),
+    ) {
+        PlusTile(Icons.Outlined.Image, "相册", onAlbum)
+        PlusTile(Icons.Outlined.PhotoCamera, "拍照", onCamera)
     }
 }
 
@@ -1008,7 +1183,7 @@ private fun HoldToTalkBar(
 /** 表情面板：一格格的 emoji，点一下加到输入框最后；最后一格是删除。输入框里有文字的话右上角能直接发 */
 @Composable
 private fun EmojiPanel(onPick: (String) -> Unit, onDelete: () -> Unit, canSend: Boolean, onSend: () -> Unit) {
-    Column(Modifier.fillMaxWidth().height(EMOJI_PANEL_HEIGHT)) {
+    Column(Modifier.fillMaxWidth().height(PANEL_HEIGHT)) {
         // 顶上这一行的高度一直留着：选了第一个表情之后「发送」才出现，格子不能跟着往下跳
         Row(
             Modifier.fillMaxWidth().height(44.dp),
@@ -1035,19 +1210,14 @@ private fun EmojiPanel(onPick: (String) -> Unit, onDelete: () -> Unit, canSend: 
     }
 }
 
-/** 语音消息：一个播放 / 停止的图标 + 多少秒，气泡随时长变长一点。点一下放，长按弹出引用 */
-@OptIn(ExperimentalFoundationApi::class)
+/** 语音消息的内容：一个播放 / 停止的图标 + 多少秒，气泡随时长变长一点（点、长按都在整块气泡上，见 ChatBubble） */
 @Composable
-private fun VoiceBubble(message: MessageView, playing: Boolean, onToggle: () -> Unit, onLongPress: () -> Unit) {
+private fun VoiceBubble(message: MessageView, playing: Boolean) {
     val seconds = message.audioSec ?: 0
     // 1 秒和 60 秒的气泡不一样长，一眼看得出哪条长；最短 76dp
     val width = (72 + minOf(seconds, VOICE_MAX_SEC) * 1.6f).dp
     Row(
-        modifier = Modifier
-            .width(width)
-            .clip(RoundedCornerShape(10.dp))
-            .combinedClickable(onClick = onToggle, onLongClick = onLongPress)
-            .padding(horizontal = 10.dp, vertical = 6.dp),
+        modifier = Modifier.width(width).padding(horizontal = 10.dp, vertical = 6.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.SpaceBetween,
     ) {
@@ -1064,7 +1234,7 @@ private fun VoiceBubble(message: MessageView, playing: Boolean, onToggle: () -> 
 /**
  * 一条消息的气泡。文字消息带引用时上面多一块引用；图片消息是一张图（先按宽高留好位置，取到后换上）；
  * 语音是一个播放按钮 + 多少秒。
- * 点一下：图片是看大图、语音是放 / 停；长按：弹出「引用 / 复制」
+ * 点和长按都在整块气泡上（文字周围的留白、下面时间那一小块也算），不是只有文字：长按弹出「引用 / 复制」
  */
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
@@ -1073,16 +1243,22 @@ private fun ChatBubble(
     images: SnapshotStateMap<Long, ImageBitmap>,
     repo: OneRepository,
     onSessionExpired: () -> Unit,
-    onOpenImage: () -> Unit,
-    onLongPress: () -> Unit,
+    /** 点一下气泡（看大图、放 / 停由外面按消息类型分） */
+    onClick: () -> Unit,
     /** 这条语音是不是正在放 */
     playing: Boolean,
-    onToggleVoice: () -> Unit,
+    onLongPress: () -> Unit,
 ) {
+    val shape = RoundedCornerShape(14.dp)
     Surface(
         color = if (message.mine) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceVariant,
-        shape = RoundedCornerShape(14.dp),
-        modifier = Modifier.widthIn(max = 280.dp),
+        shape = shape,
+        // 点、长按挂在整块气泡上。clip 放在 combinedClickable 前面，按下去的涟漪才不会溢出圆角
+        // （这个版本的 Surface 没有带长按的重载，只能自己挂）
+        modifier = Modifier
+            .widthIn(max = 280.dp)
+            .clip(shape)
+            .combinedClickable(onClick = onClick, onLongClick = onLongPress),
     ) {
         Column(Modifier.padding(horizontal = 12.dp, vertical = 8.dp)) {
             // 引用的那一条：谁说的 + 摘要
@@ -1110,15 +1286,11 @@ private fun ChatBubble(
                 }
             }
             if (message.isImage) {
-                ChatImage(message, images, repo, onSessionExpired, onOpenImage, onLongPress)
+                ChatImage(message, images, repo, onSessionExpired)
             } else if (message.isVoice) {
-                VoiceBubble(message, playing, onToggleVoice, onLongPress)
+                VoiceBubble(message, playing)
             } else {
-                Text(
-                    message.content,
-                    style = MaterialTheme.typography.bodyMedium,
-                    modifier = Modifier.combinedClickable(onClick = {}, onLongClick = onLongPress),
-                )
+                Text(message.content, style = MaterialTheme.typography.bodyMedium)
             }
             Text(
                 // 日期已经由分隔线交代，气泡里只显示几点几分；靠右下角
@@ -1131,16 +1303,13 @@ private fun ChatBubble(
     }
 }
 
-/** 图片消息的气泡内容：先按服务端给的宽高留位置，图取回来再换上；点一下看大图，长按弹出引用 */
-@OptIn(ExperimentalFoundationApi::class)
+/** 图片消息的气泡内容：先按服务端给的宽高留位置，图取回来再换上（点、长按都在整块气泡上，见 ChatBubble） */
 @Composable
 private fun ChatImage(
     message: MessageView,
     images: SnapshotStateMap<Long, ImageBitmap>,
     repo: OneRepository,
     onSessionExpired: () -> Unit,
-    onOpenImage: () -> Unit,
-    onLongPress: () -> Unit,
 ) {
     // 气泡里图片最大 220 × 260，按原比例缩在里面
     val maxW = 220.dp
@@ -1172,8 +1341,7 @@ private fun ChatImage(
         modifier = Modifier
             .size(width, height)
             .clip(RoundedCornerShape(10.dp))
-            .background(MaterialTheme.colorScheme.surface.copy(alpha = 0.4f))
-            .combinedClickable(onClick = onOpenImage, onLongClick = onLongPress),
+            .background(MaterialTheme.colorScheme.surface.copy(alpha = 0.4f)),
         contentAlignment = Alignment.Center,
     ) {
         when {

@@ -17,7 +17,6 @@ import com.lensen.one.data.AppLog
 import com.lensen.one.data.ConversationView
 import com.lensen.one.data.MemberInfo
 import com.lensen.one.data.PushEvents
-import com.lensen.one.data.PushManager
 import com.lensen.one.data.PushNotice
 import com.lensen.one.data.SessionExpiredException
 import com.lensen.one.data.StoredSession
@@ -61,8 +60,11 @@ class PushConnectionService : Service() {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val tokenStore = TokenStore()
 
-    /** 每次连接前用它把令牌续成有效的（访问令牌 15 分钟过期，连上以后连接本身不再需要令牌） */
-    private val api by lazy { ApiClient(tokenStore) }
+    /**
+     * 每次连接前用它把令牌续成有效的（访问令牌 15 分钟过期，连上以后连接本身不再需要令牌）。
+     * 直连真服务器：在阴阳（假）界面里别的接口都转给假数据，这里续签、补看未读要的是真的
+     */
+    private val api by lazy { ApiClient(tokenStore, realOnly = true) }
 
     /** 读超时兼做断线检测：服务器每 30 秒发一次心跳，70 秒什么都收不到就认为连接已经死了 */
     private val http by lazy {
@@ -119,11 +121,6 @@ class PushConnectionService : Service() {
 
         // 被系统杀掉后会带着空 intent 重启：那时已经退出登录了就没什么可连的
         if (tokenStore.read() == null) {
-            stopSelf()
-            return START_NOT_STICKY
-        }
-        // 在阴阳（假）界面里不连：真消息的通知不能冒出来（见 PushManager.silence）
-        if (PushManager.silenced) {
             stopSelf()
             return START_NOT_STICKY
         }

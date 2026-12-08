@@ -9,6 +9,7 @@ import kotlinx.serialization.Serializable
  * 有新消息、审核提醒、还款提醒时服务器顺着这条连接推下来，App 弹系统通知。不依赖第三方推送服务。
  *
  * 安卓把连接放在前台服务里维持（退到后台、锁屏时也不断）；桌面和 Web 是空实现。
+ * 阴阳（假）界面里也照常连着：没锁屏的时候照样要收得到通知（见 DecoyBackend 里那条永远「刚刚」的消息）
  */
 expect object PushManager {
     /** 登录后调用（每次启动带着会话进来、回到前台也算）：连接没在就建一条 */
@@ -16,12 +17,6 @@ expect object PushManager {
 
     /** 退出登录、会话失效时调用：断开连接 */
     fun onLoggedOut()
-
-    /**
-     * 进了阴阳（假）界面：断开连接、清掉已经弹出来的通知，直到下次 [onLoggedIn] 才恢复。
-     * 假界面里不能冒出真消息的通知
-     */
-    fun silence()
 }
 
 /**

@@ -35,6 +35,10 @@ import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
@@ -74,9 +78,12 @@ import com.lensen.one.data.ApiException
 import com.lensen.one.data.AppLog
 import com.lensen.one.data.MemberBrief
 import com.lensen.one.data.PersonSuggestion
+import com.lensen.one.data.PayeeView
 import com.lensen.one.data.RecordView
 import com.lensen.one.data.SessionExpiredException
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.launch
 import kotlinx.datetime.LocalDate
 import kotlin.math.roundToLong
 
@@ -150,6 +157,16 @@ suspend fun safeCall(
         setBusy(false)
     }
 }
+
+/**
+ * 下拉还开着时的小操作（从名单里删一项）：和 safeCall 一样处理失败，但不盖全屏的转圈，
+ * 失败只在底部提示
+ */
+fun CoroutineScope.quietCall(
+    showMessage: (String) -> Unit,
+    onSessionExpired: () -> Unit,
+    block: suspend () -> Unit,
+) = launch { safeCall(setBusy = {}, showMessage, onSessionExpired) { block() } }
 
 /**
  * 弹窗里的操作：和 safeCall 一样包一层，但失败原因交给 onError 显示在弹窗里——
@@ -736,13 +753,16 @@ private fun shortDay(iso: String, fromSameYear: String): String {
     return if (parts.size == 3 && parts[0] == fromSameYear.take(4)) "${parts[1].toInt()} 月 ${parts[2].toInt()} 日" else iso
 }
 
+/** 下拉一次最多露出 5 行（每行 48dp），更多的在这块区域里滚动看 */
+private val SUGGEST_MENU_MAX_HEIGHT = 240.dp
+
 /**
  * 关联人输入框 + 预选下拉（记一笔、条目详情共用）。下拉里是账号（名字 + 用户名）和这个团队里已经有名字的关联人，
- * 最近记过账的在前；一次最多列 [PERSON_SUGGESTION_MAX] 个，不全量列出，边输入边筛，名字开头的排在前面。
+ * 最近记过账的在前；一次露出 5 行，更多的在里面滚动，边输入边筛，名字开头的排在前面。
  * 选账号回调 onSelect（带账号 id）；选一个只是名字的回调 onPickName（等于替用户把这个名字打进输入框）。
+ * onDelete 非空时（管理员）手写姓名那一行的行尾有个 ×：把它从名单里删掉（账单上不受影响；账号对应的删不了）。
  * 一个都没有时不弹菜单，输入的姓名会作为手写关联人
  */
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun PersonCombo(
     accounts: List<MemberBrief>,
@@ -755,11 +775,75 @@ fun PersonCombo(
     onExpandedChange: (Boolean) -> Unit,
     onSelect: (MemberBrief) -> Unit,
     onPickName: (String) -> Unit = {},
+    onDelete: ((PersonSuggestion) -> Unit)? = null,
 ) {
     val keyword = text.trim()
     val options = remember(accounts, persons, keyword) { personOptions(accounts, persons, keyword) }
-    // 没有可列的就不弹菜单，输入的姓名会作为手写关联人
-    val menuExpanded = expanded && options.isNotEmpty()
+    SuggestField(
+        text = text, onTextChange = onTextChange, expanded = expanded, onExpandedChange = onExpandedChange,
+        label = "关联人", placeholder = "选择已有的关联人，或直接输入姓名", error = error, optionCount = options.size,
+    ) {
+        options.forEach { option ->
+            when (option) {
+                is PersonOption.Account -> SuggestRow(
+                    name = option.member.displayName,
+                    subtitle = option.member.username,
+                    onClick = { onSelect(option.member) },
+                )
+                is PersonOption.Name -> SuggestRow(
+                    name = option.person.name,
+                    onClick = { onPickName(option.person.name) },
+                    onRemove = onDelete?.let { delete -> { delete(option.person) } },
+                )
+            }
+        }
+    }
+}
+
+/**
+ * 收款方输入框（记一笔、提交账单、改账单共用）：只能手输；输过的都在这个团队的名单里，最近用过的在前，
+ * 一次露出 5 行、多了滚动，边输入边筛。onDelete 非空时（管理员）行尾的 × 把它从名单里删掉（账单上记着的收款方不变）
+ */
+@Composable
+fun PayeeCombo(
+    payees: List<PayeeView>,
+    text: String,
+    expanded: Boolean,
+    onTextChange: (String) -> Unit,
+    onExpandedChange: (Boolean) -> Unit,
+    onPick: (String) -> Unit = {},
+    onDelete: ((PayeeView) -> Unit)? = null,
+) {
+    val keyword = text.trim()
+    val options = remember(payees, keyword) {
+        if (keyword.isEmpty()) payees else payees.filter { it.name.contains(keyword, ignoreCase = true) }
+            .sortedBy { !it.name.startsWith(keyword, ignoreCase = true) }
+    }
+    SuggestField(
+        text = text, onTextChange = onTextChange, expanded = expanded, onExpandedChange = onExpandedChange,
+        label = "收款方", placeholder = "付给了谁，可不填", error = null, optionCount = options.size,
+    ) {
+        options.forEach { payee ->
+            SuggestRow(name = payee.name, onClick = { onPick(payee.name) }, onRemove = onDelete?.let { delete -> { delete(payee) } })
+        }
+    }
+}
+
+/** 带预选下拉的输入框：菜单和输入框同宽、贴着下沿展开；一个可列的都没有时不弹 */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun SuggestField(
+    text: String,
+    onTextChange: (String) -> Unit,
+    expanded: Boolean,
+    onExpandedChange: (Boolean) -> Unit,
+    label: String,
+    placeholder: String,
+    error: String?,
+    optionCount: Int,
+    content: @Composable () -> Unit,
+) {
+    val menuExpanded = expanded && optionCount > 0
     ExposedDropdownMenuBox(
         expanded = menuExpanded,
         onExpandedChange = onExpandedChange,
@@ -768,8 +852,8 @@ fun PersonCombo(
         OutlinedTextField(
             value = text,
             onValueChange = onTextChange,
-            label = { Text("关联人") },
-            placeholder = { Text("选择已有的关联人，或直接输入姓名") },
+            label = { Text(label) },
+            placeholder = { Text(placeholder) },
             singleLine = true,
             isError = !error.isNullOrBlank(),
             supportingText = { if (!error.isNullOrBlank()) Text(error) },
@@ -784,29 +868,39 @@ fun PersonCombo(
             expanded = menuExpanded,
             onDismissRequest = { onExpandedChange(false) },
         ) {
-            options.forEach { option ->
-                when (option) {
-                    is PersonOption.Account -> DropdownMenuItem(
-                        text = {
-                            Column {
-                                Text(option.member.displayName)
-                                Text(option.member.username, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                            }
-                        },
-                        onClick = { onSelect(option.member) },
-                    )
-                    is PersonOption.Name -> DropdownMenuItem(
-                        text = { Text(option.person.name) },
-                        onClick = { onPickName(option.person.name) },
-                    )
-                }
-            }
+            // 一次露出 5 行，更多的在这里滚动
+            Column(Modifier.heightIn(max = SUGGEST_MENU_MAX_HEIGHT).verticalScroll(rememberScrollState())) { content() }
         }
     }
 }
 
-/** 下拉里最多列几个：不给全量名单 */
-private const val PERSON_SUGGESTION_MAX = 5
+/** 下拉里的一行：名字（账号另带用户名）；onRemove 非空时行尾有个 × */
+@Composable
+private fun SuggestRow(name: String, subtitle: String? = null, onClick: () -> Unit, onRemove: (() -> Unit)? = null) {
+    DropdownMenuItem(
+        text = {
+            Column {
+                Text(name)
+                if (subtitle != null) {
+                    Text(subtitle, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+            }
+        },
+        onClick = onClick,
+        trailingIcon = onRemove?.let { remove ->
+            {
+                IconButton(onClick = remove) {
+                    Icon(
+                        Icons.Outlined.Close,
+                        contentDescription = "从名单里删掉",
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(18.dp),
+                    )
+                }
+            }
+        },
+    )
+}
 
 /** 下拉里的一行：一个账号，或者只是一个已有的关联人名字 */
 private sealed interface PersonOption {
@@ -851,7 +945,7 @@ private fun personOptions(accounts: List<MemberBrief>, persons: List<PersonSugge
                 (it is PersonOption.Account && it.member.username.contains(keyword, ignoreCase = true))
         }
     }
-    return matched.sortedBy { !it.name.startsWith(keyword, ignoreCase = true) }.take(PERSON_SUGGESTION_MAX)
+    return matched.sortedBy { !it.name.startsWith(keyword, ignoreCase = true) }
 }
 
 /** 待办的完成框，在卡片右下角（18dp）：点一下把这一次标成完成 / 取消完成 */

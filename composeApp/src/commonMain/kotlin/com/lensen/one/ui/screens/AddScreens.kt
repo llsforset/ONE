@@ -55,9 +55,14 @@ import com.lensen.one.ui.DateUtil
 import com.lensen.one.ui.DiscardConfirmDialog
 import com.lensen.one.ui.DropdownField
 import com.lensen.one.ui.FieldError
+import com.lensen.one.ui.PayeeCombo
 import com.lensen.one.ui.PersonCombo
 import com.lensen.one.ui.TimeField
 import com.lensen.one.ui.loadOr
+import com.lensen.one.data.PayeeView
+
+import com.lensen.one.ui.quietCall
+
 import com.lensen.one.ui.safeCall
 import kotlinx.coroutines.launch
 import kotlinx.datetime.DateTimeUnit
@@ -205,12 +210,6 @@ internal fun repayTimeOf(date: LocalDate, occurAt: String): Pair<Int, Int> {
     return at.substring(11, 13).toInt() to at.substring(14, 16).toInt()
 }
 
-private fun formatSize(bytes: Int): String = when {
-    bytes >= 1 shl 20 -> "${(bytes * 10 shr 20) / 10.0} MB"
-    bytes >= 1 shl 10 -> "${bytes shr 10} KB"
-    else -> "$bytes B"
-}
-
 /** 表单底部那一列：键盘弹出时视口让到键盘上方，内容放不下可以滚 */
 @Composable
 private fun FormBody(content: @Composable () -> Unit) {
@@ -227,13 +226,14 @@ private fun FormBody(content: @Composable () -> Unit) {
 
 /**
  * 记一笔，按角色分成两个视图：
- * - 普通用户（提交账单）：渠道 + 金额 + 转账日期（默认今天）+ 材料（选填）→ 提交审核；
+ * - 普通用户（提交账单）：渠道 + 金额 + 收款方（选填）+ 转账日期（默认今天）+ 材料（选填）→ 提交审核；
  *   这笔账自动归属提交人的账号，还款日期由管理员审批时填写
- * - 管理员（记一笔）：关联人（选已有账号或直接手写）+ 渠道 + 金额 + 转账日期 + 还款日期
+ * - 管理员（记一笔）：关联人（选已有账号或直接手写）+ 渠道 + 金额 + 收款方（选填）+ 转账日期 + 还款日期
  *   （+ 选填的还款提醒，平时收着）+ 材料（选填）→ 直接保存
  * 账目只到天：转账、还款都不选几点几分（服务端存的是带时刻的时间，时刻在内部取一个合理的值，表单里不露出来）。
  * 先在日历上点了格子再进来，转账日期默认就是那一天
- * 校验是行内的：一次把所有没填对的字段标红，顺序和表单从上到下一致；材料在校验通过之后才上传。
+ * 校验是行内的：一次把所有没填对的字段标红，顺序和表单从上到下一致。
+ * 材料是选了就上传（见 MaterialPicker），保存时交给服务端的是上传后的路径。
  */
 @Composable
 fun AddBillScreen(
@@ -254,9 +254,14 @@ fun AddBillScreen(
     var persons by remember { mutableStateOf<List<PersonSuggestion>>(emptyList()) }
     var channelId by remember { mutableStateOf<Long?>(null) }
     var amountText by remember { mutableStateOf("") }
+    /** 材料：选了就马上上传。imageBytes 是本机那份（显示小图用），imagePath 是上传后的路径（保存时交给服务端） */
     var imageBytes by remember { mutableStateOf<ByteArray?>(null) }
-    var imageName by remember { mutableStateOf<String?>(null) }
-    var imageMime by remember { mutableStateOf<String?>(null) }
+    var imagePath by remember { mutableStateOf<String?>(null) }
+    var uploadState by remember { mutableStateOf(UploadState.NONE) }
+    /** 收款方：手输，选填；名单是这个团队输入过的，最近用过的在前 */
+    var payeeText by remember { mutableStateOf("") }
+    var payeeExpanded by remember { mutableStateOf(false) }
+    var payees by remember { mutableStateOf<List<PayeeView>>(emptyList()) }
     // 转账日期默认今天（或日历上选中的那一天）。服务端要的是带时刻的时间，而账目只到天：
     // 时刻取打开表单时的钟点（不取固定的中午：早上记今天的账就成了「未来时间」，到点提醒会被触发）。表单里不露出来
     val defaultDate = initialDate ?: DateUtil.today()
@@ -281,8 +286,15 @@ fun AddBillScreen(
 
     val pickImage = rememberImagePicker { bytes, mime, name ->
         imageBytes = bytes
-        imageMime = mime
-        imageName = name
+        imagePath = null
+        uploadState = UploadState.UPLOADING
+        scope.launch {
+            // 不盖全屏的转圈：材料位自己的小图上有进度
+            safeCall(setBusy = {}, showMessage, onSessionExpired) {
+                imagePath = repo.uploadImage(bytes, name ?: "shot.png", mime ?: "image/png").path
+            }
+            uploadState = if (imagePath == null) UploadState.FAILED else UploadState.DONE
+        }
     }
 
     LaunchedEffect(Unit) {
@@ -290,6 +302,7 @@ fun AddBillScreen(
             channels = repo.channels()
             if (isAdmin) accounts = repo.members()
             if (isAdmin) persons = repo.persons()
+            payees = repo.payees()
         }
     }
 
@@ -313,7 +326,7 @@ fun AddBillScreen(
     val errors = listOfNotNull(if (isAdmin) personError else null, channelError, amountError, repayError, remindError)
 
     val dirty = personText.isNotEmpty() || relatedMemberId != null || channelId != null || amountText.isNotEmpty() ||
-        imageBytes != null || occurDate != defaultDate || repayDate != null || remindOn
+        imageBytes != null || payeeText.isNotBlank() || occurDate != defaultDate || repayDate != null || remindOn
 
     /** 提醒时间回到「跟随还款时间」 */
     fun syncRemind() {
@@ -336,21 +349,28 @@ fun AddBillScreen(
             showMessage(if (errors.size == 1) errors.first() else "有 ${errors.size} 处还没填对，已标红")
             return
         }
+        // 材料没传完 / 传失败了都不让保存：界面上明明有张图，存下来却没有就说不清了
+        if (uploadState == UploadState.UPLOADING) {
+            showMessage("材料还在上传，稍等一下再保存")
+            return
+        }
+        if (uploadState == UploadState.FAILED) {
+            showMessage("材料上传失败，换一张或者删掉它再保存")
+            return
+        }
         scope.launch {
             safeCall(setBusy, showMessage, onSessionExpired) {
                 val cid = channelId!!
-                // 材料选填；校验都过了才上传，免得填错一次就白传一张图
-                val imagePath = imageBytes?.let {
-                    repo.uploadImage(it, imageName ?: "shot.png", imageMime ?: "image/png").path
-                }
+                // 材料选了就已经传好了（imagePath 是上传后的路径）
+                val payee = payeeText.trim().takeIf { it.isNotEmpty() }
                 if (isAdmin) {
                     repo.addBillDirect(
                         relatedMemberId, personText.trim(), cid, amount, occurAt,
-                        repayAtOf(repayDate!!, occurAt), imagePath, repayRemindAt = remindPicked,
+                        repayAtOf(repayDate!!, occurAt), imagePath, repayRemindAt = remindPicked, payee = payee,
                     )
                     onDone("已记一笔")
                 } else {
-                    repo.submitBill(cid, amount, occurAt, imagePath)
+                    repo.submitBill(cid, amount, occurAt, imagePath, payee)
                     onDone("已提交审核，通过后记入日历")
                 }
             }
@@ -385,6 +405,12 @@ fun AddBillScreen(
                             relatedMemberId = null
                             personExpanded = false
                         },
+                        onDelete = { person ->
+                            scope.quietCall(showMessage, onSessionExpired) {
+                                repo.removePersonSuggestion(person.id)
+                                persons = persons.filterNot { it.id == person.id }
+                            }
+                        },
                     )
                 }
 
@@ -405,6 +431,28 @@ fun AddBillScreen(
                     supportingText = {
                         if ((submitted || amountText.isNotBlank()) && !amountValid) Text(amountError ?: "")
                     },
+                )
+
+                // 收款方：手输，选填。名单是输入过的，最近用过的在前；管理员能把某一笔从名单里删掉
+                PayeeCombo(
+                    payees = payees,
+                    text = payeeText,
+                    expanded = payeeExpanded,
+                    onTextChange = {
+                        payeeText = it
+                        payeeExpanded = true
+                    },
+                    onExpandedChange = { payeeExpanded = it },
+                    onPick = {
+                        payeeText = it
+                        payeeExpanded = false
+                    },
+                    onDelete = if (isAdmin) ({ payee ->
+                        scope.quietCall(showMessage, onSessionExpired) {
+                            repo.deletePayee(payee.id)
+                            payees = payees.filterNot { it.id == payee.id }
+                        }
+                    }) else null,
                 )
 
                 // 账目只到日期：不选几点几分，也不放「今天 / 昨天」这类快捷项
@@ -451,22 +499,18 @@ fun AddBillScreen(
                 }
 
                 FieldLabel("材料", optional = true)
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedButton(onClick = { pickImage() }) {
-                        Icon(Icons.Outlined.Add, contentDescription = null, modifier = Modifier.size(18.dp))
-                        Spacer(Modifier.width(4.dp))
-                        Text(if (imageBytes == null) "选择材料" else "重新选择")
-                    }
-                    val pickedBytes = imageBytes
-                    if (pickedBytes != null) {
-                        Text(
-                            text = "已选择 · ${formatSize(pickedBytes.size)}",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            maxLines = 1,
-                        )
-                    }
-                }
+                // 选了就上传：传成功了这里才有一张小图（可以点开看、可以撤掉）
+                MaterialPicker(
+                    bytes = imageBytes,
+                    path = imagePath,
+                    state = uploadState,
+                    onPick = { pickImage() },
+                    onRemove = {
+                        imageBytes = null
+                        imagePath = null
+                        uploadState = UploadState.NONE
+                    },
+                )
 
                 Button(onClick = { submit() }, modifier = Modifier.fillMaxWidth().height(48.dp)) {
                     Text(if (isAdmin) "保存" else "提交审核")

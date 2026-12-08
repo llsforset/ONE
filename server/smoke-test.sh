@@ -5,7 +5,7 @@
 # 不进冒烟的：同一个响应里逐字段回显、同一个校验在不同接口各测一遍、已经下线的功能。
 # 相关联的几项合成一项比元组，失败时照样看得出是哪个字段不对。
 # 覆盖：认证/租户隔离/权限/账单提交→审批/驳回/直接添加/账目详情修改/审核分配/成员只看自己的账单/待办隐私/
-#       待办编辑·完成·重复/聊天与已读/长连接推送与数据实时同步/改关联人一起改/当前未还/保留期/角色管理
+#       待办编辑·完成·重复/聊天与已读/长连接推送与数据实时同步/改关联人一起改/当前未还/保留期/角色管理/简洁视图/收款方名单
 set -u
 BASE=${SERVER_URL:-http://127.0.0.1:8090}
 SUF=$$
@@ -131,6 +131,9 @@ OID=$(api POST /api/records "$TOKEN_A" "{\"type\":\"BILL\",\"personName\":\"王�
 check "管理员的12月日历有别人名下的账单" "$(api GET "/api/records?month=2026-12" "$TOKEN_A" "" | python3 -c "import json,sys; ids={x['id'] for x in json.load(sys.stdin)['data'] if x['type']=='BILL'}; print({$MPID,$OID} <= ids)")" "True"
 check "成员的12月日历只有自己名下的账单" "$(api GET "/api/records?month=2026-12" "$TOKEN_S" "" | python3 -c "import json,sys; ids={x['id'] for x in json.load(sys.stdin)['data'] if x['type']=='BILL'}; print(ids=={$SBID,$SB2ID,$ABID})")" "True"
 check "成员的未来列表没有别人的账单" "$(api GET "/api/records?future=true" "$TOKEN_S" "" | python3 -c "import json,sys; ids={x['id'] for x in json.load(sys.stdin)['data'] if x['type']=='BILL'}; print(ids <= {$SBID,$SB2ID,$ABID})")" "True"
+ALL_A=$(api GET "/api/records?all=true" "$TOKEN_A" "" | python3 -c "import json,sys; ids={x['id'] for x in json.load(sys.stdin)['data']}; print({$MPID,$OID} <= ids)")
+ALL_S=$(api GET "/api/records?all=true" "$TOKEN_S" "" | python3 -c "import json,sys; d=json.load(sys.stdin)['data']; ids={x['id'] for x in d}; print(ids <= {$SBID,$SB2ID,$ABID} and ids != set(), all(x['repayAt'] is None and x['repayment'] is None for x in d))")
+check "账目总览的全部账单：管理员全租户；成员只有自己名下的、不带还款时间和状态" "$ALL_A:$ALL_S" "True:True True"
 check "成员看不到别人名下已审核账单的详情=404" "$(api GET "/api/records/$OID" "$TOKEN_S" "" | jget "d['code']")" 40400
 check "成员拿不到别人名下账单的图片=404" "$(curl -s -o /dev/null -w '%{http_code}' -H "Authorization: Bearer $TOKEN_S" "$BASE/api/records/$OID/image")" 404
 check "管理员能看别人名下账单的图片" "$(curl -s -o /dev/null -w '%{http_code}' -H "Authorization: Bearer $TOKEN_A" "$BASE/api/records/$OID/image")" 200
@@ -290,6 +293,51 @@ check "改保留期后返回受影响笔数" "$(api PUT /api/retention "$TOKEN_A
 echo
 echo "=== 15. 关联人预选名单 ==="
 check "关联人预选：列出人物且成员不能访问" "$(api GET /api/persons "$TOKEN_A" "" | jget "(d['code'], len(d['data']) >= 2)"):$(api GET /api/persons "$TOKEN_S" "" | jget "d['code']")" "(0, True):40301"
+
+echo "=== 16. 简洁视图（管理员按人指定）：账目 / 审核的接口对这个账号一律拒绝 ==="
+# 在独苗租户里验证，不动前面的数据：成员先有一笔已生效的账单，再被开简洁视图
+SOLO_IN=$(api POST /api/auth/login "" "{\"username\":\"solo$SUF\",\"password\":\"ONEpw12345678\"}")
+JOIN_SOLO=$(echo "$SOLO_IN" | jget "d['data']['member']['joinCode']")
+RP=$(api POST /api/auth/register "" "{\"username\":\"plain$SUF\",\"password\":\"ONEpw12345678\",\"displayName\":\"简洁用户\",\"mode\":\"JOIN\",\"joinCode\":\"$JOIN_SOLO\"}")
+TOKEN_P=$(echo "$RP" | jget "d['data']['accessToken']")
+PLAIN_ID=$(echo "$RP" | jget "d['data']['member']['id']")
+HUA2=$(api GET /api/channels "$SOLO_TOK" "" | python3 -c "import json,sys; print(json.load(sys.stdin)['data'][0]['id'])")
+PBID=$(api POST /api/records "$TOKEN_P" "{\"type\":\"BILL\",\"channelId\":$HUA2,\"amount\":\"66.00\",\"occurAt\":\"2026-12-05 10:00:00\"}" | jget "d['data']['id']")
+api POST "/api/records/$PBID/approve" "$SOLO_TOK" "{\"repayAt\":\"2026-12-25 10:00:00\",\"channelId\":$HUA2}" >/dev/null
+SVON=$(api PUT "/api/members/$PLAIN_ID/simple-view" "$SOLO_TOK" '{"simpleView":true}')
+check "管理员给成员开简洁视图" "$(echo "$SVON" | jget "(d['code'], d['data']['simpleView'])")" "(0, True)"
+SVTD=$(api POST /api/records "$TOKEN_P" '{"type":"TODO","title":"简洁视图里的待办","occurAt":"2026-12-01 09:00:00"}')
+SVTD_ID=$(echo "$SVTD" | jget "d['data']['id']")
+CODES="$(api POST /api/records "$TOKEN_P" "{\"type\":\"BILL\",\"channelId\":$HUA2,\"amount\":\"1.00\"}" | jget "d['code']")"
+CODES="$CODES $(api GET "/api/records?mine=true" "$TOKEN_P" "" | jget "d['code']")"
+CODES="$CODES $(api GET "/api/records/outstanding" "$TOKEN_P" "" | jget "d['code']")"
+CODES="$CODES $(api GET "/api/records?all=true" "$TOKEN_P" "" | jget "d['code']")"
+CODES="$CODES $(api GET "/api/channels" "$TOKEN_P" "" | jget "d['code']")"
+CODES="$CODES $(echo "$SVTD" | jget "d['code']")"
+check "简洁视图：记账 / 我的提交 / 未还 / 总览 / 渠道一律拒绝，待办照常" "$CODES" "40301 40301 40301 40301 40301 0"
+check "简洁视图的日历只剩待办" "$(api GET "/api/records?month=2026-12" "$TOKEN_P" "" | python3 -c "import json,sys; d=json.load(sys.stdin)['data']; print((sum(1 for x in d if x['type']=='BILL'), any(x['id']==$SVTD_ID for x in d)))")" "(0, True)"
+check "自己改不了简洁视图；管理员关掉后恢复记账" "$(api PUT "/api/members/$PLAIN_ID/simple-view" "$TOKEN_P" '{"simpleView":false}' | jget "d['code']"):$(api PUT "/api/members/$PLAIN_ID/simple-view" "$SOLO_TOK" '{"simpleView":false}' | jget "d['code']"):$(api POST /api/records "$TOKEN_P" "{\"type\":\"BILL\",\"channelId\":$HUA2,\"amount\":\"2.00\"}" | jget "d['code']")" "40301:0:0"
+
+echo "=== 17. 收款方：记在账单上、名单最近用过的在前、删名单不动账单；关联人名单可删 ==="
+# 都在 A 租户里，用前面已经建好的手写人物和一个账号人物
+read -r PID_WANG PNAME_WANG <<< "$(api GET /api/persons "$TOKEN_A" "" | python3 -c "import json,sys; d=json.load(sys.stdin)['data']; p=next(x for x in d if x['memberId'] is None); print(p['id'], p['name'])")"
+PID_ACC=$(api GET /api/persons "$TOKEN_A" "" | python3 -c "import json,sys; d=json.load(sys.stdin)['data']; print(next(x['id'] for x in d if x['memberId'] is not None))")
+PV1=$(api POST /api/records "$TOKEN_A" "{\"type\":\"BILL\",\"personName\":\"$PNAME_WANG\",\"channelId\":$HUA,\"amount\":\"21.00\",\"occurAt\":\"2026-12-06 09:00:00\",\"repayAt\":\"2026-12-26 09:00:00\",\"payee\":\"房东$SUF\"}" | jget "d['data']['id']")
+api POST /api/records "$TOKEN_A" "{\"type\":\"BILL\",\"personName\":\"$PNAME_WANG\",\"channelId\":$HUA,\"amount\":\"22.00\",\"occurAt\":\"2026-12-06 09:00:00\",\"repayAt\":\"2026-12-26 09:00:00\",\"payee\":\"物业$SUF\"}" >/dev/null
+check "账单记着收款方；名单最近用过的在前" "$(api GET "/api/records/$PV1" "$TOKEN_A" "" | jget "d['data']['payee']"):$(api GET /api/payees "$TOKEN_A" "" | python3 -c "import json,sys; print([x['name'] for x in json.load(sys.stdin)['data']])")" "房东$SUF:['物业$SUF', '房东$SUF']"
+PYID=$(api GET /api/payees "$TOKEN_A" "" | python3 -c "import json,sys; d=json.load(sys.stdin)['data']; print(next(x['id'] for x in d if x['name']=='房东$SUF'))")
+api DELETE "/api/payees/$PYID" "$TOKEN_A" "" >/dev/null
+api PUT "/api/records/$PV1" "$TOKEN_A" "{\"payee\":\"房东$SUF\"}" >/dev/null
+check "删名单不动账单；再用一次又回到名单最上面" "$(api GET "/api/records/$PV1" "$TOKEN_A" "" | jget "d['data']['payee']"):$(api GET /api/payees "$TOKEN_A" "" | python3 -c "import json,sys; print([x['name'] for x in json.load(sys.stdin)['data']])")" "房东$SUF:['房东$SUF', '物业$SUF']"
+api PUT "/api/records/$PV1" "$TOKEN_A" '{"payee":""}' >/dev/null
+check "传空串清掉收款方" "$(api GET "/api/records/$PV1" "$TOKEN_A" "" | jget "d['data']['payee']")" "None"
+listed() { api GET /api/persons "$TOKEN_A" "" | python3 -c "import json,sys; d=json.load(sys.stdin)['data']; print(any(x['id']==$PID_WANG for x in d))"; }
+BEFORE=$(listed)
+D1=$(api DELETE "/api/persons/$PID_WANG" "$TOKEN_A" "" | jget "d['code']")
+AFTER=$(listed)
+D2=$(api DELETE "/api/persons/$PID_ACC" "$TOKEN_A" "" | jget "d['code']")
+api POST /api/records "$TOKEN_A" "{\"type\":\"BILL\",\"personName\":\"$PNAME_WANG\",\"channelId\":$HUA,\"amount\":\"23.00\",\"occurAt\":\"2026-12-06 09:00:00\",\"repayAt\":\"2026-12-26 09:00:00\"}" >/dev/null
+check "关联人名单：手写的能删、账号的不能删、删了再记又回来" "$BEFORE:$D1:$AFTER:$D2:$(listed)" "True:0:False:40000:True"
 
 echo "========== 结果: $pass 通过 / $fail 失败 =========="
 rm -f "$TMP.png"

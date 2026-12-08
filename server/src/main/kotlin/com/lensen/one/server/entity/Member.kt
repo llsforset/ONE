@@ -19,6 +19,8 @@ class Member {
     /** 聊天 ID（8 位），用于被加会话 */
     var chatId: String? = null
     var role: Role = Role.MEMBER
+    /** 简洁视图：只用聊天和待办，账目 / 审核功能对它关闭（管理员指定） */
+    var simpleView: Boolean = false
     var failedAttempts: Int = 0
     var lockedUntil: LocalDateTime? = null
     var createdAt: LocalDateTime? = null

@@ -38,7 +38,15 @@ import kotlinx.serialization.json.decodeFromJsonElement
  * - 业务错误（code != 0）统一抛 ApiException
  * - 请求体为 @Serializable DTO，在调用侧（inline、reified）序列化为 JSON 字符串发送
  */
-class ApiClient(val tokenStore: TokenStore) {
+class ApiClient(
+    val tokenStore: TokenStore,
+    /** true = 不管在不在阴阳（假）界面都发给真服务器。长连接服务用它：续签令牌、补看未读要的是真的 */
+    private val realOnly: Boolean = false,
+) {
+
+    /** 这个接口是转给假数据（见 DecoyBackend）还是发给真服务器（inline 函数里要用，所以对外可见） */
+    @PublishedApi
+    internal val useDecoy: Boolean get() = DecoyBackend.active && !realOnly
 
     var baseUrl: String = tokenStore.read()?.baseUrl ?: DEFAULT_BASE_URL
 
@@ -55,19 +63,19 @@ class ApiClient(val tokenStore: TokenStore) {
     }
 
     suspend inline fun <reified T> get(path: String): ApiEnvelope<T> =
-        if (DecoyBackend.active) decoy<T>(HttpMethod.Get, path, null)
+        if (useDecoy) decoy<T>(HttpMethod.Get, path, null)
         else runWithRefresh<T>(HttpMethod.Get, path, null, typeInfo<ApiEnvelope<T>>())
 
     suspend inline fun <reified T, reified B> post(path: String, body: B): ApiEnvelope<T> =
-        if (DecoyBackend.active) decoy<T>(HttpMethod.Post, path, json.encodeToString(body))
+        if (useDecoy) decoy<T>(HttpMethod.Post, path, json.encodeToString(body))
         else runWithRefresh<T>(HttpMethod.Post, path, json.encodeToString(body), typeInfo<ApiEnvelope<T>>())
 
     suspend inline fun <reified T> delete(path: String): ApiEnvelope<T> =
-        if (DecoyBackend.active) decoy<T>(HttpMethod.Delete, path, null)
+        if (useDecoy) decoy<T>(HttpMethod.Delete, path, null)
         else runWithRefresh<T>(HttpMethod.Delete, path, null, typeInfo<ApiEnvelope<T>>())
 
     suspend inline fun <reified T, reified B> put(path: String, body: B): ApiEnvelope<T> =
-        if (DecoyBackend.active) decoy<T>(HttpMethod.Put, path, json.encodeToString(body))
+        if (useDecoy) decoy<T>(HttpMethod.Put, path, json.encodeToString(body))
         else runWithRefresh<T>(HttpMethod.Put, path, json.encodeToString(body), typeInfo<ApiEnvelope<T>>())
 
     /** 阴阳界面（见 DecoyBackend）：接口一个都不发给服务器，由它回答。出错和真服务器一样抛 ApiException */
@@ -101,7 +109,7 @@ class ApiClient(val tokenStore: TokenStore) {
 
     /** 下载二进制（账目截图、安装包），同样支持 401 续签重试 */
     suspend fun fetchBytes(path: String): ByteArray {
-        if (DecoyBackend.active) return DecoyBackend.bytes(path)
+        if (useDecoy) return DecoyBackend.bytes(path)
         val response = authorized("GET $path") { token ->
             with(client) {
                 get(baseUrl + path) {
@@ -114,7 +122,7 @@ class ApiClient(val tokenStore: TokenStore) {
     }
 
     suspend fun uploadImage(bytes: ByteArray, fileName: String, mime: String): UploadView {
-        if (DecoyBackend.active) return UploadView("decoy/$fileName", mime).also { DecoyBackend.keepUpload(it.path, bytes) }
+        if (useDecoy) return UploadView("decoy/$fileName", mime).also { DecoyBackend.keepUpload(it.path, bytes) }
         val response = authorized("POST /api/uploads") { token ->
             with(client) {
                 post(baseUrl + "/api/uploads") {

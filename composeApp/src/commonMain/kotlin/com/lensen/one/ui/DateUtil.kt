@@ -97,7 +97,14 @@ object DateUtil {
         val date = dateOf(dateTime) ?: return dateTime.take(16)
         val days = (today().toEpochDays() - date.toEpochDays()).toInt()
         return when {
-            days == 0 -> dateTime.take(16).takeLast(5)
+            days == 0 -> {
+                // 不满一分钟说「刚刚」：刚发来、刚收到的消息
+                val hms = dateTime.substringAfter(' ', "").split(':')
+                val at = (hms.getOrNull(0)?.toIntOrNull() ?: 99) * 3600 +
+                    (hms.getOrNull(1)?.toIntOrNull() ?: 99) * 60 + (hms.getOrNull(2)?.toIntOrNull() ?: 99)
+                val n = Clock.System.now().toLocalDateTime(tz)
+                if (n.hour * 3600 + n.minute * 60 + n.second - at in 0..60) "刚刚" else dateTime.take(16).takeLast(5)
+            }
             days == 1 -> "昨天"
             days in 2..6 -> weekdayName(date)
             date.year == today().year -> "${date.monthNumber}月${date.dayOfMonth}日"

@@ -73,13 +73,24 @@ class OneRepository(private val api: ApiClient) {
     suspend fun recordsMine(): List<RecordView> =
         api.get<List<RecordView>>("/api/records?mine=true").data.orEmpty()
 
+    /** 账目总览用的全部已审核账单（不分月份；成员只有自己名下的，而且不带还款时间和状态） */
+    suspend fun recordsAll(): List<RecordView> =
+        api.get<List<RecordView>>("/api/records?all=true").data.orEmpty()
+
     /** 提交账单审核：渠道 + 金额 + 转账日期（截图选填）；这笔账自动归属提交人账号，还款时间由管理员审批时填写 */
-    suspend fun submitBill(channelId: Long, amount: String, occurAt: String, imagePath: String?): RecordView =
+    suspend fun submitBill(
+        channelId: Long,
+        amount: String,
+        occurAt: String,
+        imagePath: String?,
+        payee: String? = null,
+    ): RecordView =
         api.post<RecordView, CreateRecordBody>(
             "/api/records",
             CreateRecordBody(
                 type = "BILL", channelId = channelId, amount = amount, occurAt = occurAt,
                 imagePath = imagePath?.takeIf { it.isNotBlank() },
+                payee = payee?.trim()?.takeIf { it.isNotEmpty() },
             ),
         ).data ?: throw ApiException(50000, "创建结果为空")
 
@@ -93,6 +104,7 @@ class OneRepository(private val api: ApiClient) {
         repayAt: String,
         imagePath: String?,
         repayRemindAt: String? = null,
+        payee: String? = null,
     ): RecordView =
         api.post<RecordView, CreateRecordBody>(
             "/api/records",
@@ -106,8 +118,9 @@ class OneRepository(private val api: ApiClient) {
                 repayAt = repayAt,
                 repayRemindAt = repayRemindAt,
                 imagePath = imagePath?.takeIf { it.isNotBlank() },
+                payee = payee?.trim()?.takeIf { it.isNotEmpty() },
             ),
-        ).data ?: throw ApiException(50000, "创建结果为空").also { personSuggestions = null } // 可能是新关联人：预选名单下次重取
+        ).data ?: throw ApiException(50000, "创建结果为空")
 
     /** 记待办：名称 + 描述 + 开始/结束日期 + 提醒时间 + 备注，仅自己可见 */
     suspend fun createTodo(
@@ -195,7 +208,6 @@ class OneRepository(private val api: ApiClient) {
     /** 管理员修改已审核账单：只传改动的字段（渠道、金额、转账/还款时间、结算状态、材料） */
     suspend fun updateBill(id: Long, body: UpdateBillBody): RecordView =
         api.put<RecordView, UpdateBillBody>("/api/records/$id", body).data ?: throw ApiException(50000, "保存结果为空")
-            .also { personSuggestions = null } // 可能改了关联人：预选名单下次重取
 
     suspend fun uploadImage(bytes: ByteArray, fileName: String, mime: String): UploadView =
         api.uploadImage(bytes, fileName, mime)
@@ -214,6 +226,11 @@ class OneRepository(private val api: ApiClient) {
         api.put<Unit, RoleBody>("/api/members/$memberId/role", RoleBody(role))
     }
 
+    /** 开 / 关简洁视图（管理员）：对方要重新登录后才按新视图显示 */
+    suspend fun setSimpleView(memberId: Long, enabled: Boolean) {
+        api.put<Unit, SimpleViewBody>("/api/members/$memberId/simple-view", SimpleViewBody(enabled))
+    }
+
     suspend fun assignments(): List<ReviewAssignmentView> =
         api.get<List<ReviewAssignmentView>>("/api/review-assignments").data.orEmpty()
 
@@ -230,10 +247,28 @@ class OneRepository(private val api: ApiClient) {
 
     // ---------- 关联人预选 ----------
 
-    /** 关联人预选名单（管理员）：这个团队里出现过的关联人，最近记过账的在前。取一次就缓存，记了账 / 改了账之后作废重取 */
-    private var personSuggestions: List<PersonSuggestion>? = null
+    /**
+     * 关联人预选名单（管理员）：这个团队里出现过的关联人，最近记过账的在前。
+     * 每次打开表单都重新取，不在 App 里缓存：改了关联人的名字、改了账号昵称之后这里必须是新的。
+     * （以前缓存过一份，靠「记了账 / 改了账之后作废」更新，但作废那两行因为运算符优先级从来没执行过，
+     *   改名之后名单里一直是旧名字，要重新登录才好）
+     */
+    suspend fun persons(): List<PersonSuggestion> = api.get<List<PersonSuggestion>>("/api/persons").data.orEmpty()
 
-    suspend fun persons(): List<PersonSuggestion> = personSuggestions ?: api.get<List<PersonSuggestion>>("/api/persons").data.orEmpty().also { personSuggestions = it }
+    /** 从关联人名单里删掉一个手写的姓名（管理员）：账单上不受影响 */
+    suspend fun removePersonSuggestion(id: Long) {
+        api.delete<Unit>("/api/persons/$id")
+    }
+
+    // ---------- 收款方名单 ----------
+
+    /** 收款方名单（最近用过的在前）。每次打开表单都重新取，理由同关联人名单 */
+    suspend fun payees(): List<PayeeView> = api.get<List<PayeeView>>("/api/payees").data.orEmpty()
+
+    /** 从收款方名单里删掉一个（管理员）：账单上记着的收款方不变 */
+    suspend fun deletePayee(id: Long) {
+        api.delete<Unit>("/api/payees/$id")
+    }
 
     // ---------- 聊天（本地缓存 + 联网刷新） ----------
 
@@ -291,7 +326,6 @@ class OneRepository(private val api: ApiClient) {
     /** 退出登录时清空本地缓存 */
     fun clearCache() {
         chatCache.clear()
-        personSuggestions = null
     }
 
     // ---------- 版本更新 ----------

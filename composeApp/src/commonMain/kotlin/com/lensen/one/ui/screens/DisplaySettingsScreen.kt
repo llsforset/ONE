@@ -40,6 +40,8 @@ fun DisplaySettingsScreen(
     onThemeChanged: (String) -> Unit,
     onFontScaleChanged: (Float) -> Unit,
     onChatFontScaleChanged: (Float?) -> Unit,
+    /** 简洁视图：预览里不出现账目 */
+    simpleView: Boolean = false,
 ) {
     SettingPage("外观与字体", onClose) {
         SettingsSection("外观")
@@ -68,7 +70,7 @@ fun DisplaySettingsScreen(
                 onFontScaleChanged(FontScale.STEPS[it])
             }
             Spacer(Modifier.height(10.dp))
-            FontPreview()
+            FontPreview(simpleView)
             Spacer(Modifier.height(6.dp))
             SettingHint("整个 App 的文字一起变。只影响这台设备上的显示，别人看到的字号不会变")
         }
@@ -81,7 +83,7 @@ fun DisplaySettingsScreen(
                 onChatFontScaleChanged(FontScale.STEPS[it])
             }
             Spacer(Modifier.height(10.dp))
-            ChatFontPreview(chatFontScale ?: fontScale)
+            ChatFontPreview(chatFontScale ?: fontScale, simpleView)
             Spacer(Modifier.height(6.dp))
             SettingHint(
                 if (chatFontScale == null) "现在和全局一样（${FontScale.labelOf(fontScale)}）。调了之后只影响聊天界面，优先于全局的字体大小"
@@ -95,9 +97,9 @@ fun DisplaySettingsScreen(
     }
 }
 
-/** 字体大小的预览：日历里一条账目的样子 */
+/** 字体大小的预览：日历里一条账目的样子（简洁视图里是一条待办的样子） */
 @Composable
-private fun FontPreview() {
+private fun FontPreview(simpleView: Boolean) {
     Column(
         Modifier
             .fillMaxWidth()
@@ -107,13 +109,16 @@ private fun FontPreview() {
     ) {
         Text("年度盘点周", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
         Spacer(Modifier.height(4.dp))
-        Text("2026-12-07 09:00 · 转账 ¥1,200.00", style = MaterialTheme.typography.bodyMedium)
+        Text(
+            if (simpleView) "2026-12-07 09:00" else "2026-12-07 09:00 · 转账 ¥1,200.00",
+            style = MaterialTheme.typography.bodyMedium,
+        )
     }
 }
 
 /** 聊天字体大小的预览：一问一答两条消息 */
 @Composable
-private fun ChatFontPreview(scale: Float) {
+private fun ChatFontPreview(scale: Float, simpleView: Boolean) {
     // 预览里的文字要按聊天那一档的大小显示，而不是这一页（全局）的
     ChatFontScale(scale) {
         Column(
@@ -124,7 +129,7 @@ private fun ChatFontPreview(scale: Float) {
                 .padding(12.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            PreviewBubble("周六有空吗？帮我对一下这个月的账", mine = false)
+            PreviewBubble(if (simpleView) "周六有空吗？出来吃个饭" else "周六有空吗？帮我对一下这个月的账", mine = false)
             PreviewBubble("可以，下午两点老地方", mine = true)
         }
     }

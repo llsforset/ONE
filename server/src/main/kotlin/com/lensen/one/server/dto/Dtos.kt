@@ -73,6 +73,8 @@ data class MemberInfo(
     val joinCode: String?,
     /** 账号对应的账目人物（账目总览按它认出自己的账）；没有账过的账号为空 */
     val personId: Long? = null,
+    /** 简洁视图：App 据此隐去记账、审核相关的部分 */
+    val simpleView: Boolean = false,
 )
 
 // ---------- 预设 ----------
@@ -101,6 +103,8 @@ data class RecordRequest(
     val relatedMemberId: Long? = null,
     /** 管理员直接添加时手写的关联人姓名（未选账号时使用） */
     @field:Size(max = 64) val personName: String? = null,
+    /** 收款方（手输，选填）：记在账单上，并记进这个团队的收款方名单 */
+    @field:Size(max = 64) val payee: String? = null,
     /** 账单必填且必须大于 0（在 RecordService 里按类型校验，待办不传金额）；待办可不填（按 0 存档） */
     @field:Digits(integer = 10, fraction = 2, message = "金额最多 10 位整数、2 位小数")
     @field:DecimalMax(value = "99999999.99", message = "金额超出范围")
@@ -174,6 +178,8 @@ data class RecordUpdateRequest(
     val relatedMemberId: Long? = null,
     /** 改关联人：手写姓名，挂到同名人物下（没有则新建） */
     @field:Size(max = 64) val personName: String? = null,
+    /** 收款方：不传不动；传空串 = 清掉；传名字 = 改成它（并记进名单） */
+    @field:Size(max = 64) val payee: String? = null,
 )
 
 data class RecordView(
@@ -203,6 +209,8 @@ data class RecordView(
     val isFuture: Boolean,
     val remark: String?,
     val note: String? = null,
+    /** 收款方（手输）；没填为 null */
+    val payee: String? = null,
     val rejectReason: String?,
     val imagePath: String?,
     val submittedByMemberId: Long,
@@ -255,6 +263,8 @@ data class MemberBrief(
     val username: String,
     val displayName: String,
     val role: String,
+    /** 简洁视图（管理员按人指定） */
+    val simpleView: Boolean = false,
 )
 
 /** 关联人预选名单里的一项：账号人物带 memberId（客户端按它对上账号），手写的没有 */
@@ -262,6 +272,12 @@ data class PersonSuggestion(
     val id: Long,
     val name: String,
     val memberId: Long? = null,
+)
+
+/** 收款方名单里的一项（最近用过的在前） */
+data class PayeeView(
+    val id: Long,
+    val name: String,
 )
 
 // ---------- 保留期 ----------
@@ -312,6 +328,9 @@ data class RoleBody(
     @field:Pattern(regexp = "^(ADMIN|MEMBER)$", message = "角色仅支持 ADMIN / MEMBER")
     val role: String,
 )
+
+/** 开 / 关简洁视图 */
+data class SimpleViewBody(val simpleView: Boolean)
 
 // ---------- 审核分配 ----------
 

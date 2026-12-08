@@ -28,7 +28,7 @@ class MemberService(
         val members = memberMapper.selectList(
             QueryWrapper<Member>().eq("tenant_id", tenantId).orderByAsc("id")
         )
-        return members.map { MemberBrief(it.id!!, it.username, it.displayName, it.role.name) }
+        return members.map { MemberBrief(it.id!!, it.username, it.displayName, it.role.name, it.simpleView) }
     }
 
     /** 管理员直接新增用户（可指定角色，含管理员） */
@@ -67,8 +67,29 @@ class MemberService(
         target.role = newRole
         memberMapper.updateById(target)
         // 角色变更后只吊销该成员的刷新令牌，强制重新登录获取新角色
+        revokeRefreshTokens(memberId)
+        return MemberBrief(target.id!!, target.username, target.displayName, target.role.name, target.simpleView)
+    }
+
+    /**
+     * 开 / 关简洁视图（管理员按人指定）：开了只用聊天、待办和设置。只能是本租户的账号。
+     * 和改角色一样，改完吊销这个人的刷新令牌：App 是登录时拿到「是不是简洁视图」的，重新登录后才按新视图显示；
+     * 服务端每次请求都现查，账目 / 审核的接口当场就拒绝，不用等
+     */
+    @Transactional
+    fun setSimpleView(memberId: Long, enabled: Boolean): MemberBrief {
+        val target = memberMapper.selectById(memberId)
+            ?.takeIf { it.tenantId == SecurityUtils.principal().tenantId }
+            ?: throw ApiException(ErrorCode.NOT_FOUND, "成员不存在")
+        target.simpleView = enabled
+        memberMapper.updateById(target)
+        revokeRefreshTokens(memberId)
+        return MemberBrief(target.id!!, target.username, target.displayName, target.role.name, target.simpleView)
+    }
+
+    /** 吊销这个人的全部刷新令牌：访问令牌到期后续不上，只能重新登录 */
+    private fun revokeRefreshTokens(memberId: Long) {
         refreshTokenMapper.delete(QueryWrapper<com.lensen.one.server.entity.RefreshToken>().eq("member_id", memberId))
-        return MemberBrief(target.id!!, target.username, target.displayName, target.role.name)
     }
 
     /** 编辑个人资料（昵称） */

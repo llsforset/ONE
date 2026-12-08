@@ -341,7 +341,7 @@ fun LockSetup(store: TokenStore, onDone: () -> Unit) {
                 if (step == 1) {
                     "第一次使用，先设一个解锁密码。以后每次打开 ONE 都要用它解锁，4–8 位数字。"
                 } else {
-                    "在解锁页输入保护密码，进去的是一个全是假数据的界面，真实的账目和聊天都看不到。" +
+                    "在解锁页输入保护密码，进去的是一个全是假数据的界面，真实的数据都看不到。" +
                         "不想设可以先跳过，以后在「我 → 应用锁」里也能设。"
                 },
                 style = MaterialTheme.typography.bodyMedium,

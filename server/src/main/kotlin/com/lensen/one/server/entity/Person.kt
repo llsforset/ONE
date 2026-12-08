@@ -21,6 +21,8 @@ class Person {
     var tenantId: Long? = null
     var name: String = ""
     var visibleAll: Boolean = true
+    /** 从关联人预选里删掉了（只是不再列出来，账单上照常显示；再输入一次这个姓名就回到名单） */
+    var hidden: Boolean = false
     /** 对应的账号；每个账号最多一条 */
     var memberId: Long? = null
     var createdBy: Long = 0

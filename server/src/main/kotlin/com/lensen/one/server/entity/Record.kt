@@ -66,6 +66,8 @@ class Record {
     var imagePath: String? = null
     var imageMime: String? = null
     var remark: String? = null
+    /** 收款方（手输，选填）；没填为 null */
+    var payee: String? = null
     /** 备注（待办的补充说明） */
     var note: String? = null
     /** 待办重复规则：NONE / DAILY / WEEKLY / MONTHLY / YEARLY（账单恒为 NONE） */

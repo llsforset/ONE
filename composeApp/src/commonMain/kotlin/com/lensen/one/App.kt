@@ -160,7 +160,8 @@ fun App() {
                 booting = true
                 if (toDecoy) {
                     AppLock.decoy = true
-                    PushManager.silence()
+                    // 长连接照常连着：没锁屏的时候假界面里也照样收通知
+                    // （配戏的是假数据里一条永远「刚刚」发来的消息，见 DecoyBackend）
                 } else {
                     AppLock.decoy = false
                     DecoyBackend.leave()
@@ -222,6 +223,8 @@ fun App() {
             notes = ReleaseNotes.forUpgrade(last, AppMeta.VERSION_CODE)
             tokenStore.writeLastVersionCode(AppMeta.VERSION_CODE)
         }
+        // 简洁视图的账号不弹更新公告：公告里说的多是账目功能
+        LaunchedEffect(member?.simpleView) { if (member?.simpleView == true) notes = null }
 
         // ---------- 有新版本：打开 App 进了真实界面就查一次，有就提醒 ----------
         var updatePrompt by remember { mutableStateOf<AppUpdateInfo?>(null) }
@@ -373,7 +376,8 @@ fun App() {
     }
 }
 
-/** 底部四栏：消息 ｜ 日历 ｜ 审核（成员看到的是「我的提交」）｜ 我 */
+/** 底部四栏：消息 ｜ 日历 ｜ 审核（成员看到的是「我的提交」）｜ 我。
+ *  简洁视图（见 MemberInfo.simpleView）只有三栏：消息 ｜ 待办（就是日历页，只显示待办）｜ 我 */
 private enum class MainTab(val label: String, val icon: androidx.compose.ui.graphics.vector.ImageVector) {
     CHAT("消息", Icons.Outlined.ChatBubble),
     CALENDAR("日历", Icons.Outlined.DateRange),
@@ -466,6 +470,19 @@ private fun MainScreen(
 
     val isAdmin = member.role == "ADMIN"
     val reviewLabel = if (isAdmin) "审核" else "我的提交"
+    // 简洁视图（管理员指定的）：只有消息、待办、我，记账、审核相关的入口都隐去
+    val simpleView = member.simpleView
+    val tabs: List<MainTab> = if (simpleView) listOf(MainTab.CHAT, MainTab.CALENDAR, MainTab.ME) else MainTab.entries
+    /** 页签上的字：简洁视图里日历页只有待办 */
+    fun labelOf(t: MainTab): String = when {
+        t == MainTab.REVIEW -> reviewLabel
+        t == MainTab.CALENDAR && simpleView -> "待办"
+        else -> t.label
+    }
+    // 简洁视图没有审核页：正停在审核页时视图变了（重新登录回来），回到待办
+    LaunchedEffect(simpleView) {
+        if (simpleView && tab == MainTab.REVIEW) tab = MainTab.CALENDAR
+    }
 
     // 「有事待处理」的角标：消息未读数；管理员 = 待审核笔数，成员 = 被驳回的提交数
     var unreadTotal by remember { mutableIntStateOf(0) }
@@ -480,9 +497,13 @@ private fun MainScreen(
     // 安卓 13 起发系统通知要用户同意：登录后问一次
     NotificationPermissionRequest()
 
-    // 长连接推来通知（新消息、审核提醒、还款提醒、数据变动）：角标不用等下一个 30 秒
-    LaunchedEffect(member.id) {
-        PushEvents.notices.collect { badgeTick++ }
+    // 长连接推来通知（新消息、审核提醒、还款提醒、数据变动）：角标不用等下一个 30 秒。
+    // 假界面里：通知一来，那条「刚刚」发来的消息重新算没看过，列表上多一个没看的角标
+    LaunchedEffect(member.id, decoy) {
+        PushEvents.notices.collect {
+            badgeTick++
+            if (decoy) DecoyBackend.onNotice()
+        }
     }
 
     // 实时同步：别人记了一笔 / 改了一笔（或者自己在别的设备上改的），这里马上重新拉数据。
@@ -502,7 +523,9 @@ private fun MainScreen(
             tab = MainTab.CHAT
             // 正填着表单 / 看着别的详情时不打断他：只把页签切过去，等他自己关掉当前页
             val busyElsewhere = overlay != null && overlay !is Overlay.Chat
-            val conversation = quiet { repo.conversations(member.id).firstOrNull { it.id == id } }
+            // 假界面里点开的是真通知、真会话它没有：打开那条「一会儿有空不」的会话
+            val wanted = if (decoy) DecoyBackend.lureConversationId() ?: id else id
+            val conversation = quiet { repo.conversations(member.id).firstOrNull { it.id == wanted } }
             when {
                 busyElsewhere -> {}
                 conversation != null -> overlay = Overlay.Chat(conversation)
@@ -517,7 +540,8 @@ private fun MainScreen(
             if (tab != MainTab.CHAT) {
                 quiet { repo.conversations(member.id).sumOf { it.unread } }?.let { unreadTotal = it }
             }
-            if (tab != MainTab.REVIEW) {
+            // 简洁视图没有审核页，也就没有这个角标（服务端也不给查）
+            if (!simpleView && tab != MainTab.REVIEW) {
                 quiet {
                     if (isAdmin) repo.recordsPending().size else repo.recordsMine().count { it.status == "REJECTED" }
                 }?.let { reviewBadge = it }
@@ -556,8 +580,8 @@ private fun MainScreen(
             // 账目详情在缩小收回的时候底栏就出来：底下的列表是完整的，详情像收回到列表里
             if (overlay == null || detailClosing) {
                 NavigationBar {
-                    MainTab.entries.forEach { t ->
-                        val label = if (t == MainTab.REVIEW) reviewLabel else t.label
+                    tabs.forEach { t ->
+                        val label = labelOf(t)
                         val badge = when (t) {
                             MainTab.CHAT -> unreadTotal
                             MainTab.REVIEW -> reviewBadge
@@ -608,6 +632,7 @@ private fun MainScreen(
                     onAddTodo = { overlay = Overlay.AddTodo(date = it) },
                     isAdmin = isAdmin,
                     ownPersonId = member.personId,
+                    simpleView = simpleView,
                     onOpenRecord = { id, entry, date -> openRecord(id, entry, date) },
                     onChanged = { refreshTick++ },
                 )
@@ -711,6 +736,7 @@ private fun MainScreen(
                         onThemeChanged = onThemeChanged,
                         onFontScaleChanged = onFontScaleChanged,
                         onChatFontScaleChanged = onChatFontScaleChanged,
+                        simpleView = simpleView,
                     )
                     MePage.LOCK -> SettingPage("应用锁", onClose = closeMePage) {
                         AppLockSettings(store = lockStore, decoy = decoy, showMessage = { showMessage(it) })

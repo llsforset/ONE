@@ -77,7 +77,7 @@ enum class MePage { DISPLAY, LOCK, NOTIFY, USERS, ASSIGN, RETENTION }
 /**
  * 我：头像、名字、聊天 ID（点一下复制）、身份；下面是按类分组的卡片，每行点进去是一个小页面——
  * 账号与安全（编辑资料 / 修改密码 / 应用锁）、显示（外观与字体；通知或后台连接有问题时才多出「通知与后台连接」）、
- * 权限管理（用户管理 / 审核分配 / 账目保留期，只有管理员有这一组）、版本，最下面是退出登录
+ * 权限管理（用户管理 / 审核分配 / 账目保留期，只有管理员有这一组；简洁视图里只剩用户管理）、版本，最下面是退出登录
  */
 @Composable
 fun MeScreen(
@@ -102,6 +102,8 @@ fun MeScreen(
     onOpen: (MePage) -> Unit,
 ) {
     val isAdmin = member.role == "ADMIN"
+    // 简洁视图（管理员指定的）：审核分配、账目保留期是账目相关的，不显示
+    val simpleView = member.simpleView
     var editName by remember { mutableStateOf(false) }
     var editPass by remember { mutableStateOf(false) }
     var checkingUpdate by remember { mutableStateOf(false) }
@@ -172,6 +174,7 @@ fun MeScreen(
     LaunchedEffect(member.id, isAdmin, meTick) {
         if (!isAdmin) return@LaunchedEffect
         memberCount = summary { repo.members().size }
+        if (simpleView) return@LaunchedEffect
         assignedCount = summary { repo.assignments().count { it.adminId != null } }
         retentionMonths = summary { repo.retention().months }
     }
@@ -248,12 +251,12 @@ fun MeScreen(
         if (isAdmin) {
             MeGroup(
                 "权限管理",
-                listOf(
+                listOfNotNull(
                     MeEntry(Icons.Outlined.Group, "用户管理", memberCount?.let { "共 $it 人" }) { onOpen(MePage.USERS) },
-                    MeEntry(Icons.Outlined.AssignmentInd, "审核分配", assignedCount?.let { if (it > 0) "$it 人已指派" else "尚未指派" }) {
+                    if (!simpleView) MeEntry(Icons.Outlined.AssignmentInd, "审核分配", assignedCount?.let { if (it > 0) "$it 人已指派" else "尚未指派" }) {
                         onOpen(MePage.ASSIGN)
-                    },
-                    MeEntry(Icons.Outlined.Schedule, "账目保留期", retentionMonths?.let { "$it 个月" }) { onOpen(MePage.RETENTION) },
+                    } else null,
+                    if (!simpleView) MeEntry(Icons.Outlined.Schedule, "账目保留期", retentionMonths?.let { "$it 个月" }) { onOpen(MePage.RETENTION) } else null,
                 ),
             )
         }

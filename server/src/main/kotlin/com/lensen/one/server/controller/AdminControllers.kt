@@ -8,6 +8,7 @@ import com.lensen.one.server.dto.RetentionRequest
 import com.lensen.one.server.dto.RetentionView
 import com.lensen.one.server.dto.ReviewAssignmentView
 import com.lensen.one.server.dto.RoleBody
+import com.lensen.one.server.dto.SimpleViewBody
 import com.lensen.one.server.service.MemberService
 import com.lensen.one.server.service.RetentionService
 import com.lensen.one.server.service.ReviewAssignmentService
@@ -41,6 +42,12 @@ class MemberController(private val memberService: MemberService) {
     @PreAuthorize("hasRole('ADMIN')")
     fun changeRole(@PathVariable id: Long, @Valid @RequestBody req: RoleBody): ApiResponse<MemberBrief> =
         ApiResponse.ok(memberService.changeRole(id, req.role))
+
+    /** 开 / 关简洁视图（按人指定）：开了只用聊天、待办和设置，账目 / 审核的接口对 TA 一律拒绝 */
+    @PutMapping("/{id}/simple-view")
+    @PreAuthorize("hasRole('ADMIN')")
+    fun setSimpleView(@PathVariable id: Long, @RequestBody req: SimpleViewBody): ApiResponse<MemberBrief> =
+        ApiResponse.ok(memberService.setSimpleView(id, req.simpleView))
 }
 
 @RestController

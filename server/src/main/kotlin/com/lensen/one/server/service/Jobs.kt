@@ -86,6 +86,11 @@ class Jobs(
                 recordMapper.updateById(r)
                 continue
             }
+            if (hidesBills(r, member)) {
+                r.reminded = true
+                recordMapper.updateById(r)
+                continue
+            }
             val title = "ONE 提醒"
             val content = describe(r, personNames, channelNames, fmt) + " · 到提醒时间了"
             if (pushService.sendToMember(member, title, content)) {
@@ -114,6 +119,11 @@ class Jobs(
                 !r.remindAt!!.isBefore(now.minusMinutes(1))
             val member = memberMapper.selectById(r.memberId)
             if (member == null) {
+                r.remindedAtOccur = true
+                recordMapper.updateById(r)
+                continue
+            }
+            if (hidesBills(r, member)) {
                 r.remindedAtOccur = true
                 recordMapper.updateById(r)
                 continue
@@ -184,9 +194,15 @@ class Jobs(
                 .eq("tenant_id", tenantId)
                 .eq("role", "ADMIN")
         )
-        val approver = record.approvedBy?.let { id -> admins.firstOrNull { it.id == id } }
-        return if (approver != null) listOf(approver) else admins
+        // 开了简洁视图的管理员看不到账单，还款提醒也不发给 TA
+        val full = admins.filter { !it.simpleView }
+        val approver = record.approvedBy?.let { id -> full.firstOrNull { it.id == id } }
+        return if (approver != null) listOf(approver) else full
     }
+
+    /** 这个人开了简洁视图时，账单的提醒直接算发过：TA 看不到账单，也不该收到账单的通知 */
+    private fun hidesBills(record: Record, member: com.lensen.one.server.entity.Member): Boolean =
+        record.type == RecordType.BILL && member.simpleView
 
     private fun describe(
         record: Record,

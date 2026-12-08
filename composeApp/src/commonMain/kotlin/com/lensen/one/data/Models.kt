@@ -21,6 +21,8 @@ data class MemberInfo(
     val joinCode: String? = null,
     /** 账号对应的账目人物；账目总览按它认出自己的账，没有账过的账号为空 */
     val personId: Long? = null,
+    /** 简洁视图（管理员指定）：只用聊天、待办和设置，记账、审核相关的都隐去 */
+    val simpleView: Boolean = false,
 )
 
 @Serializable
@@ -29,6 +31,8 @@ data class MemberBrief(
     val username: String,
     val displayName: String,
     val role: String,
+    /** 简洁视图（管理员指定） */
+    val simpleView: Boolean = false,
 )
 
 @Serializable
@@ -79,6 +83,8 @@ data class RecordView(
     val remark: String? = null,
     /** 备注（待办的补充说明） */
     val note: String? = null,
+    /** 收款方（手输，选填）；没填为 null，界面上显示「无」 */
+    val payee: String? = null,
     val rejectReason: String? = null,
     val imagePath: String? = null,
     val submittedByMemberId: Long,
@@ -144,6 +150,13 @@ data class PersonSuggestion(
     val memberId: Long? = null,
 )
 
+/** 收款方名单里的一项（最近用过的在前） */
+@Serializable
+data class PayeeView(
+    val id: Long,
+    val name: String,
+)
+
 // ---------- 请求体 ----------
 
 @Serializable
@@ -184,6 +197,8 @@ data class CreateRecordBody(
     val remark: String? = null,
     /** 备注（待办选填） */
     val note: String? = null,
+    /** 收款方（手输，选填） */
+    val payee: String? = null,
     /** 待办重复规则：NONE / DAILY / WEEKLY / MONTHLY / YEARLY */
     val repeat: String? = null,
 )
@@ -227,6 +242,8 @@ data class UpdateBillBody(
     val relatedMemberId: Long? = null,
     /** 改关联人：手写姓名，挂到同名人物下（没有则新建） */
     val personName: String? = null,
+    /** 收款方：不传不动；传空串 = 清掉；传名字 = 改成它 */
+    val payee: String? = null,
 )
 
 /** 修改待办：只传改动的字段，不传的保持不变 */
@@ -284,6 +301,9 @@ data class CreateUserBody(
 
 @Serializable
 data class RoleBody(val role: String)
+
+@Serializable
+data class SimpleViewBody(val simpleView: Boolean)
 
 @Serializable
 data class AssignBody(val adminId: Long? = null)

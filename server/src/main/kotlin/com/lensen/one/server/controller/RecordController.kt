@@ -41,6 +41,7 @@ class RecordController(
      * - pending=true  → 待审核列表（仅管理员，按审核分配过滤）
      * - reviewed=true → 已审核列表（仅管理员，全部可见）
      * - mine=true     → 我的提交（含审批状态与驳回原因）
+     * - all=true      → 全部已审核账单（不分月份；管理员全租户、成员只有自己名下的）：账目总览从这一份算各种统计
      */
     @GetMapping
     fun list(
@@ -49,12 +50,14 @@ class RecordController(
         @RequestParam(required = false) pending: Boolean?,
         @RequestParam(required = false) reviewed: Boolean?,
         @RequestParam(required = false) mine: Boolean?,
+        @RequestParam(required = false) all: Boolean?,
     ): ApiResponse<List<RecordView>> {
         val data = when {
             pending == true -> recordService.pendingList()
             reviewed == true -> recordService.reviewedList()
             mine == true -> recordService.mine()
             future == true -> recordService.futureList()
+            all == true -> recordService.allBills()
             !month.isNullOrBlank() -> recordService.monthView(month)
             else -> throw ApiException(ErrorCode.BAD_REQUEST, "需提供 month / future / pending / reviewed / mine 参数之一")
         }

@@ -23,11 +23,14 @@ class PresetService(
     private val channelMapper: ChannelMapper,
     private val recordMapper: RecordMapper,
 ) {
-    fun listChannels(): List<PresetView> =
-        channelMapper.selectList(QueryWrapper<Channel>().orderByAsc("id"))
+    fun listChannels(): List<PresetView> {
+        SecurityUtils.requireBillAccess()
+        return channelMapper.selectList(QueryWrapper<Channel>().orderByAsc("id"))
             .map { PresetView(it.id!!, it.name) }
+    }
 
     fun createChannel(name: String): PresetView {
+        SecurityUtils.requireBillAccess()
         val entity = Channel().apply {
             this.name = name.trim()
             createdBy = SecurityUtils.memberId()
@@ -42,6 +45,7 @@ class PresetService(
 
     @Transactional
     fun deleteChannel(id: Long) {
+        SecurityUtils.requireBillAccess()
         channelMapper.selectById(id) ?: throw ApiException(ErrorCode.NOT_FOUND)
         requireNotReferenced("channel_id", id)
         channelMapper.deleteById(id)

@@ -18,6 +18,8 @@
     <uses-feature android:name="android.hardware.camera" android:required="false" />
     <!-- 聊天按住说话要录音：第一次用时才申请 -->
     <uses-permission android:name="android.permission.RECORD_AUDIO" />
+    <!-- 账单材料「保存到相册」：安卓 10 起写媒体库不用权限，更早的系统要这个 -->
+    <uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE" android:maxSdkVersion="28" />
     <uses-feature android:name="android.hardware.microphone" android:required="false" />
 
     <application
