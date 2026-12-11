@@ -66,24 +66,40 @@ private fun toChatJpeg(bitmap: Bitmap): CompressedImage? {
     }
 }
 
-/** 解码成位图：按长边缩小的倍数采样，聊天里几十张图也不至于把内存撑爆 */
+/**
+ * 解码成位图：按长边缩小的倍数采样，聊天里几十张图、材料小图都不至于把内存撑爆。
+ * 安卓 9 以上用 ImageDecoder：相册照片上记着的旋转方向会转正；它解不了的（动图之类）或者更老的系统退回 BitmapFactory
+ */
 actual suspend fun decodeImageScaled(bytes: ByteArray, maxDim: Int): ImageBitmap? = withContext(Dispatchers.Default) {
     try {
-        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-        BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
-        if (bounds.outWidth <= 0 || bounds.outHeight <= 0) {
-            null
+        val upright = if (Build.VERSION.SDK_INT >= 28) {
+            // 按转正之后的长边算（横着拍的照片，转正前后长短边是换过来的）
+            runCatching {
+                ImageDecoder.decodeBitmap(ImageDecoder.createSource(ByteBuffer.wrap(bytes))) { decoder, info, _ ->
+                    decoder.setTargetSampleSize(sampleSizeFor(maxOf(info.size.width, info.size.height), maxDim))
+                    decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
+                }
+            }.getOrNull()
         } else {
-            val opts = BitmapFactory.Options().apply {
-                inSampleSize = sampleSizeFor(maxOf(bounds.outWidth, bounds.outHeight), maxDim)
-            }
-            BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opts)?.asImageBitmap()
+            null
         }
+        (upright ?: decodeSampled(bytes, maxDim))?.asImageBitmap()
     } catch (e: Exception) {
         null
     } catch (e: OutOfMemoryError) {
         null
     }
+}
+
+/** 先只读出宽高，再按长边缩小的倍数采样解码（不看照片上记的旋转方向） */
+private fun decodeSampled(bytes: ByteArray, maxDim: Int): Bitmap? {
+    val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+    BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
+    if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
+    val opts = BitmapFactory.Options().apply {
+        inSampleSize = sampleSizeFor(maxOf(bounds.outWidth, bounds.outHeight), maxDim)
+    }
+    return BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opts)
 }
 
 /** 先按整数倍粗略缩小再解码，免得为一张几十 MB 的原图占一大块内存 */

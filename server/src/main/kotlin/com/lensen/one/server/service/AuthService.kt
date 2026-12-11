@@ -7,6 +7,7 @@ import com.lensen.one.server.config.JwtProperties
 import com.lensen.one.server.dto.LoginRequest
 import com.lensen.one.server.dto.MemberInfo
 import com.lensen.one.server.dto.ProfileView
+import com.lensen.one.server.dto.PushSseBody
 import com.lensen.one.server.dto.RefreshRequest
 import com.lensen.one.server.dto.RegisterRequest
 import com.lensen.one.server.dto.TokenResponse
@@ -23,6 +24,7 @@ import com.lensen.one.server.mapper.PersonMapper
 import com.lensen.one.server.mapper.RefreshTokenMapper
 import com.lensen.one.server.mapper.RetentionConfigMapper
 import com.lensen.one.server.mapper.TenantMapper
+import com.lensen.one.server.push.PushRouter
 import com.lensen.one.server.security.JwtService
 import com.lensen.one.server.security.LoginRateLimiter
 import com.lensen.one.server.security.TenantContext
@@ -47,6 +49,8 @@ class AuthService(
     private val jwtProperties: JwtProperties,
     private val passwordEncoder: PasswordEncoder,
     private val loginRateLimiter: LoginRateLimiter,
+    /** 推送分给谁（长连接 / 阿里云）：告诉 App 服务器开没开阿里云那一路，改推送设置时也让这个账号别的设备知道 */
+    private val pushRouter: PushRouter,
 ) {
     private val secureRandom = SecureRandom()
 
@@ -160,6 +164,32 @@ class AuthService(
         return ProfileView(member.displayName, member.chatId)
     }
 
+    /**
+     * 在 App 的设置里开 / 关内置的长连接推送（备用）。开着的时候给这个账号推送只走长连接，不再走阿里云（见 PushRouter）。
+     * 同一个账号在别的设备上也记着这个设置，改了要让它们重新取一次「我是谁」、换成新的走法。
+     * 每次只发给正用得着的那一路，不为这个账号白跑一趟阿里云：
+     * - 要打开了（之前走阿里云）：改之前发一次，趁阿里云那一路对它还开着，正用着阿里云的设备收得到；
+     *   改之后再发给长连接一次，先连上的设备靠它拿到新的设置
+     * - 要关掉了（之前在长连接上）：改之前长连接上发一次，然后把这个账号的长连接直接关掉——
+     *   设备那头是异步换到阿里云的，这边不关的话，那条没人读了的连接会把接下来的通知吞掉
+     */
+    fun setPushSse(memberId: Long, sse: Boolean): MemberInfo {
+        val member = memberMapper.selectById(memberId) ?: throw ApiException(ErrorCode.UNAUTHORIZED)
+        if (member.pushSse) {
+            pushRouter.memberChangedOverRealtime(member.tenantId, memberId)
+        } else {
+            pushRouter.memberChanged(member.tenantId, memberId)
+        }
+        member.pushSse = sse
+        memberMapper.updateById(member)
+        if (sse) {
+            pushRouter.memberChangedOverRealtime(member.tenantId, memberId)
+        } else {
+            pushRouter.disconnectRealtime(memberId)
+        }
+        return me(memberId)
+    }
+
     /** 修改密码：校验原密码，成功后吊销全部刷新令牌（所有设备重新登录） */
     @Transactional
     fun changePassword(memberId: Long, oldPassword: String, newPassword: String) {
@@ -229,7 +259,7 @@ class AuthService(
         this.role = role
     }
 
-    /** 生成不冲突的聊天 ID（创建用户/注册共用） */
+    /** 生成不冲突的用户 ID（创建用户/注册共用） */
     fun uniqueChatId(): String {
         repeat(5) {
             val candidate = generateChatId()
@@ -238,7 +268,7 @@ class AuthService(
             ) ?: 0L
             if (count == 0L) return candidate
         }
-        throw ApiException(ErrorCode.SYSTEM_ERROR, "聊天 ID 生成失败，请重试")
+        throw ApiException(ErrorCode.SYSTEM_ERROR, "用户 ID 生成失败，请重试")
     }
 
     private fun issueTokens(member: Member, tenant: Tenant): TokenResponse {
@@ -271,6 +301,8 @@ class AuthService(
         // 账号对应的账目人物：有账过的账号才有
         personId = member.id?.let { id -> personMapper.selectOne(QueryWrapper<Person>().eq("member_id", id))?.id },
         simpleView = member.simpleView,
+        pushSse = member.pushSse,
+        emasPush = pushRouter.emasEnabled,
     )
 
     private fun generateJoinCode(): String {

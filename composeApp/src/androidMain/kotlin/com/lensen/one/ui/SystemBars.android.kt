@@ -24,16 +24,12 @@ actual fun applySystemBarsTheme(dark: Boolean) {
     setLightSystemBars(!dark)
 }
 
-/**
- * 界面上临时盖了一层全黑的页面（比如相机取景）：状态栏 / 导航栏换成浅色图标，不然深色的图标在黑色上看不见。
- * 页面关掉时调 [popDarkSystemBars]，全部关完恢复成 App 自己的深浅色
- */
-fun pushDarkSystemBars() {
+actual fun pushDarkSystemBars() {
     darkCovers++
     setLightSystemBars(false)
 }
 
-fun popDarkSystemBars() {
+actual fun popDarkSystemBars() {
     darkCovers = (darkCovers - 1).coerceAtLeast(0)
     if (darkCovers == 0) setLightSystemBars(!appDark)
 }

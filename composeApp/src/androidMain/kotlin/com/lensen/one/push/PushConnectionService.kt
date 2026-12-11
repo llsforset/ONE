@@ -81,6 +81,7 @@ class PushConnectionService : Service() {
     private val networkBack = Channel<Unit>(Channel.CONFLATED)
 
     private var loop: Job? = null
+    private var loopKey: String? = null
     private var watcher: Job? = null
     private val current = AtomicReference<EventSource?>(null)
     private var networkCallback: ConnectivityManager.NetworkCallback? = null
@@ -124,7 +125,17 @@ class PushConnectionService : Service() {
             stopSelf()
             return START_NOT_STICKY
         }
-        if (loop?.isActive != true) loop = scope.launch { runLoop() }
+        // 这条循环是为哪个账号连的。换了账号（多账号里切换、添加）就把旧账号那条连接掐掉：
+        // 循环自己会用当前账号的令牌重新连
+        val accountKey = tokenStore.currentAccountKey()
+        if (loop?.isActive != true) {
+            loopKey = accountKey
+            loop = scope.launch { runLoop() }
+        } else if (loopKey != accountKey) {
+            loopKey = accountKey
+            current.get()?.cancel()
+            networkBack.trySend(Unit)
+        }
         if (watcher?.isActive != true) {
             watcher = scope.launch {
                 // App 在前台、正开着某个会话：它在通知栏里的那条通知不用再留着

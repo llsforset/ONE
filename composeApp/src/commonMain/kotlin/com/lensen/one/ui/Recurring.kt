@@ -72,16 +72,26 @@ private fun shiftOccurrence(record: RecordView, anchor: String, start: String, s
     } ?: 0
     val endHour = record.endAt?.substring(11, 13)?.toIntOrNull() ?: 18
     val endMinute = record.endAt?.substring(14, 16)?.toIntOrNull() ?: 0
-    val remindHour = record.remindAt?.substring(11, 13)?.toIntOrNull()
-    val remindMinute = record.remindAt?.substring(14, 16)?.toIntOrNull()
     val day = startDate.toString()
     return record.copy(
         occurAt = start,
         endAt = if (spanDays > 0) {
             DateUtil.at(startDate.plus(spanDays, DateTimeUnit.DAY), endHour, endMinute)
         } else null,
-        remindAt = if (remindHour != null && remindMinute != null) DateUtil.at(startDate, remindHour, remindMinute) else null,
+        // 提醒如果比开始早一天或晚一天，时分要跟着那天一起挪，不能贴回这一次的开始日期
+        remindAt = shiftRemind(record.remindAt, anchor, startDate),
         isFuture = start > DateUtil.nowDateTimeString(),
         doneDates = if (day in record.doneDates) listOf(day) else emptyList(),
     )
+}
+
+/** 把提醒时间按它和锚点相差的天数，挪到这一次上。同一天的提醒 dayOffset 是 0 */
+private fun shiftRemind(remindAt: String?, anchor: String, startDate: LocalDate): String? {
+    if (remindAt == null) return null
+    val anchorDate = DateUtil.dateOf(anchor) ?: return null
+    val remindDate = DateUtil.dateOf(remindAt) ?: return null
+    val hour = remindAt.substring(11, 13).toIntOrNull() ?: return null
+    val minute = remindAt.substring(14, 16).toIntOrNull() ?: return null
+    val dayOffset = (remindDate.toEpochDays() - anchorDate.toEpochDays()).toInt()
+    return DateUtil.at(startDate.plus(dayOffset, DateTimeUnit.DAY), hour, minute)
 }

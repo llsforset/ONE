@@ -16,6 +16,8 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -38,6 +40,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -65,6 +68,7 @@ import kotlinx.coroutines.launch
 import kotlinx.datetime.DateTimeUnit
 import kotlinx.datetime.LocalDate
 import kotlinx.datetime.plus
+import kotlin.math.abs
 import kotlin.math.roundToLong
 
 /**
@@ -76,13 +80,13 @@ data class BillPeriod(val start: LocalDate, val end: LocalDate) {
     /** 往前 / 往后数几期 */
     fun shifted(months: Int): BillPeriod = ending(DateUtil.addMonths(end, months))
 
-    /** 「11 月 29 日 – 12 月 28 日」；跨年的两头都带年份 */
+    /** 「2026-11-29 至 2026-12-28」（全 App 的日期只有这一种写法，见 DateUtil） */
     val label: String
-        get() = if (start.year == end.year) {
-            "${start.monthNumber} 月 ${start.dayOfMonth} 日 – ${end.monthNumber} 月 ${end.dayOfMonth} 日"
-        } else {
-            "${start.year}.${start.monthNumber}.${start.dayOfMonth} – ${end.year}.${end.monthNumber}.${end.dayOfMonth}"
-        }
+        get() = DateUtil.dayRange(start, end)
+
+    /** 从这一期到 [other] 隔了几期：往后是正数，往前是负数 */
+    fun monthsTo(other: BillPeriod): Int =
+        (other.end.year - end.year) * 12 + other.end.monthNumber - end.monthNumber
 
     companion object {
         /** 以 month 这个月的 28 日收尾的那一期 */
@@ -142,9 +146,9 @@ private enum class Bucket(val label: String) {
     TRANSFER("转账"),
     REPAY("应还款"),
     SETTLED("已结算"),
-    UNSETTLED("未结算"),
+    UNSETTLED("待结算"),
     REPAID("已还款"),
-    UNPAID("未还款"),
+    UNPAID("待还款"),
 }
 
 /** 这些类看的是还款日条目：卡片是还款那一条，带「标记已还」；其余是转账日条目，带「标记已结」 */
@@ -229,7 +233,7 @@ private fun cardGroups(bills: List<RecordView>, repayment: Boolean): List<Triple
 private fun groupOf(bills: List<RecordView>, by: GroupBy): List<Group> = when (by) {
     GroupBy.DAY -> bills.groupBy { it.occurAt?.take(10) ?: "" }
         .map { (day, list) ->
-            Group(day, DateUtil.dateOf(day)?.let { DateUtil.dayLabel(it) } ?: day, list)
+            Group(day, day, list)
         }
         .sortedByDescending { it.key }
     GroupBy.CHANNEL -> bills.groupBy { it.channelName.ifBlank { "-" } }
@@ -366,11 +370,27 @@ fun BillOverviewScreen(
     refreshTick: Int = 0,
 ) {
     val currentPeriod = remember { BillPeriod.containing(DateUtil.today()) }
-    var period by remember { mutableStateOf(initialPeriod) }
+    // 左右滑动翻期（和日历翻月一样）：当前这一期在中间那一页，往两边都能一直翻。
+    // 刚打开时看哪一期由日历决定，所以第一页不一定在中间
+    val pager = rememberPagerState(initialPage = HOME_PAGE + currentPeriod.monthsTo(initialPeriod)) { Int.MAX_VALUE }
+    /** 翻到哪一页了：拖着的时候过了半页就算翻过去，顶上的周期和箭头跟着换 */
+    var page by remember { mutableIntStateOf(pager.currentPage) }
+    fun periodOf(p: Int): BillPeriod = currentPeriod.shifted(p - HOME_PAGE)
+    val period = periodOf(page)
+    LaunchedEffect(pager) {
+        snapshotFlow { pager.settledPage }.collect { page = it }
+    }
     var personScope by remember { mutableStateOf(PersonScope.PERIOD) }
     var groupBy by remember { mutableStateOf(GroupBy.DAY) }
     var drill by remember { mutableStateOf<Drill?>(null) }
     val scope = rememberCoroutineScope()
+
+    /** 翻到某一期：点箭头和「回到本期」。隔了好几期就直接跳过去，一页页翻太慢 */
+    fun goPeriod(target: Int) {
+        scope.launch {
+            if (abs(target - pager.settledPage) > 1) pager.scrollToPage(target) else pager.animateScrollToPage(target)
+        }
+    }
 
     /** 全部已审核账单；null = 还没取回来 */
     var loaded by remember { mutableStateOf<List<RecordView>?>(null) }
@@ -406,7 +426,7 @@ fun BillOverviewScreen(
     val scoped = remember(loaded, showRepay, ownPersonId, overrides) {
         applied(loaded ?: emptyList()).filter { it.type == "BILL" && (showRepay || it.personId == ownPersonId) }
     }
-    val (periodTotal, periodPersons) = remember(scoped, period) { summarize(scoped, period) }
+    // 这一期的数在分页的每一页里各算各的（见下面的 HorizontalPager）；这里只算「总的」
     val (allTotal, allPersons) = remember(scoped) { summarize(scoped, null) }
     val unpaidBills = remember(scoped, memberUnpaid, overrides) {
         if (showRepay) scoped.filter { it.repayment == "UNPAID" } else applied(memberUnpaid)
@@ -495,15 +515,15 @@ fun BillOverviewScreen(
                         overflow = TextOverflow.Ellipsis,
                     )
                 }
-                // 翻期：往前 / 往后一次一期；不在当前这一期时可以一键回来
+                // 翻期：点箭头往前 / 往后一次一期，列表上左右滑也行；不在当前这一期时可以一键回来
                 if (current == null) {
-                    if (period != currentPeriod) {
-                        TextButton(onClick = { period = currentPeriod }) { Text("回到本期") }
+                    if (page != HOME_PAGE) {
+                        TextButton(onClick = { goPeriod(HOME_PAGE) }) { Text("回到本期") }
                     }
-                    IconButton(onClick = { period = period.shifted(-1) }) {
+                    IconButton(onClick = { goPeriod(pager.settledPage - 1) }) {
                         Icon(Icons.Outlined.ChevronLeft, contentDescription = "上一期")
                     }
-                    IconButton(onClick = { period = period.shifted(1) }) {
+                    IconButton(onClick = { goPeriod(pager.settledPage + 1) }) {
                         Icon(Icons.Outlined.ChevronRight, contentDescription = "下一期")
                     }
                 }
@@ -664,155 +684,163 @@ fun BillOverviewScreen(
                     val overdue = outstanding.sumOf { it.overdueCount }
                     val noBillsAtAll = scoped.isEmpty() && outstanding.isEmpty()
 
-                    LazyColumn(
-                        modifier = Modifier.fillMaxSize(),
-                        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, bottom = 24.dp),
-                        verticalArrangement = Arrangement.spacedBy(10.dp),
-                    ) {
-                        if (noBillsAtAll) {
-                            item {
-                                EmptyHint(
-                                    if (isAdmin) "还没有账目。记一笔之后，这里会按人汇总转账、应还款和还款情况"
-                                    else "还没有与你相关的账目。提交账单并通过审核后，会显示在这里",
-                                    if (isAdmin) "记一笔" else "提交账单",
-                                    onAddBill,
-                                )
-                            }
-                        }
-                        if (scoped.isNotEmpty()) {
-                            item(key = "summary") {
-                                SummaryCard(
-                                    periodTotal,
-                                    allTotal,
-                                    showRepay,
-                                    onSummary = { allTime, unpaid ->
-                                        drill = if (unpaid) {
-                                            Drill(
-                                                if (allTime) "总的未还款" else "本期未还款",
-                                                if (allTime) allScope else period.label,
-                                                if (allTime) Kind.OUTSTANDING else Kind.PERIOD_UNPAID,
-                                                period = period,
-                                            )
-                                        } else {
-                                            Drill(
-                                                if (allTime) "总的付款" else "本期付款",
-                                                if (allTime) allScope else period.label,
-                                                Kind.AGGREGATE,
-                                                period = if (allTime) null else period,
-                                            )
-                                        }
-                                    },
-                                    onStatus = { bucket ->
-                                        drill = Drill(bucket.label, period.label, Kind.BUCKET, bucket, period)
-                                    },
-                                )
-                            }
-                        }
-
-                        // 当前未还：所有人都有（成员看到的是自己名下的）
-                        item(key = "outstanding") {
-                            Column {
-                                SectionTitle("当前未还", "已审核、对方还没还的账，不分周期")
-                                when {
-                                    !showRepay && loadFailed -> Row(
-                                        Modifier.fillMaxWidth().padding(vertical = 8.dp),
-                                        horizontalArrangement = Arrangement.SpaceBetween,
-                                        verticalAlignment = Alignment.CenterVertically,
-                                    ) {
-                                        Text(
-                                            "未还数据加载失败",
-                                            style = MaterialTheme.typography.bodySmall,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        )
-                                        TextButton(onClick = { loadTick++ }) { Text("重试") }
-                                    }
-                                    outstanding.isEmpty() -> Text(
-                                        "目前没有未还的账",
-                                        style = MaterialTheme.typography.bodyMedium,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        modifier = Modifier.padding(vertical = 12.dp),
+                    // 一页一期，左右滑动翻期（和日历翻月一样，跟着手指走）；每一页算自己那一期的数
+                    HorizontalPager(state = pager, modifier = Modifier.fillMaxSize()) { p ->
+                        val pagePeriod = periodOf(p)
+                        val (pageTotal, pagePersons) = remember(scoped, pagePeriod) { summarize(scoped, pagePeriod) }
+                        LazyColumn(
+                            modifier = Modifier.fillMaxSize(),
+                            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, bottom = 24.dp),
+                            verticalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            if (noBillsAtAll) {
+                                item {
+                                    EmptyHint(
+                                        if (isAdmin) "还没有账目。记一笔之后，这里会按人汇总转账、应还款和还款情况"
+                                        else "还没有与你相关的账目。提交账单并通过审核后，会显示在这里",
+                                        if (isAdmin) "记一笔" else "提交账单",
+                                        onAddBill,
                                     )
-                                    else -> {
-                                        Row(
-                                            Modifier.fillMaxWidth().padding(vertical = 4.dp),
-                                            verticalAlignment = Alignment.CenterVertically,
-                                            horizontalArrangement = Arrangement.spacedBy(10.dp),
-                                        ) {
-                                            Text(
-                                                "共 $outCount 笔 · ¥${formatAmount(outCents)}",
-                                                style = MaterialTheme.typography.titleMedium,
-                                                fontWeight = FontWeight.Bold,
-                                            )
-                                            if (overdue > 0) {
-                                                Text(
-                                                    "$overdue 笔已过还款日",
-                                                    style = MaterialTheme.typography.bodySmall,
-                                                    fontWeight = FontWeight.Medium,
-                                                    color = MaterialTheme.colorScheme.error,
+                                }
+                            }
+                            if (scoped.isNotEmpty()) {
+                                item(key = "summary") {
+                                    SummaryCard(
+                                        pageTotal,
+                                        allTotal,
+                                        showRepay,
+                                        onSummary = { allTime, unpaid ->
+                                            drill = if (unpaid) {
+                                                // 本期按还款日算待还款，不按付款日
+                                                if (allTime) {
+                                                    Drill("总的待还款", allScope, Kind.OUTSTANDING)
+                                                } else {
+                                                    Drill("本期待还款", pagePeriod.label, Kind.BUCKET, Bucket.UNPAID, pagePeriod)
+                                                }
+                                            } else {
+                                                Drill(
+                                                    if (allTime) "总的付款" else "本期付款",
+                                                    if (allTime) allScope else pagePeriod.label,
+                                                    Kind.AGGREGATE,
+                                                    period = if (allTime) null else pagePeriod,
                                                 )
                                             }
+                                        },
+                                        onStatus = { bucket ->
+                                            drill = Drill(bucket.label, pagePeriod.label, Kind.BUCKET, bucket, pagePeriod)
+                                        },
+                                    )
+                                }
+                            }
+
+                            // 当前未还：所有人都有（成员看到的是自己名下的）
+                            item(key = "outstanding") {
+                                Column {
+                                    SectionTitle("当前未还", "已审核、对方还没还的账，不分周期")
+                                    when {
+                                        !showRepay && loadFailed -> Row(
+                                            Modifier.fillMaxWidth().padding(vertical = 8.dp),
+                                            horizontalArrangement = Arrangement.SpaceBetween,
+                                            verticalAlignment = Alignment.CenterVertically,
+                                        ) {
+                                            Text(
+                                                "未还数据加载失败",
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            )
+                                            TextButton(onClick = { loadTick++ }) { Text("重试") }
                                         }
-                                        outstanding.forEach { o ->
-                                            PersonOutstandingRow(o) {
-                                                drill = Drill(o.personName, "当前未还", Kind.OUTSTANDING, personKey = keyOf(o))
+                                        outstanding.isEmpty() -> Text(
+                                            "目前没有未还的账",
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            modifier = Modifier.padding(vertical = 12.dp),
+                                        )
+                                        else -> {
+                                            Row(
+                                                Modifier.fillMaxWidth().padding(vertical = 4.dp),
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                            ) {
+                                                Text(
+                                                    "共 $outCount 笔 · ¥${formatAmount(outCents)}",
+                                                    style = MaterialTheme.typography.titleMedium,
+                                                    fontWeight = FontWeight.Bold,
+                                                )
+                                                if (overdue > 0) {
+                                                    Text(
+                                                        "$overdue 笔已过还款日",
+                                                        style = MaterialTheme.typography.bodySmall,
+                                                        fontWeight = FontWeight.Medium,
+                                                        color = MaterialTheme.colorScheme.error,
+                                                    )
+                                                }
+                                            }
+                                            outstanding.forEach { o ->
+                                                PersonOutstandingRow(o) {
+                                                    drill = Drill(o.personName, "当前未还", Kind.OUTSTANDING, personKey = keyOf(o))
+                                                }
                                             }
                                         }
                                     }
                                 }
                             }
-                        }
 
-                        if (scoped.isNotEmpty()) {
-                            item(key = "persons-title") {
-                                Row(Modifier.fillMaxWidth().padding(top = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-                                    Column(Modifier.weight(1f)) {
-                                        Text("按人", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
-                                        Text(
-                                            if (personScope == PersonScope.PERIOD) "点名字按天、按渠道看，点某一格只看那一列"
-                                            else "不分周期；点名字按天、按渠道看全部账单",
-                                            style = MaterialTheme.typography.bodySmall,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        )
+                            if (scoped.isNotEmpty()) {
+                                item(key = "persons-title") {
+                                    Row(Modifier.fillMaxWidth().padding(top = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                                        Column(Modifier.weight(1f)) {
+                                            Text("按人", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+                                            Text(
+                                                if (personScope == PersonScope.PERIOD) "点名字按天、按渠道看，点某一格只看那一列"
+                                                else "不分周期；点名字按天、按渠道看全部账单",
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            )
+                                        }
+                                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                            PersonScope.entries.forEach { s ->
+                                                FilterChip(selected = personScope == s, onClick = { personScope = s }, label = { Text(s.label) })
+                                            }
+                                        }
                                     }
-                                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                        PersonScope.entries.forEach { s ->
-                                            FilterChip(selected = personScope == s, onClick = { personScope = s }, label = { Text(s.label) })
+                                }
+                                if (personScope == PersonScope.PERIOD) {
+                                    item(key = "persons-head") { TableHeader(showRepay) }
+                                    items(pagePersons, key = { "period:${it.key}" }) { p ->
+                                        PersonRow(p, showRepay, PersonScope.PERIOD) { bucket ->
+                                            drill = if (bucket == null) {
+                                                Drill(p.name, pagePeriod.label, Kind.AGGREGATE, period = pagePeriod, personKey = p.key)
+                                            } else {
+                                                Drill("${p.name} · ${bucket.label}", pagePeriod.label, Kind.BUCKET, bucket, pagePeriod, p.key)
+                                            }
+                                        }
+                                    }
+                                } else {
+                                    item(key = "persons-head") { AllTableHeader(showRepay) }
+                                    items(allPersons, key = { "all:${it.key}" }) { p ->
+                                        PersonRow(p, showRepay, PersonScope.ALL) { bucket ->
+                                            drill = when (bucket) {
+                                                null -> Drill(p.name, allScope, Kind.AGGREGATE, personKey = p.key)
+                                                // 总的范围里「未还」就是当前未还
+                                                Bucket.UNPAID -> Drill(p.name, "当前未还", Kind.OUTSTANDING, personKey = p.key)
+                                                else -> Drill("${p.name} · 已还", allScope, Kind.BUCKET, Bucket.REPAID, personKey = p.key)
+                                            }
                                         }
                                     }
                                 }
                             }
-                            if (personScope == PersonScope.PERIOD) {
-                                item(key = "persons-head") { TableHeader(showRepay) }
-                                items(periodPersons, key = { "period:${it.key}" }) { p ->
-                                    PersonRow(p, showRepay, PersonScope.PERIOD) { bucket ->
-                                        drill = if (bucket == null) {
-                                            Drill(p.name, period.label, Kind.AGGREGATE, period = period, personKey = p.key)
-                                        } else {
-                                            Drill("${p.name} · ${bucket.label}", period.label, Kind.BUCKET, bucket, period, p.key)
-                                        }
-                                    }
-                                }
-                            } else {
-                                item(key = "persons-head") { AllTableHeader(showRepay) }
-                                items(allPersons, key = { "all:${it.key}" }) { p ->
-                                    PersonRow(p, showRepay, PersonScope.ALL) { bucket ->
-                                        drill = when (bucket) {
-                                            null -> Drill(p.name, allScope, Kind.AGGREGATE, personKey = p.key)
-                                            // 总的范围里「未还」就是当前未还
-                                            Bucket.UNPAID -> Drill(p.name, "当前未还", Kind.OUTSTANDING, personKey = p.key)
-                                            else -> Drill("${p.name} · 已还", allScope, Kind.BUCKET, Bucket.REPAID, personKey = p.key)
-                                        }
-                                    }
-                                }
-                            }
-                        }
                         item(key = "bottom") { Spacer(Modifier.height(24.dp)) }
+                    }
                     }
                 }
             }
         }
     }
 }
+
+/** 当前这一期所在的页号。页号没有上下限，往两边都能一直翻，所以放在一个很大的数的正中间 */
+private const val HOME_PAGE = 1 shl 20
 
 @Composable
 private fun EmptyLine(text: String) {
@@ -843,6 +871,7 @@ private fun BillCards(
             repayment = repayment,
             // 这里都是已审核的账，徽章就不重复了，留给状态按钮的地方
             showStatus = r.status != "APPROVED",
+            unpaidLabel = "待还款",
             onClick = { onOpenRecord(r.id) },
             onToggle = if (approved(r)) ({ onToggle(listOf(r)) }) else null,
         )
@@ -855,6 +884,7 @@ private fun BillCards(
             onOpenRecord = { onOpenRecord(it.id) },
             onToggle = if (list.all { approved(it) }) ({ onToggle(list) }) else null,
             onToggleOne = { r -> if (approved(r)) onToggle(listOf(r)) },
+            unpaidLabel = "待还款",
         )
     }
 }
@@ -906,25 +936,25 @@ private fun SummaryCard(
             if (showRepay) {
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                     Text(
-                        "未还款",
+                        "总还款",
                         style = MaterialTheme.typography.bodyMedium,
                         fontWeight = FontWeight.Medium,
                         modifier = Modifier.weight(ROW_WEIGHT),
                     )
-                    StatCell(null, current.transferUnpaidCount, current.transferUnpaidCents, Modifier.weight(1f)) { onSummary(false, true) }
-                    StatCell(null, all.transferUnpaidCount, all.transferUnpaidCents, Modifier.weight(1f)) { onSummary(true, true) }
+                    StatCell(null, current.unpaidCount, current.unpaidCents, Modifier.weight(1f)) { onSummary(false, true) }
+                    StatCell(null, all.unpaidCount, all.unpaidCents, Modifier.weight(1f)) { onSummary(true, true) }
                 }
                 HorizontalDivider()
                 // 结算状态属于转账日条目；还款状态属于还款日条目。四个状态格都能点进去看是哪几笔
                 Text("本期转账", style = labelStyle, color = muted)
                 Row(Modifier.fillMaxWidth()) {
                     StatCell("已结算", current.settledCount, current.settledCents, Modifier.weight(1f), one.billSettled) { onStatus(Bucket.SETTLED) }
-                    StatCell("未结算", current.unsettledCount, current.unsettledCents, Modifier.weight(1f), one.billUnsettled) { onStatus(Bucket.UNSETTLED) }
+                    StatCell("待结算", current.unsettledCount, current.unsettledCents, Modifier.weight(1f), one.billUnsettled) { onStatus(Bucket.UNSETTLED) }
                 }
                 Text("本期应还款", style = labelStyle, color = muted)
                 Row(Modifier.fillMaxWidth()) {
                     StatCell("已还款", current.repaidCount, current.repaidCents, Modifier.weight(1f), one.billSettled) { onStatus(Bucket.REPAID) }
-                    StatCell("未还款", current.unpaidCount, current.unpaidCents, Modifier.weight(1f), one.billUnpaid) { onStatus(Bucket.UNPAID) }
+                    StatCell("待还款", current.unpaidCount, current.unpaidCents, Modifier.weight(1f), one.billUnpaid) { onStatus(Bucket.UNPAID) }
                 }
             }
         }
@@ -1068,7 +1098,7 @@ private fun AllTableHeader(showRepay: Boolean) {
         )
         if (showRepay) {
             Text("已还", style = labelStyle, color = neutral, textAlign = TextAlign.Center, modifier = Modifier.weight(CELL_WEIGHT))
-            Text("未还", style = labelStyle, color = neutral, textAlign = TextAlign.Center, modifier = Modifier.weight(CELL_WEIGHT))
+            Text("待还", style = labelStyle, color = neutral, textAlign = TextAlign.Center, modifier = Modifier.weight(CELL_WEIGHT))
         }
         Spacer(Modifier.width(18.dp))
     }
@@ -1122,7 +1152,7 @@ private fun PersonRow(row: PersonStats, showRepay: Boolean, scope: PersonScope, 
                         row.stats.unpaidCents,
                         Modifier.weight(CELL_WEIGHT),
                         labelColor = OnePalette.colors.billUnpaid,
-                        prefix = "未还",
+                        prefix = "待还",
                         onClick = openIf(row.stats.unpaidCount) { onDrill(Bucket.UNPAID) },
                     )
                 }

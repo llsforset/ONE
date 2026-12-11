@@ -7,15 +7,17 @@ class OneRepository(private val api: ApiClient) {
         api.baseUrl = url.trimEnd('/')
     }
 
-    private fun saveSession(tokens: TokenResponse) {
-        api.tokenStore.write(StoredSession(tokens.accessToken, tokens.refreshToken, api.baseUrl))
+    /** 登录成功：令牌交给 TokenStore 记成「当前账号」（这台设备上可以同时记着几个账号，见 AccountStore） */
+    private fun saveSession(tokens: TokenResponse, username: String) {
+        api.tokenStore.openSession(StoredSession(tokens.accessToken, tokens.refreshToken, api.baseUrl), username)
     }
 
     suspend fun login(username: String, password: String): MemberInfo {
+        val name = username.trim()
         val tokens = api.post<TokenResponse, LoginBody>(
-            "/api/auth/login", LoginBody(username = username.trim(), password = password),
+            "/api/auth/login", LoginBody(username = name, password = password),
         ).data ?: throw ApiException(50000, "登录结果为空")
-        saveSession(tokens)
+        saveSession(tokens, name)
         return tokens.member
     }
 
@@ -38,7 +40,7 @@ class OneRepository(private val api: ApiClient) {
                 tenantName = tenantName?.takeIf { it.isNotBlank() },
             ),
         ).data ?: throw ApiException(50000, "注册结果为空")
-        saveSession(tokens)
+        saveSession(tokens, username)
         return tokens.member
     }
 
@@ -51,6 +53,10 @@ class OneRepository(private val api: ApiClient) {
     suspend fun changePassword(oldPassword: String, newPassword: String) {
         api.put<Unit, PasswordBody>("/api/auth/password", PasswordBody(oldPassword, newPassword))
     }
+
+    /** 「我 → 通知与推送」里开 / 关内置的长连接推送。返回改完后的「我是谁」（别的设备上同一个账号也会跟着换） */
+    suspend fun setPushSse(sse: Boolean): MemberInfo =
+        api.put<MemberInfo, PushSseBody>("/api/auth/push-sse", PushSseBody(sse)).data ?: throw ApiException(50000, "保存失败")
 
     // ---------- 渠道 ----------
 
@@ -77,24 +83,23 @@ class OneRepository(private val api: ApiClient) {
     suspend fun recordsAll(): List<RecordView> =
         api.get<List<RecordView>>("/api/records?all=true").data.orEmpty()
 
-    /** 提交账单审核：渠道 + 金额 + 转账日期（截图选填）；这笔账自动归属提交人账号，还款时间由管理员审批时填写 */
+    /** 报销总览用的全部已通过报销单（不分月份；管理员全团队、成员只有自己提交的）。待审核、被驳回的不在里面 */
+    suspend fun recordsExpenses(): List<RecordView> =
+        api.get<List<RecordView>>("/api/records?expenses=true").data.orEmpty()
+
+    /** 提交账单审核：渠道 + 金额 + 转账日期（材料选填，可以多张）；这笔账自动归属提交人账号，还款时间由管理员审批时填写 */
     suspend fun submitBill(
         channelId: Long,
         amount: String,
         occurAt: String,
-        imagePath: String?,
+        imagePaths: List<String> = emptyList(),
         payee: String? = null,
-    ): RecordView =
-        api.post<RecordView, CreateRecordBody>(
-            "/api/records",
-            CreateRecordBody(
-                type = "BILL", channelId = channelId, amount = amount, occurAt = occurAt,
-                imagePath = imagePath?.takeIf { it.isNotBlank() },
-                payee = payee?.trim()?.takeIf { it.isNotEmpty() },
-            ),
-        ).data ?: throw ApiException(50000, "创建结果为空")
+    ): RecordView = createBill(CreateRecordBody(
+        type = "BILL", channelId = channelId, amount = amount, occurAt = occurAt,
+        imagePaths = imagePaths.takeIf { it.isNotEmpty() }, payee = payee?.trim()?.takeIf { it.isNotEmpty() },
+    ))
 
-    /** 管理员直接添加账单：关联人（已有账号或手写姓名）+ 渠道 + 金额 + 转账时间 + 还款时间（+ 选填的还款提醒时间），无需审核直接生效 */
+    /** 管理员直接添加账单：关联人（已有账号或手写姓名）+ 渠道 + 金额 + 转账时间 + 还款时间（+ 选填的还款提醒时间 + 材料），无需审核直接生效 */
     suspend fun addBillDirect(
         relatedMemberId: Long?,
         personName: String?,
@@ -102,24 +107,27 @@ class OneRepository(private val api: ApiClient) {
         amount: String,
         occurAt: String,
         repayAt: String,
-        imagePath: String?,
+        imagePaths: List<String> = emptyList(),
         repayRemindAt: String? = null,
         payee: String? = null,
-    ): RecordView =
+    ): RecordView = createBill(CreateRecordBody(
+        type = "BILL",
+        channelId = channelId,
+        relatedMemberId = relatedMemberId,
+        personName = personName?.trim()?.takeIf { it.isNotEmpty() && relatedMemberId == null },
+        amount = amount,
+        occurAt = occurAt,
+        repayAt = repayAt,
+        repayRemindAt = repayRemindAt,
+        imagePaths = imagePaths.takeIf { it.isNotEmpty() },
+        payee = payee?.trim()?.takeIf { it.isNotEmpty() },
+    ))
+
+    /** 材料：清单原样交给服务端，第一张另外放进 imagePath（老服务端只认它） */
+    private suspend fun createBill(body: CreateRecordBody): RecordView =
         api.post<RecordView, CreateRecordBody>(
             "/api/records",
-            CreateRecordBody(
-                type = "BILL",
-                channelId = channelId,
-                relatedMemberId = relatedMemberId,
-                personName = personName?.trim()?.takeIf { it.isNotEmpty() && relatedMemberId == null },
-                amount = amount,
-                occurAt = occurAt,
-                repayAt = repayAt,
-                repayRemindAt = repayRemindAt,
-                imagePath = imagePath?.takeIf { it.isNotBlank() },
-                payee = payee?.trim()?.takeIf { it.isNotEmpty() },
-            ),
+            body.copy(imagePath = body.imagePaths?.firstOrNull()),
         ).data ?: throw ApiException(50000, "创建结果为空")
 
     /** 记待办：名称 + 描述 + 开始/结束日期 + 提醒时间 + 备注，仅自己可见 */
@@ -212,7 +220,9 @@ class OneRepository(private val api: ApiClient) {
     suspend fun uploadImage(bytes: ByteArray, fileName: String, mime: String): UploadView =
         api.uploadImage(bytes, fileName, mime)
 
-    suspend fun fetchRecordImage(recordId: Long): ByteArray = api.fetchBytes("/api/records/$recordId/image")
+    /** 账目的第 index 张材料（从 0 起），原图字节。第一张走不带序号的老地址 */
+    suspend fun fetchRecordImage(recordId: Long, index: Int = 0): ByteArray =
+        api.fetchBytes(if (index == 0) "/api/records/$recordId/image" else "/api/records/$recordId/image/$index")
 
     // ---------- 用户 / 审核 / 设置（管理员） ----------
 
@@ -226,9 +236,75 @@ class OneRepository(private val api: ApiClient) {
         api.put<Unit, RoleBody>("/api/members/$memberId/role", RoleBody(role))
     }
 
-    /** 开 / 关简洁视图（管理员）：对方要重新登录后才按新视图显示 */
-    suspend fun setSimpleView(memberId: Long, enabled: Boolean) {
-        api.put<Unit, SimpleViewBody>("/api/members/$memberId/simple-view", SimpleViewBody(enabled))
+    /** 报销单：类目 + 金额 + 日期 + 材料，提交后等管理员审核 */
+    suspend fun submitExpense(title: String, amount: String, occurAt: String, imagePaths: List<String> = emptyList()): RecordView =
+        api.post<RecordView, CreateRecordBody>(
+            "/api/records",
+            CreateRecordBody(
+                type = "EXPENSE",
+                title = title.trim(),
+                amount = amount,
+                occurAt = occurAt,
+                imagePaths = imagePaths.takeIf { it.isNotEmpty() },
+                imagePath = imagePaths.firstOrNull(),
+            ),
+        ).data ?: throw ApiException(50000, "提交结果为空")
+
+    /** 报销单通过：不需要渠道和还款时间 */
+    suspend fun approveExpense(id: Long): RecordView =
+        api.post<RecordView, ApproveBody>(
+            "/api/records/$id/approve",
+            ApproveBody(repayAt = null, channelId = null),
+        ).data ?: throw ApiException(50000, "审批结果为空")
+
+    suspend fun deleteMember(memberId: Long) {
+        api.delete<Unit>("/api/members/$memberId")
+    }
+
+    /** 空串是清掉名称备注 */
+    suspend fun setRealName(memberId: Long, realName: String): MemberBrief =
+        api.put<MemberBrief, RealNameBody>("/api/members/$memberId/real-name", RealNameBody(realName))
+            .data ?: throw ApiException(50000, "保存失败")
+
+    // ---------- 用户 ID 保护名单（管理员；普通用户看不到这个功能） ----------
+
+    /** 保护名单：名单里的用户只能被名单里的人主动发起会话 */
+    suspend fun protectedIds(): List<ProtectedIdView> = api.get<List<ProtectedIdView>>("/api/members/id-protection").data.orEmpty()
+
+    /** 把一个用户 ID 加进保护名单（只能加本团队的） */
+    suspend fun protectId(chatId: String): ProtectedIdView =
+        api.post<ProtectedIdView, ChatIdBody>("/api/members/id-protection", ChatIdBody(chatId.trim().uppercase())).data
+            ?: throw ApiException(50000, "保存失败")
+
+    /** 从保护名单里拿掉 */
+    suspend fun unprotectId(chatId: String) {
+        api.delete<Unit>("/api/members/id-protection/${chatId.trim().uppercase()}")
+    }
+
+    /**
+     * 给成员打开 / 关掉账目视图（管理员）：接口字段沿用 simpleView（true = 报销视图）。
+     * 对方的 App 马上按新视图换过去（服务端推 me=true 的信号），不用重新登录
+     */
+    suspend fun setBillView(memberId: Long, enabled: Boolean) {
+        api.put<Unit, SimpleViewBody>("/api/members/$memberId/simple-view", SimpleViewBody(!enabled))
+    }
+
+    // ---------- 使用反馈 ----------
+
+    /** 提交一条使用反馈 */
+    suspend fun submitFeedback(content: String): FeedbackView =
+        api.post<FeedbackView, FeedbackBody>("/api/feedback", FeedbackBody(content.trim()))
+            .data ?: throw ApiException(50000, "提交失败，请重试")
+
+    /** 使用反馈记录（最新的在前）：成员是自己提的，管理员是本团队全部人的 */
+    suspend fun feedback(): List<FeedbackView> = api.get<List<FeedbackView>>("/api/feedback").data.orEmpty()
+
+    /** 还没看过的反馈有几条（管理员的「我」上有红点；成员恒为 0） */
+    suspend fun feedbackUnread(): Int = api.get<FeedbackUnread>("/api/feedback/unread").data?.count ?: 0
+
+    /** 看过了：maxId = 这次在页面上看到过的最后一条的 id，比它新的才算没看过 */
+    suspend fun feedbackSeen(maxId: Long) {
+        api.post<Unit, FeedbackSeenBody>("/api/feedback/seen", FeedbackSeenBody(maxId))
     }
 
     suspend fun assignments(): List<ReviewAssignmentView> =
@@ -316,6 +392,13 @@ class OneRepository(private val api: ApiClient) {
             "/api/chat/messages",
             SendMessageBody(conversationId, type = "VOICE", imagePath = audioPath, audioSec = seconds, quoteId = quoteId),
         ).data ?: throw ApiException(50000, "发送失败")
+
+    /**
+     * 自己刚发出去的那条消息补进本地缓存。它不是从「拉消息」来的，不补的话
+     * 本地缓存里没有它，下次打开会话先显示缓存时会少这一条
+     */
+    fun cacheSentMessage(memberId: Long, conversationId: Long, message: MessageView) =
+        chatCache.saveMessages(memberId, conversationId, listOf(message), replace = false)
 
     /** 取聊天里的图片（只有会话双方能取） */
     suspend fun fetchMessageImage(messageId: Long): ByteArray = api.fetchBytes("/api/chat/messages/$messageId/image")

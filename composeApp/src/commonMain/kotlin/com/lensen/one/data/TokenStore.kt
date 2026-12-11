@@ -6,11 +6,44 @@ data class StoredSession(
     val baseUrl: String,
 )
 
-/** 会话令牌本地存储：Android 用 SharedPreferences，桌面/Web 为内存实现 */
+/**
+ * 登录态的本机存储：Android 用 SharedPreferences，桌面/Web 为内存实现。
+ *
+ * 多账号：登录过的账号都存着（见 [AccountStore]），其中一个是「当前账号」。[read] / [write] / [clear] 管的就是当前账号——
+ * App 里所有发请求的地方只用这三个，和以前只有一份会话时一样；别的账号在设置里能直接切过来，不用重新登录
+ */
 expect class TokenStore() {
+    /** 当前账号的会话；null = 没有当前账号（从没登录过，或者都退出了） */
     fun read(): StoredSession?
+
+    /** 当前账号换了令牌（续签成功）。没有当前账号时等于一次登录 */
     fun write(session: StoredSession)
+
+    /** 退出登录：只去掉当前这个账号，登录过的别的账号还在 */
     fun clear()
+
+    // ---------- 多账号 ----------
+
+    /** 登录过的账号，最近用的在前 */
+    fun accounts(): List<SavedAccount>
+
+    /** 现在用的是哪个账号（[SavedAccount.key]）；null = 没有当前账号 */
+    fun currentAccountKey(): String?
+
+    /** 登录 / 添加账号：它成为当前账号 */
+    fun openSession(session: StoredSession, username: String): SavedAccount
+
+    /** 切到另一个登录过的账号。当前这个原样留着，随时能切回来 */
+    fun switchAccount(key: String): SavedAccount?
+
+    /** 「我是谁」回来了：把资料记到当前账号上 */
+    fun updateAccount(member: MemberInfo)
+
+    /** 刚用过当前账号：账号列表按最近用的排 */
+    fun touchAccount()
+
+    /** 替某个账号换令牌（当前账号走 [write]，这里给别的账号用） */
+    fun updateTokens(key: String, session: StoredSession)
     /** 主题模式：SYSTEM=跟随系统 / LIGHT / DARK；null = 没设置过（按跟随系统） */
     fun readThemeMode(): String?
     fun writeThemeMode(mode: String)
@@ -20,6 +53,13 @@ expect class TokenStore() {
     /** 聊天界面单独的字体大小（见 FontScale）：设了就优先于全局的；null = 跟随全局 */
     fun readChatFontScale(): Float?
     fun writeChatFontScale(scale: Float?)
+
+    /**
+     * 这台设备上最后一次停在哪种视图（日历页上那个悬浮按钮切的）：true = 报销视图，false / 没切过 = 账目视图。
+     * 只对有账目视图的账号有用（管理员，和被管理员打开过账目视图的成员）；只有报销视图的账号不看它
+     */
+    fun readExpenseView(): Boolean
+    fun writeExpenseView(on: Boolean)
 
     // ---------- 应用锁（见 ui/AppLock.kt）。密码存的都是加盐哈希（PinHash），不存明文 ----------
 

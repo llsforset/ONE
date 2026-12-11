@@ -12,12 +12,15 @@ import com.lensen.one.server.dto.RecordView
 import com.lensen.one.server.dto.TodoUpdateRequest
 import com.lensen.one.server.entity.Person
 import com.lensen.one.server.entity.Record
+import com.lensen.one.server.entity.RecordMaterials
 import com.lensen.one.server.entity.RecordStatus
 import com.lensen.one.server.entity.RecordType
 import com.lensen.one.server.entity.Repeat
 import com.lensen.one.server.entity.Repayment
 import com.lensen.one.server.entity.Settlement
 import com.lensen.one.server.entity.ReviewAssignment
+import com.lensen.one.server.entity.materials
+import com.lensen.one.server.entity.setMaterials
 import com.lensen.one.server.mapper.ChannelMapper
 import com.lensen.one.server.mapper.MemberMapper
 import com.lensen.one.server.mapper.PersonMapper
@@ -59,7 +62,7 @@ class RecordService(
         val relatedMemberId = req.relatedMemberId
         val personName = req.personName?.trim().orEmpty()
         val type = parseType(req.type)
-        // 简洁视图的账号不能记账（待办照常）
+        // 没有账目视图的账号不能记账（报销视图的成员）；报销和待办照常
         if (type == RecordType.BILL) SecurityUtils.requireBillAccess()
         val now = LocalDateTime.now()
         // 金额：账单必填且大于 0；待办不填（按 0 存档，早期 App 会传 0）
@@ -71,10 +74,17 @@ class RecordService(
             given
         }
 
-        // 材料：必须是上传过且还在的文件（选了又没保存的上传会被定时清理掉）
-        val material = req.imagePath?.trim()?.takeIf { it.isNotEmpty() }
-        if (material != null && !Files.exists(fileStorageService.open(material))) {
-            throw ApiException(ErrorCode.BAD_REQUEST, "图片不存在，请重新上传")
+        // 材料：可以是多张（新版 App 传 imagePaths；旧版 App 只传 imagePath 这一张）。
+        // 每一张都必须是上传过且还在的文件（选了又没保存的上传会被定时清理掉）
+        val materials = RecordMaterials.normalize(req.imagePaths)
+            ?: listOfNotNull(req.imagePath?.trim()?.takeIf { it.isNotEmpty() })
+        if (materials.size > RecordMaterials.MAX) {
+            throw ApiException(ErrorCode.BAD_REQUEST, "材料最多 ${RecordMaterials.MAX} 张")
+        }
+        materials.forEach { path ->
+            if (!Files.exists(fileStorageService.open(path))) {
+                throw ApiException(ErrorCode.BAD_REQUEST, "图片不存在，请重新上传")
+            }
         }
 
         val record = Record().apply {
@@ -82,8 +92,8 @@ class RecordService(
             this.type = type
             this.amount = amount
             reminded = false
-            imagePath = material
-            imageMime = material?.let { fileStorageService.mimeOf(it) }
+            setMaterials(materials)
+            imageMime = imagePath?.let { fileStorageService.mimeOf(it) }
             remark = req.remark?.takeIf { it.isNotBlank() }
             // 收款方：账单才有，选填
             if (type == RecordType.BILL) payee = payeeService.normalize(req.payee)
@@ -91,6 +101,15 @@ class RecordService(
         }
 
         when {
+            type == RecordType.EXPENSE -> {
+                if (req.title.isNullOrBlank()) throw ApiException(ErrorCode.BAD_REQUEST, "请填写报销事由")
+                val occurAt = req.occurAt ?: throw ApiException(ErrorCode.BAD_REQUEST, "请填写日期")
+                record.title = req.title.trim().take(64)
+                record.occurAt = occurAt
+                record.reminded = true
+                record.remindedAtOccur = true
+                record.status = RecordStatus.PENDING
+            }
             type == RecordType.TODO -> {
                 val occurAt = req.occurAt ?: throw ApiException(ErrorCode.BAD_REQUEST, "待办需填写计划日期")
                 if (req.title.isNullOrBlank()) throw ApiException(ErrorCode.BAD_REQUEST, "待办需填写名称")
@@ -253,12 +272,18 @@ class RecordService(
     @Transactional
     fun approve(id: Long, req: ApproveRequest): RecordView {
         requireAdmin()
-        SecurityUtils.requireBillAccess()
         val record = recordMapper.selectById(id) ?: throw ApiException(ErrorCode.NOT_FOUND)
-        if (record.type != RecordType.BILL) throw ApiException(ErrorCode.BAD_REQUEST, "待办无需审批")
+        if (record.type != RecordType.BILL && record.type != RecordType.EXPENSE) {
+            throw ApiException(ErrorCode.BAD_REQUEST, "待办无需审批")
+        }
+        if (record.type == RecordType.BILL) SecurityUtils.requireBillAccess()
         if (record.status != RecordStatus.PENDING) throw ApiException(ErrorCode.BAD_REQUEST, "该账单不在待审批状态")
+        if (!canReview(record.memberId)) throw ApiException(ErrorCode.NOT_FOUND)
+        if (record.type == RecordType.EXPENSE) return approveExpense(record)
 
         val now = LocalDateTime.now()
+        val repayAt = req.repayAt ?: throw ApiException(ErrorCode.BAD_REQUEST, "请填写还款时间")
+        val channelId = req.channelId ?: throw ApiException(ErrorCode.BAD_REQUEST, "请选择渠道")
         // 人物：沿用提交时绑定的账号；早期没有人物的提交按提交人账号补上；显式指定时以指定为准
         val person = when {
             req.personId != null -> requirePerson(req.personId)
@@ -268,11 +293,11 @@ class RecordService(
         }
         // 转账时间：沿用提交时的值，没有则取当前时刻
         val occurAt = req.occurAt ?: record.occurAt ?: now
-        if (req.repayAt.isBefore(occurAt)) throw ApiException(ErrorCode.BAD_REQUEST, "还款时间不能早于转账时间")
+        if (repayAt.isBefore(occurAt)) throw ApiException(ErrorCode.BAD_REQUEST, "还款时间不能早于转账时间")
         record.personId = person.id
-        record.channelId = requireChannel(req.channelId).id
+        record.channelId = requireChannel(channelId).id
         record.occurAt = occurAt
-        record.repayAt = req.repayAt
+        record.repayAt = repayAt
         req.amount?.let { record.amount = it }
         record.status = RecordStatus.APPROVED
         record.settlement = Settlement.UNSETTLED
@@ -284,7 +309,7 @@ class RecordService(
         // 时间点已经过去的不再提醒（补录的历史转账不该审批完下一分钟就弹"已到期"）
         record.remindedAtOccur = !occurAt.isAfter(now)
         // 还款提醒两条各算各的：到还款时间一条，单独设了提醒时间的再一条。时间点已经过去的不再提醒
-        record.remindedRepay = !req.repayAt.isAfter(now)
+        record.remindedRepay = !repayAt.isAfter(now)
         record.remindedRepayCustom = req.repayRemindAt?.let { !it.isAfter(now) } ?: true
         record.repayRemindAt = req.repayRemindAt
         record.remindAt = if (occurAt.isAfter(now)) (req.remindAt ?: occurAt) else null
@@ -298,10 +323,13 @@ class RecordService(
     @Transactional
     fun reject(id: Long, reason: String): RecordView {
         requireAdmin()
-        SecurityUtils.requireBillAccess()
         val record = recordMapper.selectById(id) ?: throw ApiException(ErrorCode.NOT_FOUND)
-        if (record.type != RecordType.BILL) throw ApiException(ErrorCode.BAD_REQUEST, "待办无需审批")
+        if (record.type != RecordType.BILL && record.type != RecordType.EXPENSE) {
+            throw ApiException(ErrorCode.BAD_REQUEST, "待办无需审批")
+        }
+        if (record.type == RecordType.BILL) SecurityUtils.requireBillAccess()
         if (record.status != RecordStatus.PENDING) throw ApiException(ErrorCode.BAD_REQUEST, "该账单不在待审批状态")
+        if (!canReview(record.memberId)) throw ApiException(ErrorCode.NOT_FOUND)
 
         record.status = RecordStatus.REJECTED
         record.rejectReason = reason.trim().take(255)
@@ -317,13 +345,16 @@ class RecordService(
     @Transactional
     fun setSettlement(id: Long, settled: Boolean): RecordView {
         requireAdmin()
-        SecurityUtils.requireBillAccess()
         val record = recordMapper.selectById(id) ?: throw ApiException(ErrorCode.NOT_FOUND)
+        if (record.type == RecordType.BILL) SecurityUtils.requireBillAccess()
         if (record.status != RecordStatus.APPROVED) {
             throw ApiException(ErrorCode.BAD_REQUEST, "仅已审核通过的账单可标记结算")
         }
         record.settlement = if (settled) Settlement.SETTLED else Settlement.UNSETTLED
-        record.repayment = if (settled) Repayment.REPAID else Repayment.UNPAID
+        // 报销单没有「还款」这一说，只改结算
+        if (record.type != RecordType.EXPENSE) {
+            record.repayment = if (settled) Repayment.REPAID else Repayment.UNPAID
+        }
         recordMapper.updateById(record)
         syncChanged(record)
         return toView(record, now())
@@ -337,9 +368,10 @@ class RecordService(
     @Transactional
     fun update(id: Long, req: RecordUpdateRequest): RecordView {
         requireAdmin()
-        SecurityUtils.requireBillAccess()
         val record = recordMapper.selectById(id) ?: throw ApiException(ErrorCode.NOT_FOUND)
+        if (record.type == RecordType.EXPENSE) return updateExpense(record, req)
         if (record.type != RecordType.BILL) throw ApiException(ErrorCode.BAD_REQUEST, "仅账单可修改")
+        SecurityUtils.requireBillAccess()
         if (record.status != RecordStatus.APPROVED) throw ApiException(ErrorCode.BAD_REQUEST, "仅已审核通过的账单可修改")
 
         val now = LocalDateTime.now()
@@ -369,8 +401,23 @@ class RecordService(
         val finalRepayment = repayment ?: settlement?.let { if (it == Settlement.SETTLED) Repayment.REPAID else Repayment.UNPAID }
         val newImage = req.imagePath?.trim()?.takeIf { it.isNotEmpty() }
         if (newImage != null && req.removeImage) throw ApiException(ErrorCode.BAD_REQUEST, "不能同时更换和移除材料")
-        if (newImage != null && newImage != record.imagePath && !Files.exists(fileStorageService.open(newImage))) {
-            throw ApiException(ErrorCode.BAD_REQUEST, "材料不存在，请重新上传")
+
+        // 材料：新版 App 传改完之后的整份清单（imagePaths，全删掉就是一份空清单）；
+        // 旧版 App 只认一张：imagePath 是换成这一张，removeImage 是删掉
+        val oldMaterials = record.materials()
+        val newMaterials = RecordMaterials.normalize(req.imagePaths) ?: (when {
+            newImage != null -> listOf(newImage)
+            req.removeImage -> emptyList()
+            else -> oldMaterials
+        })
+        if (newMaterials.size > RecordMaterials.MAX) {
+            throw ApiException(ErrorCode.BAD_REQUEST, "材料最多 ${RecordMaterials.MAX} 张")
+        }
+        // 新加进来的每一张都必须是上传过且还在的文件；原来就有的那几张不用再查
+        newMaterials.filter { it !in oldMaterials }.forEach { path ->
+            if (!Files.exists(fileStorageService.open(path))) {
+                throw ApiException(ErrorCode.BAD_REQUEST, "材料不存在，请重新上传")
+            }
         }
 
         // 改关联人：这笔账所在人物名下的账单一起挪到新的人物下
@@ -409,62 +456,54 @@ class RecordService(
         }
         settlement?.let { record.settlement = it }
         finalRepayment?.let { record.repayment = it }
-        val oldImage = record.imagePath
-        var imageRemoved = false
-        when {
-            newImage != null && newImage != oldImage -> {
-                oldImage?.let { fileStorageService.delete(it) }
-                record.imagePath = newImage
-                record.imageMime = fileStorageService.mimeOf(newImage)
-            }
-            req.removeImage && oldImage != null -> {
-                fileStorageService.delete(oldImage)
-                record.imagePath = null
-                record.imageMime = null
-                imageRemoved = true
-            }
+        // 材料有没有动：没动就不碰这几列
+        val materialsChanged = newMaterials != oldMaterials
+        if (materialsChanged) {
+            record.setMaterials(newMaterials)
+            record.imageMime = record.imagePath?.let { fileStorageService.mimeOf(it) }
         }
         // 收款方：不传不动；传空串 = 清掉；传名字 = 改成它，并记进名单
         val payeeCleared = req.payee != null && payeeService.normalize(req.payee) == null
         if (req.payee != null) record.payee = payeeService.normalize(req.payee)
         recordMapper.updateById(record)
         record.payee?.takeIf { req.payee != null }?.let { payeeService.touch(it) }
-        if (imageRemoved || repayRemindCleared || payeeCleared) {
-            // updateById 会跳过 null 字段，清空材料 / 还款提醒 / 收款方要显式置空
+        if (materialsChanged || repayRemindCleared || payeeCleared) {
+            // updateById 会跳过 null 字段：材料清空了（或者多张减成一张，image_paths 要变回空）、还款提醒、收款方要显式写
             val wrap = UpdateWrapper<Record>().eq("id", record.id)
-            if (imageRemoved) wrap.set("image_path", null).set("image_mime", null)
+            if (materialsChanged) {
+                wrap.set("image_path", record.imagePath).set("image_mime", record.imageMime).set("image_paths", record.imagePaths)
+            }
             if (repayRemindCleared) wrap.set("repay_remind_at", null)
             if (payeeCleared) wrap.set("payee", null)
             recordMapper.update(null, wrap)
         }
+        // 换掉、去掉的那些材料文件：账目存好之后再删（以前是写库之前就删，写库要是失败了，图已经没了找不回来）
+        oldMaterials.filter { it !in newMaterials }.forEach(fileStorageService::delete)
         syncChanged(record, personMembers)
         return toView(record, now)
     }
 
     /**
-     * 待审核列表（仅管理员）。
-     * 可见性：被指派成员的提交只有其对应审核管理员可见；未指派成员的提交所有管理员可见。
+     * 待审核列表（仅管理员）。账单、报销单都返回，显不显示哪种由 App 按当前视图定。
+     * 可见性：被指派成员的提交只有其对应审核管理员可见；未指派成员的提交所有管理员可见
      */
     fun pendingList(): List<RecordView> {
         requireAdmin()
-        SecurityUtils.requireBillAccess()
-        val me = SecurityUtils.memberId()
         val assignments = reviewAssignmentMapper.selectList(QueryWrapper<ReviewAssignment>())
             .associate { it.memberId to it.adminId }
         val pending = recordMapper.selectList(
             QueryWrapper<Record>().eq("status", RecordStatus.PENDING.name).orderByDesc("created_at")
         )
-        return toViews(pending.filter { assignments[it.memberId] == null || assignments[it.memberId] == me }, now())
+        return toViews(pending.filter { canReview(it.memberId, assignments) }, now())
     }
 
     /** 已审核列表（仅管理员）：通过/驳回的项，所有管理员可见 */
     fun reviewedList(): List<RecordView> {
         requireAdmin()
-        SecurityUtils.requireBillAccess()
         return toViews(
             recordMapper.selectList(
                 QueryWrapper<Record>()
-                    .eq("type", RecordType.BILL.name)
+                    .typesVisibleToMe()
                     .and { w -> w.eq("status", RecordStatus.APPROVED.name).or().eq("status", RecordStatus.REJECTED.name) }
                     .orderByDesc("approved_at")
             ),
@@ -472,18 +511,28 @@ class RecordService(
         )
     }
 
-    /** 我的提交（含待审批/驳回原因），成员查看自己的单子状态；管理员也可见自己的 */
+    /** 我的提交（含待审批/驳回原因），成员查看自己的单子状态；管理员也可见自己的。报销视图的账号只有报销单 */
     fun mine(): List<RecordView> {
-        SecurityUtils.requireBillAccess()
         return toViews(
             recordMapper.selectList(
-                QueryWrapper<Record>().eq("member_id", SecurityUtils.memberId()).orderByDesc("created_at")
+                QueryWrapper<Record>()
+                    .typesVisibleToMe()
+                    .eq("member_id", SecurityUtils.memberId())
+                    .orderByDesc("created_at")
             ),
             now(),
         )
     }
 
-    /** 日历月视图：已通过账单（转账日或还款日落在本月） + 自己的待办（私有待办） */
+    /**
+     * 这个人看得到哪几种单子：有账目视图的是账单 + 报销单，只有报销视图的（成员）只有报销单
+     * （「待办」不在这里管，各处自己加）
+     */
+    private fun QueryWrapper<Record>.typesVisibleToMe(): QueryWrapper<Record> =
+        if (!SecurityUtils.hasBillView()) eq("type", RecordType.EXPENSE.name)
+        else and { w -> w.eq("type", RecordType.BILL.name).or().eq("type", RecordType.EXPENSE.name) }
+
+    /** 日历月视图：已通过账单（转账日或还款日落在本月）+ 已通过的报销单 + 自己的待办（私有待办） */
     fun monthView(month: String): List<RecordView> {
         val ym = try {
             YearMonth.parse(month)
@@ -496,8 +545,8 @@ class RecordService(
         // 账单：管理员能看到还款日，转账日或还款日任一落在本月即返回，两个日期在日历上各显示一个事件；
         // 成员端不展示还款日期，只按转账日返回，而且只有自己名下的账单
         val includeRepay = SecurityUtils.isAdmin()
-        // 简洁视图只要待办，不查账单
-        val bills = if (SecurityUtils.isSimpleView()) emptyList() else recordMapper.selectList(
+        // 只有报销视图的成员只要待办和报销，不查账单
+        val bills = if (!SecurityUtils.hasBillView()) emptyList() else recordMapper.selectList(
             QueryWrapper<Record>()
                 .eq("type", RecordType.BILL.name)
                 .eq("status", RecordStatus.APPROVED.name)
@@ -511,6 +560,16 @@ class RecordService(
                     }
                 },
         )
+        // 报销单（已通过，按报销日期）：管理员全租户的；成员只有自己提交的。
+        // 谁都查：管理员和有账目视图的成员能在两种视图之间来回切，显不显示由 App 按当前视图定
+        val expenses = recordMapper.selectList(
+            QueryWrapper<Record>()
+                .eq("type", RecordType.EXPENSE.name)
+                .eq("status", RecordStatus.APPROVED.name)
+                .ownExpensesOnly()
+                .ge("occur_at", start)
+                .lt("occur_at", end)
+        )
         // 待办：跨天待办只要与本月有交集就返回（occur_at < 月末 AND (end_at 为空时 occur_at >= 月初 OR end_at >= 月初)）；
         // 重复待办只要已经开始就返回（日历端按重复规则把落在当月的每一次展开）
         val todos = recordMapper.selectList(
@@ -523,15 +582,15 @@ class RecordService(
                         .or { q -> q.ne("repeat_rule", "NONE") }
                 }
         )
-        return toViews((bills + todos).sortedWith(compareBy({ it.occurAt }, { it.id })), now())
+        return toViews((bills + expenses + todos).sortedWith(compareBy({ it.occurAt }, { it.id })), now())
     }
 
     /** 未来列表：未来账单（租户内已通过；成员只有自己名下的） + 自己的待办（重复待办只要没停就一直算） */
     fun futureList(): List<RecordView> {
         val now = LocalDateTime.now()
         val me = SecurityUtils.memberId()
-        // 简洁视图只要待办，不查账单
-        val bills = if (SecurityUtils.isSimpleView()) emptyList() else recordMapper.selectList(
+        // 只有报销视图的成员只要待办，不查账单
+        val bills = if (!SecurityUtils.hasBillView()) emptyList() else recordMapper.selectList(
             QueryWrapper<Record>()
                 .eq("type", RecordType.BILL.name)
                 .eq("status", RecordStatus.APPROVED.name)
@@ -579,7 +638,8 @@ class RecordService(
     }
 
     /**
-     * 账目总览用的全部账单（已审核，不分月份）：管理员全租户；成员只有自己名下的，而且照旧拿不到还款时间和状态。
+     * 账目总览用的全部账单（已审核，不分月份）：管理员全租户；成员只有自己名下的，而且照旧拿不到还款时间和状态
+     * （有账目视图的成员也是这样：全部账目只有管理员看得到）。
      * 周期（上月 29 日 ~ 本月 28 日）、总的、按人、按天 / 按渠道的统计都在 App 里从这一份算
      */
     fun allBills(): List<RecordView> {
@@ -590,6 +650,24 @@ class RecordService(
                     .eq("type", RecordType.BILL.name)
                     .eq("status", RecordStatus.APPROVED.name)
                     .ownBillsOnly()
+                    .orderByDesc("occur_at")
+            ),
+            now(),
+        )
+    }
+
+    /**
+     * 报销总览用的全部报销单（已通过，不分月份）：管理员全租户；成员只有自己提交的。
+     * 周期（和账目总览一样：上月 29 日 ~ 本月 28 日）、总的、按人的统计都在 App 里从这一份算。
+     * 待审核、被驳回的不在这里，在待审核 / 已审核 / 我的提交里
+     */
+    fun allExpenses(): List<RecordView> {
+        return toViews(
+            recordMapper.selectList(
+                QueryWrapper<Record>()
+                    .eq("type", RecordType.EXPENSE.name)
+                    .eq("status", RecordStatus.APPROVED.name)
+                    .ownExpensesOnly()
                     .orderByDesc("occur_at")
             ),
             now(),
@@ -621,9 +699,16 @@ class RecordService(
      */
     fun readable(id: Long): Record {
         val record = recordMapper.selectById(id) ?: throw ApiException(ErrorCode.NOT_FOUND)
-        // 简洁视图的账号不看账单（待办的详情照常）
+        // 没有账目视图的账号不看账单（报销单、待办的详情照常）
         if (record.type == RecordType.BILL) SecurityUtils.requireBillAccess()
         if (!SecurityUtils.isAdmin() && !isOwnRecord(record)) {
+            throw ApiException(ErrorCode.NOT_FOUND)
+        }
+        // 待审核的账单、报销单和待审核列表同一条规则：未指派的所有管理员可见，已指派的只有对应管理员可见
+        if (SecurityUtils.isAdmin() &&
+            (record.type == RecordType.BILL || record.type == RecordType.EXPENSE) &&
+            record.status == RecordStatus.PENDING && !canReview(record.memberId)
+        ) {
             throw ApiException(ErrorCode.NOT_FOUND)
         }
         return record
@@ -635,10 +720,17 @@ class RecordService(
         if (record.memberId != SecurityUtils.memberId() && !SecurityUtils.isAdmin()) {
             throw ApiException(ErrorCode.FORBIDDEN)
         }
-        // 简洁视图的账号不删账单（待办照常）
+        // 待审核的账单、报销单，没被指派的管理员不能删（提交人自己删自己的不受这个限制）
+        if ((record.type == RecordType.BILL || record.type == RecordType.EXPENSE) &&
+            record.status == RecordStatus.PENDING &&
+            SecurityUtils.isAdmin() && record.memberId != SecurityUtils.memberId() && !canReview(record.memberId)
+        ) {
+            throw ApiException(ErrorCode.NOT_FOUND)
+        }
+        // 没有账目视图的账号不删账单（报销单、待办照常）
         if (record.type == RecordType.BILL) SecurityUtils.requireBillAccess()
         recordMapper.deleteById(id)
-        record.imagePath?.let { fileStorageService.delete(it) }
+        record.materials().forEach(fileStorageService::delete)
         syncChanged(record)
     }
 
@@ -758,6 +850,12 @@ class RecordService(
         return personMapper.selectById(personId)?.memberId == me
     }
 
+    /** 成员只能看自己提交的报销单；管理员看全租户，不加条件 */
+    private fun QueryWrapper<Record>.ownExpensesOnly(): QueryWrapper<Record> {
+        if (SecurityUtils.isAdmin()) return this
+        return eq("member_id", SecurityUtils.memberId())
+    }
+
     /**
      * 账号对应的「人物」：每个账号在本租户内只对应一条，首次使用时自动建立。
      * member 表不受租户插件过滤，这里显式校验账号属于当前租户。
@@ -828,8 +926,8 @@ class RecordService(
                 .eq("tenant_id", tenantId)
                 .eq("role", "ADMIN")
         )
-        // 开了简洁视图的管理员审不了，不提醒 TA
-        val reviewers = admins.filter { !it.simpleView }
+        // 管理员两种视图都有：账单、报销单都提醒（按指派挑人）
+        val reviewers = admins
         val targets = assignment?.adminId
             ?.let { adminId -> reviewers.filter { it.id == adminId }.ifEmpty { reviewers } }
             ?: reviewers
@@ -840,14 +938,67 @@ class RecordService(
                 pushService.sendToMember(
                     admin,
                     "ONE 审核提醒",
-                    "有新的账单提交待您审核（提交人：$submitterName）",
+                    if (record.type == RecordType.EXPENSE) {
+                        "有新的报销单待您审核（提交人：$submitterName）"
+                    } else {
+                        "有新的账单提交待您审核（提交人：$submitterName）"
+                    },
                 )
             }
         }
     }
 
+    /** 报销单只改结算状态，不写渠道、还款时间，也不改还款状态 */
+    private fun updateExpense(record: Record, req: RecordUpdateRequest): RecordView {
+        if (record.status != RecordStatus.APPROVED) {
+            throw ApiException(ErrorCode.BAD_REQUEST, "仅已审核通过的报销单可修改")
+        }
+        val settlement = req.settlement?.let { raw ->
+            try {
+                Settlement.valueOf(raw.trim().uppercase())
+            } catch (_: IllegalArgumentException) {
+                throw ApiException(ErrorCode.BAD_REQUEST, "结算状态仅支持 SETTLED / UNSETTLED")
+            }
+        }
+        settlement?.let { record.settlement = it }
+        recordMapper.updateById(record)
+        syncChanged(record)
+        return toView(record, LocalDateTime.now())
+    }
+
+    /** 报销单通过：不填渠道和还款时间，通过后是待结算 */
+    private fun approveExpense(record: Record): RecordView {
+        val now = LocalDateTime.now()
+        record.status = RecordStatus.APPROVED
+        record.settlement = Settlement.UNSETTLED
+        record.approvedBy = SecurityUtils.memberId()
+        record.approvedAt = now
+        record.rejectReason = null
+        recordMapper.updateById(record)
+        syncChanged(record)
+        return toView(record, now)
+    }
+
     private fun requireAdmin() {
         if (!SecurityUtils.isAdmin()) throw ApiException(ErrorCode.FORBIDDEN)
+    }
+
+    /**
+     * 这条待审核账单当前管理员能不能看、能不能审。
+     * 没有指派记录：所有管理员都可以；有指派：只有被指派的那位。
+     * [assignments] 是待审核列表已经查好的「提交人 → 审核人」，单条操作不传，现查一条。
+     */
+    private fun canReview(submitterId: Long, assignments: Map<Long, Long>? = null): Boolean {
+        val me = SecurityUtils.memberId()
+        val assigned = if (assignments != null) {
+            if (submitterId !in assignments) return true
+            assignments[submitterId]
+        } else {
+            reviewAssignmentMapper.selectOne(
+                QueryWrapper<ReviewAssignment>().eq("member_id", submitterId)
+            )?.adminId
+        }
+        return assigned == null || assigned == me
     }
 
     private fun toView(record: Record, now: LocalDateTime): RecordView =
@@ -865,8 +1016,12 @@ class RecordService(
         // 账号关联的人物取账号当前昵称，手工预设取预设名
         val memberIds = (records.flatMap { listOf(it.memberId, it.approvedBy) } + persons.mapNotNull { it.memberId })
             .filterNotNull().distinct()
-        val memberNames = if (memberIds.isEmpty()) emptyMap() else memberMapper.selectBatchIds(memberIds)
-            .associate { it.id!! to it.displayName }
+        val membersById = if (memberIds.isEmpty()) emptyMap() else memberMapper.selectBatchIds(memberIds)
+            .associateBy { it.id!! }
+        val memberNames = membersById.mapValues { it.value.displayName }
+        val realNames = if (SecurityUtils.isAdmin()) {
+            membersById.mapValues { it.value.realName?.takeIf { name -> name.isNotBlank() } }
+        } else emptyMap()
         // 每个人物名下一共几笔账单：改关联人时它们会一起改，界面据此先说清楚
         val personCounts = if (personIds.isEmpty()) emptyMap() else recordMapper.selectMaps(
             QueryWrapper<Record>().select("person_id AS pid, COUNT(*) AS cnt").`in`("person_id", personIds).groupBy("person_id")
@@ -875,6 +1030,7 @@ class RecordService(
         }.toMap()
         // 还款时间和两个状态（结算、还款）都只给管理员：成员端不展示还款日，也不展示状态
         val showRepay = SecurityUtils.isAdmin()
+        val showRealName = SecurityUtils.isAdmin()
         fun personName(personId: Long?): String {
             val person = personId?.let { personById[it] } ?: return "-"
             return person.memberId?.let { memberNames[it] } ?: person.name
@@ -885,10 +1041,11 @@ class RecordService(
                 type = r.type.name,
                 title = r.title,
                 status = r.status?.name,
-                settlement = if (showRepay) r.settlement?.name else null,
+                settlement = if (showRepay || r.type == RecordType.EXPENSE) r.settlement?.name else null,
                 repayment = if (showRepay) r.repayment?.name else null,
                 personId = r.personId,
-                personName = personName(r.personId),
+                personName = if (r.type == RecordType.EXPENSE) (r.title ?: "报销") else personName(r.personId),
+                personRealName = if (showRealName) r.personId?.let { personById[it]?.memberId }?.let { realNames[it] } else null,
                 personMemberId = r.personId?.let { personById[it]?.memberId },
                 personRecordCount = r.personId?.let { personCounts[it] } ?: 0,
                 channelId = r.channelId,
@@ -905,9 +1062,12 @@ class RecordService(
                 payee = r.payee,
                 rejectReason = r.rejectReason,
                 imagePath = r.imagePath,
+                imagePaths = r.materials(),
                 submittedByMemberId = r.memberId,
                 submittedByName = memberNames[r.memberId] ?: "-",
+                submittedByRealName = if (showRealName) realNames[r.memberId] else null,
                 approvedByName = r.approvedBy?.let { memberNames[it] },
+                approvedByRealName = if (showRealName) r.approvedBy?.let { realNames[it] } else null,
                 createdAt = r.createdAt ?: now,
                 repeat = r.repeatRule,
                 doneDates = Repeat.doneDates(r.doneDates),

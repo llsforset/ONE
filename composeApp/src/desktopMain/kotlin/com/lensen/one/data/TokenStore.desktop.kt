@@ -3,19 +3,33 @@ package com.lensen.one.data
 /** 桌面端内存实现（V1 仅 Android 发布） */
 actual class TokenStore actual constructor() {
 
-    private var session: StoredSession? = null
     private var themeMode: String? = null
     private var fontScale: Float? = null
 
-    actual fun read(): StoredSession? = session
+    // 会话是一个 JSON（登录过的账号列表 + 当前是哪一个，见 AccountStore），存在下面 companion 的 accountsRaw 里：
+    // 同一个进程里各个 TokenStore 共用一份（界面有一份，别处可能又建一份）
+    private val store = AccountStore({ accountsRaw }, { accountsRaw = it }, { null }, { })
 
-    actual fun write(session: StoredSession) {
-        this.session = session
-    }
+    actual fun read(): StoredSession? = store.read()
 
-    actual fun clear() {
-        session = null
-    }
+    actual fun write(session: StoredSession) = store.write(session)
+
+    /** 只去掉当前账号；深色模式等本机偏好、登录过的别的账号都保留 */
+    actual fun clear() = store.clear()
+
+    actual fun accounts(): List<SavedAccount> = store.accounts()
+
+    actual fun currentAccountKey(): String? = store.currentKey()
+
+    actual fun openSession(session: StoredSession, username: String): SavedAccount = store.open(session, username)
+
+    actual fun switchAccount(key: String): SavedAccount? = store.switchTo(key)
+
+    actual fun updateAccount(member: MemberInfo) = store.updateMember(member)
+
+    actual fun touchAccount() = store.touch()
+
+    actual fun updateTokens(key: String, session: StoredSession) = store.updateTokens(key, session)
 
     actual fun readThemeMode(): String? = themeMode
 
@@ -35,6 +49,14 @@ actual class TokenStore actual constructor() {
 
     actual fun writeChatFontScale(scale: Float?) {
         chatFontScale = scale
+    }
+
+    private var expenseView = false
+
+    actual fun readExpenseView(): Boolean = expenseView
+
+    actual fun writeExpenseView(on: Boolean) {
+        expenseView = on
     }
 
     // 退出登录不会清这些：解锁密码、外观都是这台设备上的设置
@@ -80,5 +102,10 @@ actual class TokenStore actual constructor() {
 
     actual fun writeLastVersionCode(code: Int) {
         lastVersion = code
+    }
+
+    companion object {
+        /** 登录过的账号 + 当前是哪一个（JSON） */
+        private var accountsRaw: String? = null
     }
 }

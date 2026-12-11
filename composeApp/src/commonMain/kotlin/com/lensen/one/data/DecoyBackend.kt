@@ -3,10 +3,8 @@ package com.lensen.one.data
 import io.ktor.http.HttpMethod
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
-import kotlinx.datetime.DateTimeUnit
 import kotlinx.datetime.LocalDate
 import kotlinx.datetime.TimeZone
-import kotlinx.datetime.plus
 import kotlinx.datetime.toLocalDateTime
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonElement
@@ -19,11 +17,14 @@ import kotlin.time.Clock
 /**
  * 阴阳界面的「假服务器」。
  *
- * 在解锁页输入保护密码之后进来的，是一套看起来一模一样的界面，但数据全在这里生成：一堆假的待办和聊天，
+ * 在解锁页输入保护密码之后进来的，是一套看起来一模一样的界面，但数据全在这里生成，
  * 增删改都只改内存里的这份，**一个请求都不发给真服务器**（ApiClient 在 [active] 的时候把所有接口转到这里）。
- * 数据按一个存在本机的种子生成：每次进来看到的都是同一批。
- * 假界面用的是简洁视图（和真界面里管理员指定的那种是同一套）：只有消息、待办、我。
- * 账目 / 审核的接口和真服务器一样拒绝，所以假界面里没有账单，看不出这是个记账工具。
+ *
+ * 假界面照的是「报销视图」的样子（待办 + 报销；和只有报销视图的成员一样，没有切换视图的按钮），
+ * 而且除了聊天，别的地方都是空的：没有待办、没有报销单、没有反馈，总览和审核页也都是空的。
+ * 聊天还是原来那几段假对话（周洁 / 吴强 / 郑楠，按存在本机的种子生成，每次进来看到的都是同一批）。
+ * 在假界面里记的待办、提的报销单、提的反馈只进内存，退出去就没了。
+ * 账单相关的接口（记一笔、提交账单、渠道、关联人、保留期）一律拒绝，看不出这是个记账的工具。
  *
  * 没锁屏的时候假界面里照样收真通知（长连接不断）。配戏的是周洁那个会话：最后一条永远是她「刚刚」发来的
  * 「一会儿有空不」，真通知一来它就重新算没看过——打开假 App 看到的是一条刚到的新消息，和通知对得上
@@ -79,9 +80,6 @@ object DecoyBackend {
 private class DecoyWorld(val seed: Long, identity: MemberInfo?) {
     private val admin = identity?.role == "ADMIN"
 
-    /** 每个种子的日期整体前后挪几天，两台手机上的假数据看起来不是同一份 */
-    private val shift = ((seed % 5) - 2).toInt()
-
     var me = MemberInfo(
         id = ME_ID,
         username = identity?.username ?: "me001",
@@ -92,15 +90,19 @@ private class DecoyWorld(val seed: Long, identity: MemberInfo?) {
         chatId = identity?.chatId ?: "K7M2X9PQ",
         // 邀请码是假的：拿着它去真服务器加入不了
         joinCode = if (admin) randomCode(Random(seed xor 0x5ea1)) else null,
+        // 「我」是报销视图（member.simpleView）：新账号的默认样子，界面上没有切换视图的按钮
         simpleView = true,
+        // 推送走哪条路照真实账号的来：进出假界面时通知的路数不能变（变了会掉一阵通知）
+        pushSse = identity?.pushSse ?: false,
+        emasPush = identity?.emasPush ?: false,
     )
 
+    // 另外三个人是为了那几段假聊天；名单里都是报销视图（新账号的默认样子）
     private val members = mutableListOf(
-        // 假界面用的就是简洁视图
         MemberBrief(ME_ID, me.username, me.displayName, me.role, simpleView = true),
-        MemberBrief(MEMBER_ZHOU, "zhoujie", "周洁", "MEMBER"),
-        MemberBrief(MEMBER_WU, "wuqiang", "吴强", "MEMBER"),
-        MemberBrief(MEMBER_ZHENG, "zhengnan", "郑楠", "MEMBER"),
+        MemberBrief(MEMBER_ZHOU, "zhoujie", "周洁", "MEMBER", simpleView = true),
+        MemberBrief(MEMBER_WU, "wuqiang", "吴强", "MEMBER", simpleView = true),
+        MemberBrief(MEMBER_ZHENG, "zhengnan", "郑楠", "MEMBER", simpleView = true),
     )
 
     private val chatIds = mapOf(
@@ -109,8 +111,16 @@ private class DecoyWorld(val seed: Long, identity: MemberInfo?) {
         MEMBER_ZHENG to randomCode(Random(seed xor 13)),
     )
 
+    /** 待办和报销单：进来的时候是空的，假界面里自己记的才进来 */
     private val records = mutableListOf<RecordView>()
     private var nextId = 910_000_000L
+
+    /** 审核分配：成员 → 审他的管理员；没有记录 = 不指派（所有管理员都能审） */
+    private val reviewers = mutableMapOf<Long, Long>()
+
+    /** 假界面里提的反馈：进来的时候也是空的 */
+    private val feedback = mutableListOf<FeedbackView>()
+    private var nextFeedbackId = 940_000_000L
 
     private class Chat(val id: Long, val peerId: Long, val messages: MutableList<MessageView>, var lastRead: Long)
 
@@ -123,98 +133,10 @@ private class DecoyWorld(val seed: Long, identity: MemberInfo?) {
     private var lureId = 0L
 
     init {
-        seedRecords()
         seedChats()
     }
 
     // ---------- 生成数据 ----------
-
-    private class TodoRow(
-        val title: String,
-        val day: Int,
-        val hour: Int,
-        val minute: Int = 0,
-        val note: String? = null,
-        val repeat: String = "NONE",
-        /** 跨几天的待办：到第几天为止 */
-        val endDay: Int? = null,
-        val done: Boolean = false,
-        val remind: Boolean = false,
-    )
-
-    private fun seedRecords() {
-        val jitter = Random(seed xor 77)
-        val todos = listOf(
-            TodoRow("给妈妈打电话", -40, 9, done = true),
-            TodoRow("取快递", -33, 20, note = "小区南门驿站", done = true),
-            TodoRow("预约体检", -27, 10, 30, note = "市一院体检中心", done = true),
-            TodoRow("换床单", -24, 19, repeat = "WEEKLY"),
-            TodoRow("背 20 个单词", -52, 8, repeat = "DAILY", remind = true),
-            TodoRow("交电费", -20, 9, repeat = "MONTHLY", remind = true),
-            TodoRow("整理衣柜", -18, 14, note = "换季的衣服收起来", done = true),
-            TodoRow("买牛奶和鸡蛋", -15, 18, 30, repeat = "WEEKLY"),
-            TodoRow("剪头发", -12, 11, done = true),
-            TodoRow("洗车", -10, 16, done = true),
-            TodoRow("还图书馆的书", -8, 9, 30, note = "两本，已经逾期一天", done = true),
-            TodoRow("备份电脑文件", -6, 21, repeat = "MONTHLY"),
-            TodoRow("交物业费", -4, 10, note = "半年 1800", done = true, remind = true),
-            TodoRow("项目结项材料", -3, 9, note = "汇总表发给财务", endDay = 2),
-            TodoRow("订周末的餐厅", -2, 12, 30, done = true),
-            TodoRow("取干洗的衣服", -1, 17, 45),
-            TodoRow("买牙膏", 0, 9),
-            TodoRow("整理发票", 0, 14, note = "上个月出差的车票"),
-            TodoRow("查体检报告", 0, 20),
-            TodoRow("预约牙医", 1, 10),
-            TodoRow("修水龙头", 2, 18, note = "厨房的，垫圈老化了"),
-            TodoRow("续交话费", 3, 9, remind = true),
-            TodoRow("买生日礼物", 5, 13, note = "爸的，下周三生日", remind = true),
-            TodoRow("出差：上海", 7, 9, note = "周四晚上回", endDay = 9),
-            TodoRow("打扫阳台", 11, 19, 30),
-            TodoRow("买火车票", 13, 10, note = "月底回家的高铁"),
-            TodoRow("换空调滤网", 16, 16),
-            TodoRow("交网费", 19, 11, remind = true),
-            TodoRow("检查轮胎气压", 22, 9),
-            TodoRow("洗窗帘", 25, 20),
-            TodoRow("整理通讯录", 29, 15),
-            TodoRow("买洗衣液", 32, 10),
-            TodoRow("预约洗牙", 38, 9),
-            TodoRow("给花换盆", 41, 16),
-        )
-        val today = today()
-        todos.forEach { t ->
-            val occur = at(t.day, t.hour, t.minute)
-            val doneDates = when {
-                t.repeat == "NONE" -> if (t.done && (t.day + shift) < 0) listOf(occur.take(10)) else emptyList()
-                else -> repeatDone(occur, t.repeat, today)
-            }
-            records += RecordView(
-                id = newId(), type = "TODO", title = t.title,
-                personName = "-", amount = 0.0, channelName = "-",
-                occurAt = occur,
-                endAt = t.endDay?.let { at(it, 18, 0) },
-                remindAt = if (t.remind) occur else null,
-                note = t.note,
-                submittedByMemberId = ME_ID,
-                submittedByName = me.displayName,
-                createdAt = at(t.day - 2, 10, jitter.nextInt(60)),
-                repeat = t.repeat,
-                doneDates = doneDates,
-            )
-        }
-    }
-
-    /** 重复待办从开始到今天之前，每一次基本都是做过的；每 7 次漏 1 次，看着像真人 */
-    private fun repeatDone(occur: String, rule: String, today: LocalDate): List<String> {
-        val done = mutableListOf<String>()
-        var k = 0
-        while (k < 400) {
-            val date = DateMath.repeatAt(occur, rule, k).take(10)
-            if (date >= today.toString()) break
-            if (k % 7 != 5) done += date
-            k++
-        }
-        return done
-    }
 
     /**
      * 假聊天：几个人很自然地聊最近 AI 的趋势（迭代有多快、生成效果、会不会抢饭碗、价格）。
@@ -318,16 +240,55 @@ private class DecoyWorld(val seed: Long, identity: MemberInfo?) {
                 "refresh" -> ok(TokenResponse("decoy-access", "decoy-refresh", me))
                 else -> unknown(method, path)
             }
-            // 账目 / 审核相关：假界面是简洁视图，和真服务器一样拒绝
-            "channels", "persons", "payees", "review-assignments", "retention" -> requireBillAccess()
+            // 账单相关的一律拒绝（假界面是报销视图的样子）。渠道给个空名单：审核页会来取，取不到界面就报错了
+            "persons", "payees", "retention" -> requireBillAccess()
+            "channels" -> ok(emptyList<PresetView>())
             "records" -> records(method, seg, q, body)
+            "review-assignments" -> when (method) {
+                HttpMethod.Get -> ok(members.filter { it.role == "MEMBER" }.map { m ->
+                    val adminId = reviewers[m.id]
+                    ReviewAssignmentView(m.id, m.displayName, adminId, adminId?.let { a -> members.firstOrNull { it.id == a }?.displayName })
+                })
+                HttpMethod.Put -> {
+                    val memberId = seg.getOrNull(2)?.toLongOrNull() ?: throw ApiException(40001, "成员不存在")
+                    val adminId = decode<AssignBody>(body).adminId
+                    if (adminId == null) reviewers.remove(memberId) else reviewers[memberId] = adminId
+                    ok(Unit)
+                }
+                else -> unknown(method, path)
+            }
+            "feedback" -> when {
+                // 红点只在真界面里有（假界面的主界面不问这个数），「看过了」也就不用记
+                seg.getOrNull(2) == "unread" -> ok(FeedbackUnread(0))
+                seg.getOrNull(2) == "seen" -> ok(Unit)
+                method == HttpMethod.Get -> ok(feedback)
+                method == HttpMethod.Post -> {
+                    val content = decode<FeedbackBody>(body).content.trim()
+                    if (content.isEmpty()) throw ApiException(40001, "请填写反馈内容")
+                    val row = FeedbackView(
+                        id = nextFeedbackId++, memberId = ME_ID, memberName = me.displayName,
+                        memberRealName = if (admin) members[0].realName else null,
+                        content = content.take(1000), createdAt = now(),
+                    )
+                    feedback.add(0, row)
+                    ok(row)
+                }
+                else -> unknown(method, path)
+            }
             "members" -> when {
                 method == HttpMethod.Get -> ok(members)
                 method == HttpMethod.Post -> {
                     val b = decode<CreateUserBody>(body)
-                    val created = MemberBrief(newId(), b.username.trim(), b.displayName.trim(), b.role)
+                    // 新账号默认是报销视图，和真服务器一样
+                    val created = MemberBrief(newId(), b.username.trim(), b.displayName.trim(), b.role, simpleView = true)
                     members += created
                     ok(created)
+                }
+                // 用户 ID 保护名单：假界面里名单是空的，加也加不进去（和真服务器「不存在」一个说法），看不出什么
+                seg.size == 3 && seg[2] == "id-protection" -> when (method) {
+                    HttpMethod.Get -> ok(emptyList<ProtectedIdView>())
+                    HttpMethod.Post -> throw ApiException(40401, "该用户 ID 不存在")
+                    else -> ok(Unit)
                 }
                 seg.size == 4 && seg[3] == "role" -> {
                     val id = seg[2].toLong()
@@ -336,12 +297,22 @@ private class DecoyWorld(val seed: Long, identity: MemberInfo?) {
                     if (i >= 0) members[i] = members[i].copy(role = b.role)
                     ok(Unit)
                 }
+                seg.size == 4 && seg[3] == "real-name" -> {
+                    val i = members.indexOfFirst { it.id == seg[2].toLongOrNull() }
+                    if (i < 0) throw ApiException(40401, "成员不存在")
+                    members[i] = members[i].copy(realName = decode<RealNameBody>(body).realName.trim().ifEmpty { null })
+                    ok(members[i])
+                }
                 seg.size == 4 && seg[3] == "simple-view" -> {
                     val b = decode<SimpleViewBody>(body)
-                    val id = seg[2].toLong()
-                    val i = members.indexOfFirst { it.id == id }
+                    val i = members.indexOfFirst { it.id == seg[2].toLongOrNull() }
                     if (i >= 0) members[i] = members[i].copy(simpleView = b.simpleView)
-                    // 给自己关掉的话，界面和真界面一样直接退出重新登录；再进来还是简洁视图
+                    ok(Unit)
+                }
+                method == HttpMethod.Delete -> {
+                    val id = seg.getOrNull(2)?.toLongOrNull()
+                    if (id == ME_ID) throw ApiException(40001, "不能删除自己的账号")
+                    members.removeAll { it.id == id }
                     ok(Unit)
                 }
                 else -> unknown(method, path)
@@ -353,7 +324,7 @@ private class DecoyWorld(val seed: Long, identity: MemberInfo?) {
                         val b = decode<CreateConversationBody>(body)
                         val wanted = b.peerChatId.trim().uppercase()
                         val peer = members.firstOrNull { it.id != ME_ID && chatIds[it.id] == wanted }
-                            ?: throw ApiException(40401, "该聊天 ID 不存在")
+                            ?: throw ApiException(40401, "该用户 ID 不存在")
                         ok(chatView(chats.firstOrNull { it.peerId == peer.id } ?: Chat(nextChatId++, peer.id, mutableListOf(), 0L).also { chats += it }))
                     }
                     seg.size == 5 && seg[4] == "read" -> {
@@ -410,8 +381,8 @@ private class DecoyWorld(val seed: Long, identity: MemberInfo?) {
     }
 
     /**
-     * 和真服务器一个口径：简洁视图的日历、未来列表只有待办，
-     * 其余账目 / 审核的接口（待审核、已审核、我的提交、当前未还、审批、改账单）一律拒绝
+     * 假界面里的待办和报销单：日历、未来列表、我的提交、待审核 / 已审核、报销总览都从内存里这一份按条件给；
+     * 账单相关的（全部账单、当前未还）和账单的审批、改账单一律拒绝
      */
     private fun records(method: HttpMethod, seg: List<String>, q: Map<String, String>, body: String?): JsonElement {
         val id = seg.getOrNull(2)?.toLongOrNull()
@@ -420,11 +391,16 @@ private class DecoyWorld(val seed: Long, identity: MemberInfo?) {
                 // 月视图把全部记录给出去，页面自己按日期挑
                 q.containsKey("month") -> ok(all())
                 q.containsKey("future") -> ok(all().filter { (it.occurAt ?: "") >= today().toString() })
+                // 审核页的两个列表只有管理员拿得到；假界面里只有报销单会走到审核
+                q.containsKey("pending") -> ok(expensesForAdmin().filter { it.status == "PENDING" })
+                q.containsKey("reviewed") -> ok(expensesForAdmin().filter { it.status != "PENDING" })
+                q.containsKey("mine") -> ok(records.filter { it.type == "EXPENSE" }.sortedByDescending { it.createdAt ?: "" })
+                q.containsKey("expenses") -> ok(records.filter { it.type == "EXPENSE" && it.status == "APPROVED" })
                 id == null -> requireBillAccess()
                 else -> ok(find(id))
             }
             HttpMethod.Post -> when (seg.getOrNull(3)) {
-                "approve", "reject" -> requireBillAccess()
+                "approve", "reject" -> review(id, seg[3], body)
                 else -> create(decode(body))
             }
             HttpMethod.Put -> when (seg.getOrNull(3)) {
@@ -447,7 +423,13 @@ private class DecoyWorld(val seed: Long, identity: MemberInfo?) {
                     records[i] = r.copy(doneDates = if (b.done) (r.doneDates + b.date).distinct().sorted() else r.doneDates - b.date)
                     ok(records[i])
                 }
-                // 改账单
+                // 改结算状态（新版 App 走这个）：假界面里只有报销单能改
+                null -> {
+                    val i = indexOf(id)
+                    if (records[i].type != "EXPENSE") requireBillAccess()
+                    decode<UpdateBillBody>(body).settlement?.let { records[i] = records[i].copy(settlement = it) }
+                    ok(records[i])
+                }
                 else -> requireBillAccess()
             }
             HttpMethod.Delete -> {
@@ -458,7 +440,40 @@ private class DecoyWorld(val seed: Long, identity: MemberInfo?) {
         }
     }
 
+    /** 审核页的两个列表用的：只有管理员拿得到；假界面里只有报销单会走到审核 */
+    private fun expensesForAdmin(): List<RecordView> {
+        if (!admin) throw ApiException(40301, "没有权限")
+        return records.filter { it.type == "EXPENSE" }
+    }
+
+    /** 审核一张报销单（管理员点的）：通过 = 待结算；驳回要填原因。只改内存里的状态 */
+    private fun review(id: Long?, action: String, body: String?): JsonElement {
+        if (!admin) throw ApiException(40301, "没有权限")
+        val i = indexOf(id)
+        val r = records[i]
+        if (r.type != "EXPENSE" || r.status != "PENDING") throw ApiException(40001, "该报销单不在待审核状态")
+        records[i] = if (action == "approve") {
+            r.copy(status = "APPROVED", settlement = "UNSETTLED", approvedByName = me.displayName)
+        } else {
+            val reason = decode<RejectBody>(body).reason.trim()
+            if (reason.isEmpty()) throw ApiException(40001, "请填写驳回原因")
+            r.copy(status = "REJECTED", rejectReason = reason)
+        }
+        return ok(records[i])
+    }
+
     private fun create(b: CreateRecordBody): JsonElement {
+        if (b.type.equals("EXPENSE", ignoreCase = true)) {
+            if (b.title.isNullOrBlank()) throw ApiException(40001, "请填写报销事由")
+            val created = RecordView(
+                id = newId(), type = "EXPENSE", title = b.title, personName = b.title,
+                status = "PENDING", amount = b.amount?.toDoubleOrNull() ?: 0.0, channelName = "-",
+                occurAt = b.occurAt, imagePaths = b.imagePaths.orEmpty(),
+                submittedByMemberId = ME_ID, submittedByName = me.displayName, createdAt = now(),
+            )
+            records += created
+            return ok(created)
+        }
         if (!b.type.equals("TODO", ignoreCase = true)) requireBillAccess()
         val created = RecordView(
             id = newId(), type = "TODO", title = b.title, personName = "-", amount = 0.0, channelName = "-",
@@ -472,7 +487,7 @@ private class DecoyWorld(val seed: Long, identity: MemberInfo?) {
 
     // ---------- 小工具 ----------
 
-    /** 简洁视图里只有自己的待办 */
+    /** 假界面里的待办和报销单，按时间排 */
     private fun all(): List<RecordView> = records.sortedWith(compareBy({ it.occurAt ?: "" }))
 
     private fun find(id: Long?): RecordView = records.firstOrNull { it.id == id } ?: throw ApiException(40401, "记录不存在")
@@ -480,7 +495,7 @@ private class DecoyWorld(val seed: Long, identity: MemberInfo?) {
     private fun indexOf(id: Long?): Int = records.indexOfFirst { it.id == id }.also { if (it < 0) throw ApiException(40401, "记录不存在") }
 
     /** 和真服务器同一句话 */
-    private fun requireBillAccess(): Nothing = throw ApiException(40301, "这个账号只开了聊天和待办功能")
+    private fun requireBillAccess(): Nothing = throw ApiException(40301, "这个账号用的是报销视图，不能记账")
 
     private inline fun <reified T> decode(body: String?): T = json.decodeFromString(body ?: "{}")
 
@@ -507,10 +522,6 @@ private class DecoyWorld(val seed: Long, identity: MemberInfo?) {
 
     private fun today(): LocalDate = Clock.System.now().toLocalDateTime(TimeZone.currentSystemDefault()).date
 
-    /** 相对今天第 offset 天的某个时刻（offset 带上这个种子的整体偏移） */
-    private fun at(offsetDays: Int, hour: Int, minute: Int): String =
-        format(today().plus((offsetDays + shift).toLong(), DateTimeUnit.DAY), hour, minute, 0)
-
     /** minutesAgo 分钟前的时刻 */
     private fun ago(minutesAgo: Int): String {
         return format(Clock.System.now().toEpochMilliseconds() - minutesAgo * 60_000L)
@@ -528,19 +539,6 @@ private const val CODE_CHARS = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
 
 /** 假界面里那条永远「刚刚」发来的消息 */
 private const val LURE_TEXT = "一会儿有空不"
-
-/** 重复待办的第 k 次是哪天（和界面上的算法一致） */
-private object DateMath {
-    private val units: Map<String, DateTimeUnit.DateBased> = mapOf(
-        "DAILY" to DateTimeUnit.DAY, "WEEKLY" to DateTimeUnit.WEEK, "MONTHLY" to DateTimeUnit.MONTH, "YEARLY" to DateTimeUnit.YEAR,
-    )
-
-    fun repeatAt(anchor: String, rule: String, k: Int): String {
-        val unit = units[rule] ?: return anchor
-        val date = runCatching { LocalDate.parse(anchor.take(10)) }.getOrNull() ?: return anchor
-        return format(date.plus(k.toLong(), unit), anchor.substring(11, 13).toInt(), anchor.substring(14, 16).toInt(), 0)
-    }
-}
 
 // ---------- 编号：都取很大、和真服务器不会撞上的数 ----------
 

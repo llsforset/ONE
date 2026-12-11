@@ -4,6 +4,8 @@ import com.baomidou.mybatisplus.core.mapper.BaseMapper
 import com.lensen.one.server.entity.Channel
 import com.lensen.one.server.entity.Conversation
 import com.lensen.one.server.entity.ConversationRead
+import com.lensen.one.server.entity.Feedback
+import com.lensen.one.server.entity.FeedbackSeen
 import com.lensen.one.server.entity.Member
 import com.lensen.one.server.entity.Message
 import com.lensen.one.server.entity.Payee
@@ -37,3 +39,7 @@ interface ConversationMapper : BaseMapper<Conversation>
 interface MessageMapper : BaseMapper<Message>
 
 interface ConversationReadMapper : BaseMapper<ConversationRead>
+
+interface FeedbackMapper : BaseMapper<Feedback>
+
+interface FeedbackSeenMapper : BaseMapper<FeedbackSeen>

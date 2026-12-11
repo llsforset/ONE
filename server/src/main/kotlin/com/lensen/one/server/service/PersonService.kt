@@ -41,10 +41,11 @@ class PersonService(
             }
         }.toMap()
         val persons = personMapper.selectList(QueryWrapper<Person>().eq("hidden", false))
-        // 账号人物的显示名来自账号当前的昵称
-        val names = if (persons.any { it.memberId != null }) {
-            memberMapper.selectList(QueryWrapper<Member>()).associate { it.id!! to it.displayName }
-        } else emptyMap()
+        // 账号人物的显示名来自账号当前的昵称。member 表不走租户插件，只查这批人物挂着的账号
+        val memberIds = persons.mapNotNull { it.memberId }.distinct()
+        val names = if (memberIds.isEmpty()) emptyMap() else memberMapper.selectList(
+            QueryWrapper<Member>().`in`("id", memberIds)
+        ).associate { it.id!! to it.displayName }
         return persons.map { p ->
             PersonSuggestion(id = p.id!!, name = p.memberId?.let { names[it] } ?: p.name, memberId = p.memberId)
         }.sortedWith(compareByDescending<PersonSuggestion> { lastUsed[it.id] ?: LocalDateTime.MIN }.thenBy { it.name })

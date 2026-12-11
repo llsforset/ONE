@@ -1,6 +1,7 @@
 package com.lensen.one.ui.screens
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -21,6 +22,7 @@ import androidx.compose.material.icons.outlined.AssignmentInd
 import androidx.compose.material.icons.outlined.ChevronRight
 import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.Edit
+import androidx.compose.material.icons.outlined.Feedback
 import androidx.compose.material.icons.outlined.Group
 import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material.icons.outlined.Lock
@@ -29,6 +31,9 @@ import androidx.compose.material.icons.outlined.Palette
 import androidx.compose.material.icons.outlined.Password
 import androidx.compose.material.icons.outlined.Person
 import androidx.compose.material.icons.outlined.Schedule
+import androidx.compose.material.icons.outlined.Security
+import androidx.compose.material.icons.outlined.SwapHoriz
+import androidx.compose.material.icons.outlined.PersonAdd
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
@@ -72,12 +77,15 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 
 /** 「我」页上点进去的小页面（App.kt 把它们做成整屏的覆盖页） */
-enum class MePage { DISPLAY, LOCK, NOTIFY, USERS, ASSIGN, RETENTION }
+enum class MePage { DISPLAY, LOCK, NOTIFY, ACCOUNTS, ADD_ACCOUNT, USERS, ID_PROTECTION, ASSIGN, RETENTION, FEEDBACK }
 
 /**
- * 我：头像、名字、聊天 ID（点一下复制）、身份；下面是按类分组的卡片，每行点进去是一个小页面——
- * 账号与安全（编辑资料 / 修改密码 / 应用锁）、显示（外观与字体；通知或后台连接有问题时才多出「通知与后台连接」）、
- * 权限管理（用户管理 / 审核分配 / 账目保留期，只有管理员有这一组；简洁视图里只剩用户管理）、版本，最下面是退出登录
+ * 我：头像、名字、用户 ID（点一下复制）、身份；下面是按类分组的卡片，每行点进去是一个小页面——
+ * 账号与安全（编辑资料 / 修改密码 / 应用锁 / 切换账号 / 添加账号）、显示与通知（外观与字体；通知与推送：内置推送的开关，
+ * 通知或后台连接有问题时那一行上直接写出来）、
+ * 权限管理（用户管理 / 用户 ID 保护名单 / 审核分配 / 账目保留期，只有管理员有这一组）、
+ * 关于（版本 / 使用反馈），最下面是退出登录。
+ * 多账号（切换 / 添加）在假界面里不给：它们背后撑着的是真实账号的登录态，切了会乱
  */
 @Composable
 fun MeScreen(
@@ -94,6 +102,10 @@ fun MeScreen(
     chatFontScale: Float?,
     /** 从小页面回来时加一：卡片上的概要（共几人、保留期几个月…）跟着刷新 */
     meTick: Int,
+    /** 还没看过的使用反馈有几条：大于 0 时使用反馈那一行上有红点（管理员才有） */
+    feedbackUnread: Int = 0,
+    /** 消息通知现在走哪条路的一句（「阿里云推送」/「内置推送」），写在「通知与推送」那一行上；null = 不写 */
+    pushLabel: String? = null,
     setBusy: (Boolean) -> Unit,
     showMessage: (String) -> Unit,
     onSessionExpired: () -> Unit,
@@ -102,8 +114,6 @@ fun MeScreen(
     onOpen: (MePage) -> Unit,
 ) {
     val isAdmin = member.role == "ADMIN"
-    // 简洁视图（管理员指定的）：审核分配、账目保留期是账目相关的，不显示
-    val simpleView = member.simpleView
     var editName by remember { mutableStateOf(false) }
     var editPass by remember { mutableStateOf(false) }
     var checkingUpdate by remember { mutableStateOf(false) }
@@ -111,10 +121,10 @@ fun MeScreen(
     val scope = rememberCoroutineScope()
     val clipboard = LocalClipboardManager.current
 
-    /** 聊天 ID 复制出去，发给要聊的人；对方在「发起会话」里粘贴 */
+    /** 用户 ID 复制出去，发给要聊的人；对方在「发起会话」里粘贴 */
     fun copyChatId(id: String) {
         clipboard.setText(AnnotatedString(id))
-        showMessage("聊天 ID 已复制")
+        showMessage("用户 ID 已复制")
     }
 
     fun checkUpdate() {
@@ -145,19 +155,22 @@ fun MeScreen(
             ).joinToString(" · ")
         }
     }
+    // 这台设备上登录过几个账号（多账号）：从切换账号的页面回来后重新看
+    val accountCount = remember(meTick, decoy) { if (decoy) 0 else lockStore.accounts().size }
     val displaySummary = when (themeMode) {
         ThemeMode.LIGHT -> "浅色"
         ThemeMode.DARK -> "深色"
         else -> "跟随系统"
     } + " · 全局${FontScale.labelOf(fontScale)} · " +
         (chatFontScale?.let { "聊天${FontScale.labelOf(it)}" } ?: "聊天跟随全局")
-    // 系统通知被关了、或省电策略还管着这个 App 时才有这一行；从系统设置页回来后重新看
+    // 系统通知被关了、或省电策略还管着这个 App 时的那一句，写在「通知与推送」那一行上；从系统设置页回来后重新看
     val notifyIssue = remember(meTick) { notificationIssue() }
 
     // 权限管理那几张卡片的概要：共几人、几个人指派了审核人、保留期几个月
     var memberCount by remember { mutableStateOf<Int?>(null) }
     var assignedCount by remember { mutableStateOf<Int?>(null) }
     var retentionMonths by remember { mutableStateOf<Int?>(null) }
+    var protectedCount by remember { mutableStateOf<Int?>(null) }
 
     /** 静默取数：取不到就不显示概要；会话过期除外 */
     suspend fun <T> summary(block: suspend () -> T): T? = try {
@@ -174,13 +187,17 @@ fun MeScreen(
     LaunchedEffect(member.id, isAdmin, meTick) {
         if (!isAdmin) return@LaunchedEffect
         memberCount = summary { repo.members().size }
-        if (simpleView) return@LaunchedEffect
+        // 保护名单是聊天上的事，哪种视图都有
+        protectedCount = summary { repo.protectedIds().size }
+        // 审核分配管的是「谁审谁的提交」：管理员两种视图都有，都要看
         assignedCount = summary { repo.assignments().count { it.adminId != null } }
+        // 账目保留期只清账单：假界面固定是报销视图的样子，没有这一行（假数据也不答这个接口）
+        if (decoy) return@LaunchedEffect
         retentionMonths = summary { repo.retention().months }
     }
 
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp)) {
-        // 头部：头像；右边从上到下三行——名字、聊天 ID（复制图标紧跟在 ID 右边）、身份
+        // 头部：头像；右边从上到下三行——名字、用户 ID（复制图标紧跟在 ID 右边）、身份
         Row(
             modifier = Modifier.fillMaxWidth().padding(start = 4.dp, end = 4.dp, top = 20.dp, bottom = 4.dp),
             verticalAlignment = Alignment.CenterVertically,
@@ -217,7 +234,7 @@ fun MeScreen(
                         )
                         Icon(
                             Icons.Outlined.ContentCopy,
-                            contentDescription = "复制聊天 ID",
+                            contentDescription = "复制用户 ID",
                             modifier = Modifier.clickable { copyChatId(id) }.padding(3.dp).size(18.dp),
                             tint = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
@@ -233,19 +250,25 @@ fun MeScreen(
 
         MeGroup(
             "账号与安全",
-            listOf(
+            listOfNotNull(
                 MeEntry(Icons.Outlined.Edit, "编辑资料", onClick = { editName = true }),
                 MeEntry(Icons.Outlined.Password, "修改密码", onClick = { editPass = true }),
                 MeEntry(Icons.Outlined.Lock, "应用锁", lockSummary) { onOpen(MePage.LOCK) },
+                // 多账号：假界面里不给（见文件头上的说明）
+                if (!decoy) MeEntry(Icons.Outlined.SwapHoriz, "切换账号", if (accountCount > 1) "已登录 $accountCount 个" else null) {
+                    onOpen(MePage.ACCOUNTS)
+                } else null,
+                if (!decoy) MeEntry(Icons.Outlined.PersonAdd, "添加账号", "不退出当前账号，再登录一个") {
+                    onOpen(MePage.ADD_ACCOUNT)
+                } else null,
             ),
         )
         MeGroup(
-            "显示",
+            "显示与通知",
             listOfNotNull(
                 MeEntry(Icons.Outlined.Palette, "外观与字体", displaySummary) { onOpen(MePage.DISPLAY) },
-                notifyIssue?.let {
-                    MeEntry(Icons.Outlined.NotificationsActive, "通知与后台连接", it) { onOpen(MePage.NOTIFY) }
-                },
+                // 这一行一直有：里面是「内置推送」的开关；通知或省电策略有问题时，那一行上直接写出来
+                MeEntry(Icons.Outlined.NotificationsActive, "通知与推送", notifyIssue ?: pushLabel) { onOpen(MePage.NOTIFY) },
             ),
         )
         if (isAdmin) {
@@ -253,16 +276,22 @@ fun MeScreen(
                 "权限管理",
                 listOfNotNull(
                     MeEntry(Icons.Outlined.Group, "用户管理", memberCount?.let { "共 $it 人" }) { onOpen(MePage.USERS) },
-                    if (!simpleView) MeEntry(Icons.Outlined.AssignmentInd, "审核分配", assignedCount?.let { if (it > 0) "$it 人已指派" else "尚未指派" }) {
+                    // 普通用户完全没有这一行
+                    MeEntry(Icons.Outlined.Security, "用户 ID 保护名单", protectedCount?.let { if (it > 0) "$it 个" else "还没有人" }) {
+                        onOpen(MePage.ID_PROTECTION)
+                    },
+                    // 审核分配：管理员两种视图都有，照样有
+                    MeEntry(Icons.Outlined.AssignmentInd, "审核分配", assignedCount?.let { if (it > 0) "$it 人已指派" else "尚未指派" }) {
                         onOpen(MePage.ASSIGN)
-                    } else null,
-                    if (!simpleView) MeEntry(Icons.Outlined.Schedule, "账目保留期", retentionMonths?.let { "$it 个月" }) { onOpen(MePage.RETENTION) } else null,
+                    },
+                    // 账目保留期只清账单：假界面固定是报销视图的样子，不显示
+                    if (!decoy) MeEntry(Icons.Outlined.Schedule, "账目保留期", retentionMonths?.let { "$it 个月" }) { onOpen(MePage.RETENTION) } else null,
                 ),
             )
         }
         MeGroup(
             "关于",
-            listOf(
+            listOfNotNull(
                 MeEntry(
                     Icons.Outlined.Info,
                     "版本 v${AppMeta.VERSION_NAME}",
@@ -274,6 +303,10 @@ fun MeScreen(
                     },
                     onClick = { checkUpdate() },
                 ),
+                // 有人提了意见还没看过：图标右上角一个红点
+                MeEntry(Icons.Outlined.Feedback, "使用反馈", "提意见、报问题", dot = feedbackUnread > 0) {
+                    onOpen(MePage.FEEDBACK)
+                },
             ),
         )
 
@@ -404,6 +437,8 @@ private class MeEntry(
     val subtitle: String? = null,
     /** 右边自己放东西（比如一个按钮）；不放就是箭头 */
     val trailing: (@Composable () -> Unit)? = null,
+    /** 图标右上角挂一个红点（比如有没看过的反馈） */
+    val dot: Boolean = false,
     val onClick: () -> Unit,
 )
 
@@ -437,18 +472,30 @@ private fun MeEntryRow(entry: MeEntry) {
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        Box(
-            Modifier
-                .size(36.dp)
-                .background(MaterialTheme.colorScheme.primaryContainer, RoundedCornerShape(10.dp)),
-            contentAlignment = Alignment.Center,
-        ) {
-            Icon(
-                entry.icon,
-                contentDescription = null,
-                modifier = Modifier.size(20.dp),
-                tint = MaterialTheme.colorScheme.primary,
-            )
+        Box {
+            Box(
+                Modifier
+                    .size(36.dp)
+                    .background(MaterialTheme.colorScheme.primaryContainer, RoundedCornerShape(10.dp)),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(
+                    entry.icon,
+                    contentDescription = null,
+                    modifier = Modifier.size(20.dp),
+                    tint = MaterialTheme.colorScheme.primary,
+                )
+            }
+            // 红点压在图标方块的角上，描一圈和卡片同色的边
+            if (entry.dot) {
+                Box(
+                    Modifier
+                        .align(Alignment.TopEnd)
+                        .size(12.dp)
+                        .background(MaterialTheme.colorScheme.error, CircleShape)
+                        .border(2.dp, OnePalette.colors.settingCard, CircleShape),
+                )
+            }
         }
         Column(Modifier.weight(1f)) {
             Text(entry.title, style = MaterialTheme.typography.bodyLarge)

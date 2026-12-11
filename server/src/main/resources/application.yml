@@ -55,6 +55,14 @@ app:
     secret: ${JWT_SECRET}
     access-ttl-minutes: 15
     refresh-ttl-days: 7
+  push:
+    # sse = 只走 App 的长连接；emas = 只走阿里云 EMAS；both = 两个都发（新老 App 并存的过渡期用）。见 push/PushRouter
+    provider: ${PUSH_PROVIDER:sse}
+    emas:
+      # EMAS 控制台里这个应用的 AppKey；AccessKey 是调阿里云接口用的（建议用只给了推送权限的 RAM 子账号的）
+      app-key: ${EMAS_APP_KEY:0}
+      access-key-id: ${EMAS_ACCESS_KEY_ID:}
+      access-key-secret: ${EMAS_ACCESS_KEY_SECRET:}
 logging:
   level:
     com.lensen.one: INFO

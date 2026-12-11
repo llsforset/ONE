@@ -5,7 +5,7 @@
 # 不进冒烟的：同一个响应里逐字段回显、同一个校验在不同接口各测一遍、已经下线的功能。
 # 相关联的几项合成一项比元组，失败时照样看得出是哪个字段不对。
 # 覆盖：认证/租户隔离/权限/账单提交→审批/驳回/直接添加/账目详情修改/审核分配/成员只看自己的账单/待办隐私/
-#       待办编辑·完成·重复/聊天与已读/长连接推送与数据实时同步/改关联人一起改/当前未还/保留期/角色管理/简洁视图/收款方名单
+#       待办编辑·完成·重复/聊天与已读/长连接推送与数据实时同步/改关联人一起改/当前未还/保留期/角色管理/两种视图（默认报销、管理员打开账目）/收款方名单/用户 ID 保护名单/一笔账多张材料/使用反馈（含红点）/备注名称/删除账号
 set -u
 BASE=${SERVER_URL:-http://127.0.0.1:8090}
 SUF=$$
@@ -51,6 +51,10 @@ TOKEN_S=$(echo "$RS" | jget "d['data']['accessToken']")
 STAFF_ID=$(echo "$RS" | jget "d['data']['member']['id']")
 CHAT_S=$(echo "$RS" | jget "d['data']['member']['chatId']")
 check "成员加入" "$(echo "$RS" | jget "d['code']")" 0
+# 新加入的成员默认是报销视图：提交账单被拒；管理员给 TA 打开账目视图之后，后面的流程才用得上账单
+check "新加入的成员默认是报销视图：提交账单=403" "$(echo "$RS" | jget "d['data']['member']['simpleView']"):$(api POST /api/records "$TOKEN_S" "{\"type\":\"BILL\",\"channelId\":$HUA,\"amount\":\"1.00\"}" | jget "d['code']")" "True:40301"
+SVOPEN=$(api PUT "/api/members/$STAFF_ID/simple-view" "$TOKEN_A" '{"simpleView":false}')
+check "管理员给成员打开账目视图" "$(echo "$SVOPEN" | jget "(d['code'], d['data']['simpleView'], d['data']['id'])")" "(0, False, $STAFF_ID)"
 check "缺渠道提交=400" "$(api POST /api/records "$TOKEN_S" '{"type":"BILL","amount":"500.00"}' | jget "d['code']")" 40000
 # 提交时带了还款时间也被忽略
 SB=$(api POST /api/records "$TOKEN_S" "{\"type\":\"BILL\",\"channelId\":$HUA,\"amount\":\"500.00\",\"occurAt\":\"2026-12-20 10:00:00\",\"repayAt\":\"2027-01-20 10:00:00\"}")
@@ -204,8 +208,13 @@ for i in 1 2 3 4 5 6; do [ -s "$TMP.sse" ] && break; sleep 0.5; done
 check "长连接建立" "$(head -c 40 "$TMP.sse" | tr -d '\n')" ":connected"
 api POST /api/chat/messages "$TOKEN_S" "{\"conversationId\":$CONV,\"content\":\"这周转你5000，查收\"}" >/dev/null
 sleep 1
-check "聊天通知顺着长连接推到对方" "$(grep -c "event:notice" "$TMP.sse"):$(grep -c "给你发了一条消息" "$TMP.sse"):$(grep -c "\"conversationId\":\"$CONV\"" "$TMP.sse")" "1:1:1"
+# 「me」没有内容时服务端不带它（App 那边它是布尔，带了 "me":null 过去整条通知解析失败、被丢掉）
+check "聊天通知顺着长连接推到对方（App 能解析）" "$(grep -c "event:notice" "$TMP.sse"):$(grep -c "给你发了一条消息" "$TMP.sse"):$(grep -c "\"conversationId\":\"$CONV\"" "$TMP.sse"):$(grep -c "\"me\":null" "$TMP.sse")" "1:1:1:0"
 kill $SSE_PID 2>/dev/null; wait $SSE_PID 2>/dev/null
+# 内置推送的开关（我 → 通知与推送）：默认关着；开着时服务器对这个账号只走长连接、不走阿里云（见 PushRouter）
+PS_ON=$(api PUT /api/auth/push-sse "$TOKEN_A" '{"sse":true}')
+check "打开内置推送" "$(echo "$PS_ON" | jget "d['code']"):$(echo "$PS_ON" | jget "d['data']['pushSse']"):$(api GET /api/auth/me "$TOKEN_A" "" | jget "d['data']['pushSse']")" "0:True:True"
+check "关掉内置推送" "$(api PUT /api/auth/push-sse "$TOKEN_A" '{"sse":false}' | jget "d['data']['pushSse']")" "False"
 check "管理员拉到消息，内容正确" "$(api GET "/api/chat/messages?conversationId=$CONV&sinceId=0" "$TOKEN_A" "" | jget "d['data'][0]['content']")" "这周转你5000，查收"
 check "非参与者查看=404" "$(api GET "/api/chat/messages?conversationId=$CONV&sinceId=0" "$TOKEN_A2" "" | jget "d['code']")" 40400
 
@@ -294,29 +303,55 @@ echo
 echo "=== 15. 关联人预选名单 ==="
 check "关联人预选：列出人物且成员不能访问" "$(api GET /api/persons "$TOKEN_A" "" | jget "(d['code'], len(d['data']) >= 2)"):$(api GET /api/persons "$TOKEN_S" "" | jget "d['code']")" "(0, True):40301"
 
-echo "=== 16. 简洁视图（管理员按人指定）：账目 / 审核的接口对这个账号一律拒绝 ==="
-# 在独苗租户里验证，不动前面的数据：成员先有一笔已生效的账单，再被开简洁视图
+echo "=== 16. 视图（接口字段还叫 simpleView：true = 报销视图）：新账号默认报销视图，管理员给人打开账目视图 ==="
+# 在独苗租户里验证，不动前面的数据
 SOLO_IN=$(api POST /api/auth/login "" "{\"username\":\"solo$SUF\",\"password\":\"ONEpw12345678\"}")
 JOIN_SOLO=$(echo "$SOLO_IN" | jget "d['data']['member']['joinCode']")
-RP=$(api POST /api/auth/register "" "{\"username\":\"plain$SUF\",\"password\":\"ONEpw12345678\",\"displayName\":\"简洁用户\",\"mode\":\"JOIN\",\"joinCode\":\"$JOIN_SOLO\"}")
+RP=$(api POST /api/auth/register "" "{\"username\":\"plain$SUF\",\"password\":\"ONEpw12345678\",\"displayName\":\"报销用户\",\"mode\":\"JOIN\",\"joinCode\":\"$JOIN_SOLO\"}")
 TOKEN_P=$(echo "$RP" | jget "d['data']['accessToken']")
 PLAIN_ID=$(echo "$RP" | jget "d['data']['member']['id']")
 HUA2=$(api GET /api/channels "$SOLO_TOK" "" | python3 -c "import json,sys; print(json.load(sys.stdin)['data'][0]['id'])")
-PBID=$(api POST /api/records "$TOKEN_P" "{\"type\":\"BILL\",\"channelId\":$HUA2,\"amount\":\"66.00\",\"occurAt\":\"2026-12-05 10:00:00\"}" | jget "d['data']['id']")
-api POST "/api/records/$PBID/approve" "$SOLO_TOK" "{\"repayAt\":\"2026-12-25 10:00:00\",\"channelId\":$HUA2}" >/dev/null
-SVON=$(api PUT "/api/members/$PLAIN_ID/simple-view" "$SOLO_TOK" '{"simpleView":true}')
-check "管理员给成员开简洁视图" "$(echo "$SVON" | jget "(d['code'], d['data']['simpleView'])")" "(0, True)"
-SVTD=$(api POST /api/records "$TOKEN_P" '{"type":"TODO","title":"简洁视图里的待办","occurAt":"2026-12-01 09:00:00"}')
+SVTD=$(api POST /api/records "$TOKEN_P" '{"type":"TODO","title":"报销视图里的待办","occurAt":"2026-12-01 09:00:00"}')
 SVTD_ID=$(echo "$SVTD" | jget "d['data']['id']")
+SVE=$(api POST /api/records "$TOKEN_P" '{"type":"EXPENSE","title":"打车","amount":"88.50","occurAt":"2026-12-10 09:00:00"}')
+SVE_ID=$(echo "$SVE" | jget "d['data']['id']")
 CODES="$(api POST /api/records "$TOKEN_P" "{\"type\":\"BILL\",\"channelId\":$HUA2,\"amount\":\"1.00\"}" | jget "d['code']")"
 CODES="$CODES $(api GET "/api/records?mine=true" "$TOKEN_P" "" | jget "d['code']")"
-CODES="$CODES $(api GET "/api/records/outstanding" "$TOKEN_P" "" | jget "d['code']")"
+CODES="$CODES $(api GET /api/records/outstanding "$TOKEN_P" "" | jget "d['code']")"
 CODES="$CODES $(api GET "/api/records?all=true" "$TOKEN_P" "" | jget "d['code']")"
-CODES="$CODES $(api GET "/api/channels" "$TOKEN_P" "" | jget "d['code']")"
+CODES="$CODES $(api GET /api/channels "$TOKEN_P" "" | jget "d['code']")"
+CODES="$CODES $(echo "$SVE" | jget "d['code']")"
 CODES="$CODES $(echo "$SVTD" | jget "d['code']")"
-check "简洁视图：记账 / 我的提交 / 未还 / 总览 / 渠道一律拒绝，待办照常" "$CODES" "40301 40301 40301 40301 40301 0"
-check "简洁视图的日历只剩待办" "$(api GET "/api/records?month=2026-12" "$TOKEN_P" "" | python3 -c "import json,sys; d=json.load(sys.stdin)['data']; print((sum(1 for x in d if x['type']=='BILL'), any(x['id']==$SVTD_ID for x in d)))")" "(0, True)"
-check "自己改不了简洁视图；管理员关掉后恢复记账" "$(api PUT "/api/members/$PLAIN_ID/simple-view" "$TOKEN_P" '{"simpleView":false}' | jget "d['code']"):$(api PUT "/api/members/$PLAIN_ID/simple-view" "$SOLO_TOK" '{"simpleView":false}' | jget "d['code']"):$(api POST /api/records "$TOKEN_P" "{\"type\":\"BILL\",\"channelId\":$HUA2,\"amount\":\"2.00\"}" | jget "d['code']")" "40301:0:0"
+CODES="$CODES $(api GET "/api/records?expenses=true" "$TOKEN_P" "" | jget "d['code']")"
+check "新成员默认是报销视图：记账 / 未还 / 账目总览 / 渠道拒绝；我的提交、报销、待办、报销总览照常" "$(echo "$RP" | jget "d['data']['member']['simpleView']"):$CODES" "True:40301 0 40301 40301 40301 0 0 0"
+check "报销单提交后待审核、不进日历；日历里看不到账单，只有待办" "$(echo "$SVE" | jget "(d['data']['type'], d['data']['status'])"):$(api GET "/api/records?month=2026-12" "$TOKEN_P" "" | python3 -c "import json,sys; d=json.load(sys.stdin)['data']; print((sum(1 for x in d if x['type']!='TODO'), any(x['id']==$SVTD_ID for x in d)))")" "('EXPENSE', 'PENDING'):(0, True)"
+# 管理员给 TA 打开账目视图：能提交账单了，已通过的账单进自己的日历
+SVON=$(api PUT "/api/members/$PLAIN_ID/simple-view" "$SOLO_TOK" '{"simpleView":false}')
+PBID=$(api POST /api/records "$TOKEN_P" "{\"type\":\"BILL\",\"channelId\":$HUA2,\"amount\":\"66.00\",\"occurAt\":\"2026-12-05 10:00:00\"}" | jget "d['data']['id']")
+api POST "/api/records/$PBID/approve" "$SOLO_TOK" "{\"repayAt\":\"2026-12-25 10:00:00\",\"channelId\":$HUA2}" >/dev/null
+PB2ID=$(api POST /api/records "$TOKEN_P" "{\"type\":\"BILL\",\"channelId\":$HUA2,\"amount\":\"77.00\",\"occurAt\":\"2026-12-06 10:00:00\"}" | jget "d['data']['id']")
+OPENED="$(echo "$SVON" | jget "(d['code'], d['data']['simpleView'])"):$(api GET /api/auth/me "$TOKEN_P" "" | jget "d['data']['simpleView']"):$(api GET "/api/records?month=2026-12" "$TOKEN_P" "" | python3 -c "import json,sys; d=json.load(sys.stdin)['data']; print(sorted(x['type'] for x in d))")"
+check "管理员给成员打开账目视图：能提交账单了，已通过的账单进自己的日历" "$OPENED" "(0, False):False:['BILL', 'TODO']"
+# 新建的管理员带着「报销视图」这个标记（新账号的默认值），照样两种视图都有：账单能看能审；给管理员设置视图会被拒
+CA2=$(api POST /api/members "$SOLO_TOK" "{\"username\":\"svadmin$SUF\",\"password\":\"ONEpw12345678\",\"displayName\":\"报销管理员\",\"role\":\"ADMIN\"}")
+SVADMIN_ID=$(echo "$CA2" | jget "d['data']['id']")
+TOKEN_SA=$(api POST /api/auth/login "" "{\"username\":\"svadmin$SUF\",\"password\":\"ONEpw12345678\"}" | jget "d['data']['accessToken']")
+SVDENY=$(api PUT "/api/members/$SVADMIN_ID/simple-view" "$SOLO_TOK" '{"simpleView":true}' | jget "d['code']")
+check "管理员两种视图都有：待审核里账单、报销单都在，审得了账单；给管理员设置视图=400" "$(echo "$CA2" | jget "(d['data']['role'], d['data']['simpleView'])"):$(api GET "/api/records?pending=true" "$TOKEN_SA" "" | jget "[x['type'] for x in d['data']]"):$(api POST "/api/records/$PB2ID/approve" "$TOKEN_SA" "{\"repayAt\":\"2027-01-10 12:00:00\",\"channelId\":$HUA2}" | jget "d['code']"):$SVDENY" "('ADMIN', True):['BILL', 'EXPENSE']:0:40000"
+AP=$(api POST "/api/records/$SVE_ID/approve" "$TOKEN_SA" '{"repayAt":null,"channelId":null}')
+check "通过报销单：不用渠道和还款日，通过后待结算" "$(echo "$AP" | jget "(d['code'], d['data']['status'], d['data']['settlement'], d['data']['repayAt'], d['data']['channelName'])")" "(0, 'APPROVED', 'UNSETTLED', None, '-')"
+check "通过后进本人日历和报销总览（报销总览里没有待审核的）" "$(api GET "/api/records?month=2026-12" "$TOKEN_P" "" | jget "[x['id'] for x in d['data'] if x['type']=='EXPENSE']"):$(api GET "/api/records?expenses=true" "$TOKEN_P" "" | jget "[x['id'] for x in d['data']]")" "[$SVE_ID]:[$SVE_ID]"
+check "报销单结算：成员改不了，管理员能标记已结" "$(api PUT "/api/records/$SVE_ID" "$TOKEN_P" '{"settlement":"SETTLED"}' | jget "d['code']"):$(api PUT "/api/records/$SVE_ID" "$SOLO_TOK" '{"settlement":"SETTLED"}' | jget "(d['code'], d['data']['settlement'], d['data']['repayment'])")" "40301:(0, 'SETTLED', None)"
+check "成员改不了别人的视图" "$(api PUT "/api/members/$PLAIN_ID/simple-view" "$TOKEN_P" '{"simpleView":true}' | jget "d['code']")" 40301
+# 再关掉：回到报销视图，刚才能看到的那笔账单看不到了，报销和待办还在。
+# 关掉的同时对方的长连接上要收到「我是谁变了」的信号（TA 的 App 马上换视图）；登录态不动，不用重新登录
+curl -s -N -m 6 -H "Authorization: Bearer $TOKEN_P" "$BASE/api/push/stream" > "$TMP.ssep" 2>/dev/null &
+for i in 1 2 3 4 5 6; do [ -s "$TMP.ssep" ] && break; sleep 0.5; done
+api PUT "/api/members/$PLAIN_ID/simple-view" "$SOLO_TOK" '{"simpleView":true}' >/dev/null
+sleep 1
+check "改了视图：对方的长连接马上收到「我是谁变了」的信号" "$(grep -c "\"me\":true" "$TMP.ssep")" 1
+OFF="$(api POST /api/records "$TOKEN_P" "{\"type\":\"BILL\",\"channelId\":$HUA2,\"amount\":\"2.00\"}" | jget "d['code']"):$(api GET "/api/records?month=2026-12" "$TOKEN_P" "" | jget "[x['type'] for x in d['data']]"):$(api GET "/api/records?expenses=true" "$TOKEN_P" "" | jlen):$(api GET /api/auth/me "$TOKEN_P" "" | jget "d['code']")"
+check "管理员关掉账目视图：提交账单=403，日历里账单没了，报销和待办还在，登录态还在" "$OFF" "40301:['TODO', 'EXPENSE']:1:0"
 
 echo "=== 17. 收款方：记在账单上、名单最近用过的在前、删名单不动账单；关联人名单可删 ==="
 # 都在 A 租户里，用前面已经建好的手写人物和一个账号人物
@@ -338,6 +373,90 @@ AFTER=$(listed)
 D2=$(api DELETE "/api/persons/$PID_ACC" "$TOKEN_A" "" | jget "d['code']")
 api POST /api/records "$TOKEN_A" "{\"type\":\"BILL\",\"personName\":\"$PNAME_WANG\",\"channelId\":$HUA,\"amount\":\"23.00\",\"occurAt\":\"2026-12-06 09:00:00\",\"repayAt\":\"2026-12-26 09:00:00\"}" >/dev/null
 check "关联人名单：手写的能删、账号的不能删、删了再记又回来" "$BEFORE:$D1:$AFTER:$D2:$(listed)" "True:0:False:40000:True"
+
+echo "=== 18. 用户 ID 保护名单：名单里的人只能被名单里的人主动发起会话；名单外的人来加，看到的和「不存在」一样 ==="
+# 单起一个租户，不动前面的数据：一个管理员、一个名单外的、一个名单里的
+GB=$(api POST /api/auth/register "" "{\"username\":\"guard$SUF\",\"password\":\"ONEpw12345678\",\"displayName\":\"名单管理员\",\"mode\":\"CREATE\",\"tenantName\":\"保护测试$SUF\"}")
+TOKEN_G=$(echo "$GB" | jget "d['data']['accessToken']")
+CHAT_G=$(echo "$GB" | jget "d['data']['member']['chatId']")
+GUARD_ID=$(echo "$GB" | jget "d['data']['member']['id']")
+JOIN_G=$(echo "$GB" | jget "d['data']['member']['joinCode']")
+OB=$(api POST /api/auth/register "" "{\"username\":\"out$SUF\",\"password\":\"ONEpw12345678\",\"displayName\":\"名单外\",\"mode\":\"JOIN\",\"joinCode\":\"$JOIN_G\"}")
+TOKEN_OUT=$(echo "$OB" | jget "d['data']['accessToken']")
+IB=$(api POST /api/auth/register "" "{\"username\":\"in$SUF\",\"password\":\"ONEpw12345678\",\"displayName\":\"名单里\",\"mode\":\"JOIN\",\"joinCode\":\"$JOIN_G\"}")
+TOKEN_IN=$(echo "$IB" | jget "d['data']['accessToken']")
+CHAT_IN=$(echo "$IB" | jget "d['data']['member']['chatId']")
+# 进名单之前建的会话
+CONV_OG=$(api POST /api/chat/conversations "$TOKEN_OUT" "{\"peerChatId\":\"$CHAT_G\"}" | jget "d['data']['id']")
+PG=$(api POST /api/members/id-protection "$TOKEN_G" "{\"chatId\":\"$CHAT_G\"}")
+check "管理员把用户 ID 加进保护名单" "$(echo "$PG" | jget "(d['code'], d['data']['chatId'])")" "(0, '$CHAT_G')"
+BLOCKED=$(api POST /api/chat/conversations "$TOKEN_OUT" "{\"peerChatId\":\"$CHAT_G\"}" | jget "(d['code'], d['message'])")
+MISSING=$(api POST /api/chat/conversations "$TOKEN_OUT" '{"peerChatId":"ZZZZZZ9"}' | jget "(d['code'], d['message'])")
+check "名单外的人加名单里的人：回答和不存在的 ID 一模一样" "$BLOCKED" "$MISSING"
+PI=$(api POST /api/members/id-protection "$TOKEN_G" "{\"chatId\":\"$CHAT_IN\"}")
+check "名单里的人互相能建会话；名单外的加另一个名单里的也是 404" "$(echo "$PI" | jget "d['code']"):$(api POST /api/chat/conversations "$TOKEN_IN" "{\"peerChatId\":\"$CHAT_G\"}" | jget "d['code']"):$(api POST /api/chat/conversations "$TOKEN_OUT" "{\"peerChatId\":\"$CHAT_IN\"}" | jget "d['code']")" "0:0:40400"
+check "进名单之前建的会话照常能发消息" "$(api POST /api/chat/messages "$TOKEN_OUT" "{\"conversationId\":$CONV_OG,\"content\":\"名单之前就有会话\"}" | jget "d['code']")" "0"
+check "普通用户看不到、也改不了名单" "$(api GET /api/members/id-protection "$TOKEN_OUT" "" | jget "d['code']"):$(api POST /api/members/id-protection "$TOKEN_OUT" "{\"chatId\":\"$CHAT_IN\"}" | jget "d['code']")" "40301:40301"
+check "别的团队的 ID、格式不对的、已经在名单里的都加不进去" "$(api POST /api/members/id-protection "$TOKEN_G" "{\"chatId\":\"$CHAT_A\"}" | jget "d['code']"):$(api POST /api/members/id-protection "$TOKEN_G" '{"chatId":"ab"}' | jget "d['code']"):$(api POST /api/members/id-protection "$TOKEN_G" "{\"chatId\":\"$CHAT_G\"}" | jget "d['code']")" "40400:40000:40000"
+check "名单按用户 ID 排着列出来" "$(api GET /api/members/id-protection "$TOKEN_G" "" | python3 -c "import json,sys; d=json.load(sys.stdin); print(d['code'], sorted(x['chatId'] for x in d['data']))")" "0 $(python3 -c "print(sorted(['$CHAT_G', '$CHAT_IN']))")"
+DI=$(api DELETE "/api/members/id-protection/$CHAT_IN" "$TOKEN_G" "" | jget "d['code']")
+check "移出名单后：他又加不了名单里的人，名单里也只剩一个" "$DI:$(api POST /api/chat/conversations "$TOKEN_IN" "{\"peerChatId\":\"$CHAT_G\"}" | jget "d['code']"):$(api GET /api/members/id-protection "$TOKEN_G" "" | jget "[x['chatId'] for x in d['data']]")" "0:40400:['$CHAT_G']"
+
+echo "=== 19. 一笔账多张材料（第一张一直在 imagePath 里，旧版 App 只认它） ==="
+IMA=$(up "$TOKEN_A" "$TMP.png" image/png | jget "d['data']['path']")
+IMB=$(up "$TOKEN_A" "$TMP.png" image/png | jget "d['data']['path']")
+MBODY="{\"type\":\"BILL\",\"personName\":\"多图$SUF\",\"channelId\":$HUA,\"amount\":\"5.00\",\"occurAt\":\"2026-12-01 09:00:00\",\"repayAt\":\"2026-12-21 09:00:00\""
+MB=$(api POST /api/records "$TOKEN_A" "$MBODY,\"imagePaths\":[\"$IMA\",\"$IMB\"]}")
+MBID=$(echo "$MB" | jget "d['data']['id']")
+check "存多张材料：全部返回，第一张也在 imagePath 里" "$(echo "$MB" | jget "(d['data']['imagePaths'], d['data']['imagePath'] == '$IMA')")" "(['$IMA', '$IMB'], True)"
+CODE2=$(curl -s -o /dev/null -w '%{http_code}' -H "Authorization: Bearer $TOKEN_A" "$BASE/api/records/$MBID/image/1")
+CODE3=$(curl -s -o /dev/null -w '%{http_code}' -H "Authorization: Bearer $TOKEN_A" "$BASE/api/records/$MBID/image/2")
+check "第二张材料取得到，没有第三张=404" "$CODE2:$CODE3" "200:404"
+ONE=$(api PUT "/api/records/$MBID" "$TOKEN_A" "{\"imagePaths\":[\"$IMB\"]}" | jget "(d['data']['imagePaths'], d['data']['imagePath'] == '$IMB')")
+NONE=$(api PUT "/api/records/$MBID" "$TOKEN_A" '{"removeImage":true}' | jget "(d['data']['imagePaths'], d['data']['imagePath'])")
+check "改账单：整份清单替换成一张；旧版 App 的移除还是全删掉" "$ONE:$NONE" "(['$IMB'], True):([], None)"
+TEN=$(printf '"209912/x%d.png",' 1 2 3 4 5 6 7 8 9 10 | sed 's/,$//')
+check "材料超过 9 张=400" "$(api POST /api/records "$TOKEN_A" "$MBODY,\"imagePaths\":[$TEN]}" | jget "d['code']")" 40000
+
+echo "=== 20. 使用反馈：谁都能提；成员只看得到自己提的，管理员看得到本团队全部 ==="
+FBS=$(api POST /api/feedback "$TOKEN_S" '{"content":"希望日历能按周看"}')
+FBID=$(echo "$FBS" | jget "d['data']['id']")
+FBA=$(api POST /api/feedback "$TOKEN_A2" '{"content":"审核页想按人筛选"}')
+check "提交反馈：只有空白的不收，一分钟内重复的不算" "$(api POST /api/feedback "$TOKEN_S" '{"content":"   "}' | jget "d['code']"):$(api POST /api/feedback "$TOKEN_S" '{"content":"希望日历能按周看"}' | jget "d['code']"):$(echo "$FBS" | jget "(d['code'], d['data']['memberName'], d['data']['memberRealName'])")" "40000:40000:(0, '小张改', None)"
+check "成员只看得到自己提的，而且不带名称备注" "$(api GET /api/feedback "$TOKEN_S" "" | jget "([x['id'] for x in d['data']], d['data'][0]['memberRealName'])")" "([$FBID], None)"
+check "管理员看得到本团队全部人提的（最新的在前）" "$(api GET /api/feedback "$TOKEN_A" "" | jget "[x['id'] for x in d['data']]")" "[$(echo "$FBA" | jget "d['data']['id']"), $FBID]"
+NOAUTH=$(api POST /api/feedback "" '{"content":"x"}' | jget "d['code']")
+check "没登录不能提" "$NOAUTH" 40100
+# 红点：有人提了反馈，没看过的管理员那儿数字变大（自己提的不算）；看过了就消；成员恒为 0、也调不了「看过了」
+FBAID=$(echo "$FBA" | jget "d['data']['id']")
+UN_A=$(api GET /api/feedback/unread "$TOKEN_A" "" | jget "d['data']['count']")
+UN_A2=$(api GET /api/feedback/unread "$TOKEN_A2" "" | jget "d['data']['count']")
+UN_S=$(api GET /api/feedback/unread "$TOKEN_S" "" | jget "d['data']['count']")
+check "红点：有人提了反馈，没看过的管理员那儿有（自己提的不算），成员恒为 0" "$UN_A:$UN_A2:$UN_S" "2:0:0"
+SEEN1=$(api POST /api/feedback/seen "$TOKEN_A" "{\"maxId\":$FBAID}" | jget "d['code']")
+UN_AFTER=$(api GET /api/feedback/unread "$TOKEN_A" "" | jget "d['data']['count']")
+SEEN2=$(api POST /api/feedback/seen "$TOKEN_A" "{\"maxId\":$FBID}" | jget "d['code']")
+UN_BACK=$(api GET /api/feedback/unread "$TOKEN_A" "" | jget "d['data']['count']")
+SEEN3=$(api POST /api/feedback/seen "$TOKEN_S" '{"maxId":1}' | jget "d['code']")
+check "看过了红点就消；只往前记，往回退不算；成员调不了这个接口" "$SEEN1:$UN_AFTER:$SEEN2:$UN_BACK:$SEEN3" "0:0:0:0:40301"
+
+echo "=== 21. 备注名称（接口字段叫 realName）：只有管理员看得到 ==="
+RN=$(api PUT "/api/members/$STAFF_ID/real-name" "$TOKEN_A" '{"realName":"张三"}')
+RB=$(api POST /api/records "$TOKEN_S" "{\"type\":\"BILL\",\"channelId\":$HUA,\"amount\":\"9.00\",\"occurAt\":\"2026-12-08 10:00:00\"}")
+RBID=$(echo "$RB" | jget "d['data']['id']")
+check "管理员备注名称：管理员看提交看得到，提交人自己看不到" "$(echo "$RN" | jget "(d['code'], d['data']['realName'])"):$(api GET "/api/records/$RBID" "$TOKEN_A" "" | jget "d['data']['submittedByRealName']"):$(api GET "/api/records/$RBID" "$TOKEN_S" "" | jget "d['data']['submittedByRealName']"):$(api GET /api/members "$TOKEN_A" "" | jget "[x['realName'] for x in d['data'] if x['id']==$STAFF_ID]")" "(0, '张三'):"'张三'":None:['张三']"
+check "空串是清掉备注" "$(api PUT "/api/members/$STAFF_ID/real-name" "$TOKEN_A" '{"realName":""}' | jget "d['data']['realName']")" "None"
+
+echo "=== 22. 删除账号：不能删自己、成员删不了别人；删掉的登录不了，提过的反馈一起没了 ==="
+# 在保护名单那个租户里：临时建一个成员，提一条反馈，再删掉
+TB=$(api POST /api/auth/register "" "{\"username\":\"tmp$SUF\",\"password\":\"ONEpw12345678\",\"displayName\":\"临时成员\",\"mode\":\"JOIN\",\"joinCode\":\"$JOIN_G\"}")
+TMP_ID=$(echo "$TB" | jget "d['data']['member']['id']")
+TOKEN_TMP=$(echo "$TB" | jget "d['data']['accessToken']")
+FBT=$(api POST /api/feedback "$TOKEN_TMP" '{"content":"随便提一条"}')
+# 三次删除先做掉，再让被删的账号去登录（不带令牌的登录请求写在 check 的嵌套引号里会被本机 bash 3.2 弄坏）
+DELS="$(api DELETE "/api/members/$GUARD_ID" "$TOKEN_G" "" | jget "d['code']"):$(api DELETE "/api/members/$TMP_ID" "$TOKEN_OUT" "" | jget "d['code']"):$(api DELETE "/api/members/$TMP_ID" "$TOKEN_G" "" | jget "d['code']")"
+TMPLOGIN=$(api POST /api/auth/login "" "{\"username\":\"tmp$SUF\",\"password\":\"ONEpw12345678\"}" | jget "d['code']")
+check "删除账号的边界" "$DELS:$TMPLOGIN:$(api GET /api/feedback "$TOKEN_G"  "" | jget "[x['id'] for x in d['data']]")" "40000:40301:0:40101:[]"
 
 echo "========== 结果: $pass 通过 / $fail 失败 =========="
 rm -f "$TMP.png"

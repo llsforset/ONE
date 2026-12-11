@@ -29,6 +29,7 @@ import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.decodeFromJsonElement
+import kotlin.time.Clock
 
 
 /**
@@ -200,36 +201,64 @@ class ApiClient(
         val current = tokenStore.read() ?: return RefreshResult.EXPIRED
         if (current.accessToken != staleAccessToken) return RefreshResult.OK
         return withContext(NonCancellable) {
-            try {
-                val response = with(client) {
-                    post(baseUrl + "/api/auth/refresh") {
-                        contentType(ContentType.Application.Json)
-                        setBody(json.encodeToString(RefreshBody.serializer(), RefreshBody(current.refreshToken)))
-                    }
-                }
-                when {
-                    response.status.value == 200 -> {
-                        val tokens = response.body<ApiEnvelope<TokenResponse>>().data
-                        if (tokens == null) {
-                            AppLog.d("net", "refresh-fail: 响应缺少数据")
-                            RefreshResult.UNAVAILABLE
-                        } else {
-                            tokenStore.write(StoredSession(tokens.accessToken, tokens.refreshToken, baseUrl))
-                            RefreshResult.OK
-                        }
-                    }
-                    response.status.value == 401 || response.status.value == 403 -> {
-                        AppLog.d("net", "refresh-rejected: http ${response.status.value}")
-                        RefreshResult.EXPIRED
-                    }
-                    else -> {
-                        AppLog.d("net", "refresh-fail: http ${response.status.value}")
+            val response = requestRefresh(baseUrl, current.refreshToken) ?: return@withContext RefreshResult.UNAVAILABLE
+            when {
+                response.status.value == 200 -> {
+                    val tokens = runCatching { response.body<ApiEnvelope<TokenResponse>>().data }.getOrNull()
+                    if (tokens == null) {
+                        AppLog.d("net", "refresh-fail: 响应缺少数据")
                         RefreshResult.UNAVAILABLE
+                    } else {
+                        tokenStore.write(StoredSession(tokens.accessToken, tokens.refreshToken, baseUrl))
+                        RefreshResult.OK
                     }
                 }
-            } catch (e: Exception) {
-                AppLog.d("net", "refresh-fail ${e::class.simpleName}: ${e.message}")
-                RefreshResult.UNAVAILABLE
+                response.status.value == 401 || response.status.value == 403 -> {
+                    AppLog.d("net", "refresh-rejected: http ${response.status.value}")
+                    RefreshResult.EXPIRED
+                }
+                else -> {
+                    AppLog.d("net", "refresh-fail: http ${response.status.value}")
+                    RefreshResult.UNAVAILABLE
+                }
+            }
+        }
+    }
+
+    /** 拿一个续签令牌去问服务端换新的。网络不通返回 null（取消原样抛出，不算失败） */
+    private suspend fun requestRefresh(url: String, refreshToken: String): HttpResponse? = try {
+        with(client) {
+            post(url + "/api/auth/refresh") {
+                contentType(ContentType.Application.Json)
+                setBody(json.encodeToString(RefreshBody.serializer(), RefreshBody(refreshToken)))
+            }
+        }
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        AppLog.d("net", "refresh-fail ${e::class.simpleName}: ${e.message}")
+        null
+    }
+
+    /**
+     * 别的登录过的账号，替它们把续签令牌续一下（多账号）：续签令牌 7 天不用就过期，过期了切过去得重新输密码。
+     * 打开 App、当前账号确认正常之后调一次；[KEEP_ALIVE_AFTER_MS] 之内续过的不管。
+     * 续不上也无所谓（过期了切过去的时候按「登录已过期」处理）。
+     * 和当前账号的续签一样：服务端换过一次之后旧令牌就不能再用了，拿到新令牌先落盘再做别的；
+     * 同一个账号绝对不能两边同时拿同一个旧令牌去续（服务端会当成令牌被盗），所以整个过一把锁、续之前重读一遍
+     */
+    suspend fun keepOtherAccountsAlive() = keepAliveMutex.withLock {
+        val currentKey = tokenStore.currentAccountKey()
+        val now = Clock.System.now().toEpochMilliseconds()
+        for (seen in tokenStore.accounts()) {
+            if (seen.key == currentKey || now - seen.refreshedAt < KEEP_ALIVE_AFTER_MS) continue
+            withContext(NonCancellable) {
+                // 排在后面的可能刚刚被续过：以现在的为准
+                val account = tokenStore.accounts().firstOrNull { it.key == seen.key } ?: return@withContext
+                if (now - account.refreshedAt < KEEP_ALIVE_AFTER_MS) return@withContext
+                val response = requestRefresh(account.baseUrl, account.refreshToken) ?: return@withContext
+                val tokens = runCatching { response.body<ApiEnvelope<TokenResponse>>().data }.getOrNull()
+                if (tokens != null) tokenStore.updateTokens(account.key, StoredSession(tokens.accessToken, tokens.refreshToken, account.baseUrl))
             }
         }
     }
@@ -253,5 +282,11 @@ class ApiClient(
          * 共用一把锁时，后来的等前者续完，直接用新令牌重试
          */
         private val refreshMutex = Mutex()
+
+        /** 替别的账号续签的锁（见 [keepOtherAccountsAlive]）：两处同时去续同一个账号，同样会被当成令牌被盗 */
+        private val keepAliveMutex = Mutex()
+
+        /** 别的账号的续签令牌隔这么久没换过才替它续（服务端 7 天过期） */
+        private const val KEEP_ALIVE_AFTER_MS = 4 * 24 * 60 * 60 * 1000L
     }
 }

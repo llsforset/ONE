@@ -48,6 +48,7 @@ import androidx.compose.material3.ExposedDropdownMenuDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -72,6 +73,7 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.unit.dp
 import com.lensen.one.data.ApiException
@@ -81,6 +83,8 @@ import com.lensen.one.data.PersonSuggestion
 import com.lensen.one.data.PayeeView
 import com.lensen.one.data.RecordView
 import com.lensen.one.data.SessionExpiredException
+import com.lensen.one.data.hasMaterial
+import com.lensen.one.data.isExpense
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.launch
@@ -255,7 +259,7 @@ fun DateField(
     var show by remember { mutableStateOf(false) }
     val interactionSource = remember { MutableInteractionSource() }
     OutlinedTextField(
-        value = date?.let { DateUtil.at(it).take(10) } ?: "",
+        value = date?.let { DateUtil.day(it) } ?: "",
         onValueChange = {},
         readOnly = true,
         singleLine = true,
@@ -442,11 +446,51 @@ fun StatusBadge(status: String?) {
     }
 }
 
-/** 类型徽章：账单 / 待办 */
+/**
+ * 名字，管理员备注过名称时在名字右下角带一个括号里的名称，和名字同一行。realName 为空就不显示，成员端服务端也不会给这个字段。
+ */
+@Composable
+fun AdminName(
+    name: String,
+    realName: String?,
+    style: androidx.compose.ui.text.TextStyle = MaterialTheme.typography.bodyLarge,
+    fontWeight: FontWeight? = null,
+    modifier: Modifier = Modifier,
+) {
+    Row(modifier, verticalAlignment = Alignment.Bottom) {
+        Text(
+            name,
+            style = style,
+            fontWeight = fontWeight,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f, fill = false),
+        )
+        if (!realName.isNullOrBlank()) {
+            Text(
+                "（$realName）",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.padding(start = 2.dp),
+            )
+        }
+    }
+}
+
+/** 某人的名字，带不带括号里的名称备注（[AdminName]）：备注为空就是光秃秃的名字 */
+fun nameWithNote(name: String, realName: String?): String =
+    if (realName.isNullOrBlank()) name else "$name（$realName）"
+
 @Composable
 fun TypeBadge(type: String) {
     val one = OnePalette.colors
-    val (text, color) = if (type == "TODO") "待办" to one.todo else "账单" to one.billTransfer
+    val (text, color) = when (type) {
+        "TODO" -> "待办" to one.todo
+        "EXPENSE" -> "报销" to one.billUnsettled
+        else -> "账单" to one.billTransfer
+    }
     Surface(color = color.copy(alpha = 0.12f), shape = RoundedCornerShape(6.dp)) {
         Text(
             text,
@@ -479,6 +523,7 @@ private fun Modifier.clickableIf(onClick: (() -> Unit)?): Modifier =
  * - 转账日条目（repayment=false）带结算状态：未结算紫 / 已结算绿，「标记已结 / 取消已结」
  * - 还款日条目（repayment=true，标签「还款」，第一行是还款日期）带还款状态：未还款红 / 已还款绿，「标记已还 / 取消已还」
  * 日历里转账与还款同一天的账也是两张卡；审核页的卡片是转账日条目，总览「当前未还」里的是还款日条目。
+ * 报销单只有一种卡：类目当名字，第二行是日期（管理员看的时候再带上提交人），状态是结算（待结算 / 已结算）
  */
 @Composable
 fun RecordCard(
@@ -492,6 +537,10 @@ fun RecordCard(
     onToggle: (() -> Unit)? = null,
     /** 已审核列表里每张都是「已审核」，传 false 把这个徽章收起来 */
     showStatus: Boolean = true,
+    /** 账目总览里还款状态写成「待还款」；日历仍用「未还款」 */
+    unpaidLabel: String = "未还款",
+    /** 报销单的第二行带上「提交人 ×××」（管理员看别人提的报销时传；看自己提的不用） */
+    showSubmitter: Boolean = false,
 ) {
     val repaid = record.repayment == "REPAID"
     // 「还款」标签跟还款状态走：没还红、已还绿
@@ -510,25 +559,36 @@ fun RecordCard(
                     if (repayment) TagText("还款", repayColor)
                     if (record.channelName.isNotBlank() && record.channelName != "-") TagText(record.channelName, MaterialTheme.colorScheme.primary)
                 }
-                Text(
-                    text = record.personName,
+                AdminName(
+                    // 报销单的类目就是这张卡的名字
+                    name = if (record.isExpense) (record.title ?: "报销") else record.personName,
+                    realName = if (record.isExpense) null else record.personRealName,
                     style = MaterialTheme.typography.bodyLarge,
                     fontWeight = FontWeight.Medium,
                 )
-                if (repayment) {
+                if (record.isExpense) {
+                    Text(
+                        text = listOfNotNull(
+                            record.occurAt?.let { DateUtil.day(it) } ?: "日期待定",
+                            if (showSubmitter) "提交人 ${nameWithNote(record.submittedByName, record.submittedByRealName)}" else null,
+                        ).joinToString(" · "),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = muted,
+                    )
+                } else if (repayment) {
                     // 还款只到日期：几点几分没有意义，卡片上不显示
-                    Text(text = "还款 ${record.repayAt?.take(10) ?: ""}", style = MaterialTheme.typography.bodySmall, color = muted)
-                    Text(text = "转账 ${record.occurAt?.take(10) ?: ""}", style = MaterialTheme.typography.bodySmall, color = muted)
+                    record.repayAt?.let { Text(text = "还款 ${DateUtil.day(it)}", style = MaterialTheme.typography.bodySmall, color = muted) }
+                    record.occurAt?.let { Text(text = "转账 ${DateUtil.day(it)}", style = MaterialTheme.typography.bodySmall, color = muted) }
                 } else {
                     // 转账也只到日期：表单里已经不选几点几分了
                     Text(
-                        text = record.occurAt?.let { "转账 ${it.take(10)}" } ?: "转账日期待审核确定",
+                        text = record.occurAt?.let { "转账 ${DateUtil.day(it)}" } ?: "转账日期待审核确定",
                         style = MaterialTheme.typography.bodySmall,
                         color = muted,
                     )
                     // 转账卡上的还款日期只是信息，不带状态色：还款状态属于还款日那一条
                     record.repayAt?.let {
-                        Text(text = "还款 ${it.take(10)}", style = MaterialTheme.typography.bodySmall, color = muted)
+                        Text(text = "还款 ${DateUtil.day(it)}", style = MaterialTheme.typography.bodySmall, color = muted)
                     }
                 }
                 record.rejectReason?.let {
@@ -541,7 +601,11 @@ fun RecordCard(
                 verticalArrangement = Arrangement.spacedBy(4.dp),
             ) {
                 Row(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
-                    if (repayment) RepaymentBadge(record.repayment) else SettlementBadge(record.settlement)
+                    when {
+                        record.type == "EXPENSE" -> SettlementBadge(record.settlement, unsettledLabel = "待结算")
+                        repayment -> RepaymentBadge(record.repayment, unpaidLabel = unpaidLabel)
+                        else -> SettlementBadge(record.settlement)
+                    }
                     if (showStatus) StatusBadge(record.status)
                 }
                 Text(
@@ -549,7 +613,7 @@ fun RecordCard(
                     style = MaterialTheme.typography.titleMedium,
                     fontWeight = FontWeight.Bold,
                 )
-                if (record.imagePath != null) {
+                if (record.hasMaterial) {
                     Text("有材料", style = MaterialTheme.typography.labelSmall, color = muted)
                 }
                 trailing?.invoke()
@@ -615,6 +679,8 @@ fun MergedBillCard(
     onToggle: (() -> Unit)? = null,
     /** 展开后每一笔自己的状态按钮，只切换传进去的那一笔（有没有按钮跟 onToggle 一致） */
     onToggleOne: ((RecordView) -> Unit)? = null,
+    /** 账目总览里还款状态写成「待还款」；日历仍用「未还款」 */
+    unpaidLabel: String = "未还款",
 ) {
     val first = records.first()
     val muted = MaterialTheme.colorScheme.onSurfaceVariant
@@ -625,7 +691,7 @@ fun MergedBillCard(
     val tagColor = if (repayment && allDone) OnePalette.colors.billSettled else if (repayment) OnePalette.colors.billUnpaid else MaterialTheme.colorScheme.primary
     val channels = records.map { it.channelName }.filter { it.isNotBlank() && it != "-" }.distinct()
     val totalCents = records.sumOf { (it.amount * 100).roundToLong() }
-    val repayDates = records.mapNotNull { it.repayAt?.take(10) }.distinct()
+    val repayDates = records.mapNotNull { it.repayAt?.let(DateUtil::day) }.distinct()
 
     Surface(shape = RoundedCornerShape(12.dp), tonalElevation = 1.dp, modifier = Modifier.fillMaxWidth().clickable(onClick = onToggleExpand)) {
         Column(Modifier.padding(12.dp)) {
@@ -639,11 +705,12 @@ fun MergedBillCard(
                     }
                     Text(text = first.personName, style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium)
                     // 几笔在同一天就写这一天；不在同一天（总览里按人合并的）写最早到最晚
-                    val days = records.map { (if (repayment) it.repayAt else it.occurAt)?.take(10) ?: "" }.filter { it.isNotEmpty() }
+                    val days = records.map { (if (repayment) it.repayAt else it.occurAt)?.let(DateUtil::day) ?: "" }.filter { it.isNotEmpty() }
                     val day = when {
                         days.isEmpty() -> ""
                         days.distinct().size == 1 -> days.first()
-                        else -> "${shortDay(days.min(), days.first())} 至 ${shortDay(days.max(), days.first())}"
+                        // 不在同一天的写最早到最晚，两头都是全写法（2026-12-08 至 2027-01-09）
+                        else -> DateUtil.dayRange(days.min(), days.max())
                     }
                     Text(
                         text = "共 ${records.size} 笔 · ${if (repayment) "还款" else "转账"} $day",
@@ -683,7 +750,7 @@ fun MergedBillCard(
                                 )
                             }
                         } else if (repayment) {
-                            RepaymentBadge(if (allDone) "REPAID" else records.first().repayment)
+                            RepaymentBadge(if (allDone) "REPAID" else records.first().repayment, unpaidLabel = unpaidLabel)
                         } else {
                             SettlementBadge(if (allDone) "SETTLED" else records.first().settlement)
                         }
@@ -717,9 +784,9 @@ fun MergedBillCard(
                         // 地方紧时渠道名、日期折行，不截断
                         Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                             Text(r.channelName, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium, maxLines = 2)
-                            val when_ = (if (repayment) r.repayAt else r.occurAt)?.take(10) ?: ""
+                            val when_ = (if (repayment) r.repayAt else r.occurAt)?.let(DateUtil::day) ?: ""
                             Text(
-                                text = "${if (repayment) "还款" else "转账"} $when_" + if (r.imagePath != null) " · 有材料" else "",
+                                text = "${if (repayment) "还款" else "转账"} $when_" + if (r.hasMaterial) " · 有材料" else "",
                                 style = MaterialTheme.typography.labelSmall,
                                 color = muted,
                                 maxLines = 2,
@@ -736,7 +803,7 @@ fun MergedBillCard(
                             )
                         }
                         Spacer(Modifier.size(8.dp))
-                        if (repayment) RepaymentBadge(r.repayment) else SettlementBadge(r.settlement)
+                        if (repayment) RepaymentBadge(r.repayment, unpaidLabel = unpaidLabel) else SettlementBadge(r.settlement)
                         Spacer(Modifier.size(8.dp))
                         Text(text = "¥${formatMoney(r.amount)}", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold)
                         Icon(Icons.Outlined.ChevronRight, contentDescription = null, modifier = Modifier.size(18.dp), tint = muted)
@@ -745,12 +812,6 @@ fun MergedBillCard(
             }
         }
     }
-}
-
-/** 日期的短写法：和 fromSameYear 同一年就写「12月20日」，跨年写全「2027年1月9日」 */
-private fun shortDay(iso: String, fromSameYear: String): String {
-    val parts = iso.split("-")
-    return if (parts.size == 3 && parts[0] == fromSameYear.take(4)) "${parts[1].toInt()} 月 ${parts[2].toInt()} 日" else iso
 }
 
 /** 下拉一次最多露出 5 行（每行 48dp），更多的在这块区域里滚动看 */
@@ -1004,7 +1065,7 @@ fun TodoCard(
                 record.note?.let {
                     Text("备注：$it", style = MaterialTheme.typography.bodySmall, color = muted)
                 }
-                Text(text = record.occurAt?.take(16) ?: "", style = MaterialTheme.typography.bodySmall, color = muted)
+                Text(text = record.occurAt?.let(DateUtil::dateTime) ?: "", style = MaterialTheme.typography.bodySmall, color = muted)
             }
             // 右边一栏撑满卡片高度，勾选框才能贴在右下角
             Column(
@@ -1036,10 +1097,10 @@ fun repeatLabel(rule: String): String = when (rule) {
 
 /** 结算徽章：挂在转账日条目上 */
 @Composable
-fun SettlementBadge(settlement: String?) {
+fun SettlementBadge(settlement: String?, unsettledLabel: String = "未结算") {
     val (text, color) = when (settlement) {
         "SETTLED" -> "已结算" to OnePalette.colors.billSettled
-        "UNSETTLED" -> "未结算" to OnePalette.colors.billUnsettled
+        "UNSETTLED" -> unsettledLabel to OnePalette.colors.billUnsettled
         else -> return
     }
     Surface(color = color.copy(alpha = 0.12f), shape = RoundedCornerShape(6.dp)) {
@@ -1054,10 +1115,10 @@ fun SettlementBadge(settlement: String?) {
 
 /** 还款徽章：挂在还款日条目上，和结算状态无关 */
 @Composable
-fun RepaymentBadge(repayment: String?) {
+fun RepaymentBadge(repayment: String?, unpaidLabel: String = "未还款") {
     val (text, color) = when (repayment) {
         "REPAID" -> "已还款" to OnePalette.colors.billSettled
-        "UNPAID" -> "未还款" to OnePalette.colors.billUnpaid
+        "UNPAID" -> unpaidLabel to OnePalette.colors.billUnpaid
         else -> return
     }
     Surface(color = color.copy(alpha = 0.12f), shape = RoundedCornerShape(6.dp)) {
@@ -1070,9 +1131,18 @@ fun RepaymentBadge(repayment: String?) {
     }
 }
 
-/** 空状态：一句说明，可选一个「下一步」按钮（空页面要告诉用户接下来去哪） */
+/**
+ * 空状态：一句说明，可选一个「下一步」按钮（空页面要告诉用户接下来去哪）。
+ * 还可以再并排放一个次要的（描边的）按钮：下一步有两个去处的时候用
+ */
 @Composable
-fun EmptyHint(text: String, actionLabel: String? = null, onAction: (() -> Unit)? = null) {
+fun EmptyHint(
+    text: String,
+    actionLabel: String? = null,
+    onAction: (() -> Unit)? = null,
+    secondaryLabel: String? = null,
+    onSecondary: (() -> Unit)? = null,
+) {
     Column(
         modifier = Modifier.fillMaxWidth().padding(vertical = 32.dp, horizontal = 24.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
@@ -1084,7 +1154,12 @@ fun EmptyHint(text: String, actionLabel: String? = null, onAction: (() -> Unit)?
             textAlign = TextAlign.Center,
         )
         if (actionLabel != null && onAction != null) {
-            Button(onClick = onAction, modifier = Modifier.padding(top = 12.dp)) { Text(actionLabel) }
+            Row(Modifier.padding(top = 12.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                if (secondaryLabel != null && onSecondary != null) {
+                    OutlinedButton(onClick = onSecondary) { Text(secondaryLabel) }
+                }
+                Button(onClick = onAction) { Text(actionLabel) }
+            }
         }
     }
 }

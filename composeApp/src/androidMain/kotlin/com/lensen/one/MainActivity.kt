@@ -1,7 +1,6 @@
 package com.lensen.one
 
 import android.content.Intent
-import android.content.pm.ApplicationInfo
 import android.content.res.Configuration
 import android.os.Bundle
 import android.os.Build
@@ -37,6 +36,15 @@ class MainActivity : FragmentActivity() {
         /** 主界面「再按一次返回退出」时要关掉的那个页面 */
         private var current: MainActivity? = null
 
+        /**
+         * 主界面现在是不是开着（App 在前台）。进程一启动就是 false，比 [PushEvents.inForeground] 准：
+         * 那个的初值是 true，App 没开、进程是被推送回调拉起来的时候它也还是 true。
+         * 阿里云推送的回调靠它决定系统通知让不让 SDK 弹（见 EmasMessageReceiver）
+         */
+        @Volatile
+        var foreground = false
+            private set
+
         fun finishCurrent() {
             current?.finish()
         }
@@ -46,7 +54,6 @@ class MainActivity : FragmentActivity() {
         super.onCreate(savedInstanceState)
         current = this
         TokenStore.applicationContext = applicationContext
-        AppLog.enabled = (applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE) != 0
         enableEdgeToEdge()
         // 状态栏 / 导航栏的图标颜色按 App 自己的深浅色设置来，不等首帧 composed 完（否则会闪一下）
         attachSystemBarsWindow(window)
@@ -86,14 +93,17 @@ class MainActivity : FragmentActivity() {
 
     override fun onStart() {
         super.onStart()
+        foreground = true
         // 后台开着会话时来了新消息要照常弹系统通知，不能因为「这个会话还开着」就不弹
         PushEvents.inForeground.value = true
-        // 回到前台：离开太久的话锁屏会出来（见 AppLock）；长连接没在就重新建（被系统清掉过，或刚登录）
+        // 回到前台：离开太久的话锁屏会出来（见 AppLock）；推送没在就重新连上（被系统清掉过，或刚登录）。
+        // 当前是哪个成员由 PushManager 自己从本机存的账号里找
         LockEvents.returned()
-        PushManager.onLoggedIn()
+        PushManager.onLoggedIn(null)
     }
 
     override fun onStop() {
+        foreground = false
         PushEvents.inForeground.value = false
         // 退到后台：界面上先盖一层遮罩，多任务列表里的缩略图不露出真实内容
         LockEvents.left()

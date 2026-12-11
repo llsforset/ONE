@@ -65,6 +65,24 @@ object DateUtil {
     private fun isLeapYear(year: Int): Boolean =
         (year % 4 == 0 && year % 100 != 0) || year % 400 == 0
 
+    // ---------- 界面上的统一写法（全 App 的日期只用这一种） ----------
+
+    /** 日期：2026-12-08。服务端的字符串本来就是 yyyy-MM-dd 开头，取前 10 位 */
+    fun day(iso: String): String = iso.take(10)
+
+    /** 日期 + 时刻：2026-12-08 14:30 */
+    fun dateTime(iso: String): String = iso.take(16)
+
+    /** 只要时刻：14:30 */
+    fun timeOf(iso: String?): String = iso?.take(16)?.takeLast(5) ?: ""
+
+    /** 一段日期：2026-12-08 至 2027-01-09 */
+    fun dayRange(fromIso: String, toIso: String): String = "${day(fromIso)} 至 ${day(toIso)}"
+
+    fun day(date: LocalDate): String = date.toString()
+
+    fun dayRange(from: LocalDate, to: LocalDate): String = "$from 至 $to"
+
     // ---------- 待办重复 ----------
 
     /** 服务端格式字符串的日期部分；解析不了返回 null */
@@ -107,8 +125,8 @@ object DateUtil {
             }
             days == 1 -> "昨天"
             days in 2..6 -> weekdayName(date)
-            date.year == today().year -> "${date.monthNumber}月${date.dayOfMonth}日"
-            else -> "${date.year}-${date.monthNumber.pad()}-${date.dayOfMonth.pad()}"
+            // 更早的都写 2026-12-08，不分今年往年
+            else -> day(date)
         }
     }
 
@@ -118,8 +136,8 @@ object DateUtil {
         return when {
             days == 0 -> "今天"
             days == 1 -> "昨天"
-            date.year == today().year -> "${date.monthNumber}月${date.dayOfMonth}日 ${weekdayName(date)}"
-            else -> "${date.year}年${date.monthNumber}月${date.dayOfMonth}日"
+            // 今天、昨天之外一律写 2026-12-08，后面带上星期几；不分今年往年
+            else -> "${day(date)} ${weekdayName(date)}"
         }
     }
 

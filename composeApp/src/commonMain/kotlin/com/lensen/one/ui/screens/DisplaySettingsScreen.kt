@@ -40,7 +40,7 @@ fun DisplaySettingsScreen(
     onThemeChanged: (String) -> Unit,
     onFontScaleChanged: (Float) -> Unit,
     onChatFontScaleChanged: (Float?) -> Unit,
-    /** 简洁视图：预览里不出现账目 */
+    /** 报销视图：预览里不出现账目（日历那一条换成待办的样子） */
     simpleView: Boolean = false,
 ) {
     SettingPage("外观与字体", onClose) {
@@ -97,7 +97,7 @@ fun DisplaySettingsScreen(
     }
 }
 
-/** 字体大小的预览：日历里一条账目的样子（简洁视图里是一条待办的样子） */
+/** 字体大小的预览：日历里一条账目的样子（报销视图里是一条待办的样子） */
 @Composable
 private fun FontPreview(simpleView: Boolean) {
     Column(

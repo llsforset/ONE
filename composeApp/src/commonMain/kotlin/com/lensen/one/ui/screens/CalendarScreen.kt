@@ -1,11 +1,17 @@
 package com.lensen.one.ui.screens
 
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animate
 import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
 import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.togetherWith
@@ -29,6 +35,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.pager.HorizontalPager
@@ -36,14 +43,20 @@ import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.AccountBalanceWallet
 import androidx.compose.material.icons.outlined.Add
+import androidx.compose.material.icons.outlined.Check
 import androidx.compose.material.icons.outlined.ChevronLeft
 import androidx.compose.material.icons.outlined.ChevronRight
 import androidx.compose.material.icons.outlined.Edit
+import androidx.compose.material.icons.outlined.ReceiptLong
 import androidx.compose.material.icons.outlined.Schedule
+import androidx.compose.material.icons.outlined.SwapHoriz
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -67,31 +80,50 @@ import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.rotate
+import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Shape
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.lerp
+import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.graphics.TransformOrigin
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.positionChange
 import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
 import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.positionChangeIgnoreConsumed
 import androidx.compose.ui.layout.layout
+import androidx.compose.ui.layout.Layout
+import androidx.compose.ui.layout.layoutId
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.Velocity
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.sp
 import com.lensen.one.data.OneRepository
 import com.lensen.one.data.RecordView
 import com.lensen.one.data.SessionExpiredException
+import com.lensen.one.data.isExpense
 import com.lensen.one.ui.BackHandler
 import com.lensen.one.ui.DateUtil
+import com.lensen.one.ui.excludeSystemGestures
 import com.lensen.one.ui.expandRecurring
 import com.lensen.one.ui.OnePalette
 import com.lensen.one.ui.MergedBillCard
@@ -143,6 +175,46 @@ private val ROW_HEIGHT = 74.dp // 容纳 3 行
 
 /** 这一次拖动的方向：手指一动过系统的门槛就定下来，这一次拖动里不再改 */
 private enum class DragAxis { NONE, VERTICAL, HORIZONTAL }
+
+/**
+ * 日历页显示哪一套（两种视图，见 App.kt 的 MainScreen）。两种视图只管日历上显示什么、总览看什么：
+ * - BILLS 账目视图：账单 + 待办，管理员的操作条是「记待办 / 记一笔」，总览是账目总览
+ * - EXPENSES 报销视图：报销单 + 待办，管理员的操作条是「记待办 / 报销费用」，总览是报销总览。
+ *   假界面用的也是这一套（数据另生成、不给切），看不出这是个记账的工具
+ * 成员的提交入口不跟着视图走：两种视图有的是「记待办 / 提一笔」，只有报销视图的是「记待办 / 报销审核」（见 MemberSubmitEntry）
+ */
+enum class CalendarMode { BILLS, EXPENSES }
+
+/** 这一条记录在当前视图下显不显示：账目视图不看报销单，报销视图不看账单 */
+private fun RecordView.shownIn(mode: CalendarMode): Boolean = when (mode) {
+    CalendarMode.BILLS -> !isExpense
+    CalendarMode.EXPENSES -> type != "BILL"
+}
+
+/** 顶上年月那一行的高度（里面是 48 的图标按钮） */
+private val HEADER_ROW_HEIGHT = 48.dp
+
+/** 切换视图的悬浮窗（见 ViewSwitchFloating）：圆泡本身 46，外面再留一圈好点、好拖 */
+private val VIEW_SWITCH_BUBBLE_SIZE = 46.dp
+private val VIEW_SWITCH_TOUCH_SIZE = 56.dp
+private val VIEW_SWITCH_GAP = 10.dp
+
+/** 展开的面板：圆角矩形（不是两头全圆的胶囊），大小是定死的（两行 + 上下的留白），离屏幕边至少留这么多 */
+private val VIEW_OPTION_HEIGHT = 52.dp
+private val VIEW_PANEL_PADDING = 8.dp
+private val VIEW_PANEL_RADIUS = 20.dp
+private val VIEW_OPTION_RADIUS = VIEW_PANEL_RADIUS - VIEW_PANEL_PADDING
+private val VIEW_SWITCH_PANEL_WIDTH = 216.dp
+private val VIEW_SWITCH_PANEL_HEIGHT = VIEW_OPTION_HEIGHT * 2 + VIEW_PANEL_PADDING * 2
+private val VIEW_SWITCH_EDGE = 12.dp
+
+/** 悬浮窗上一次停的地方（贴的哪条边、离顶多高）。换页签再回来还在那儿；App 重启回到默认的地方 */
+private object ViewSwitchAnchor {
+    var atRight = true
+
+    /** 占整个页面高度的比例；没拖过时是无穷大 */
+    var yFraction = Float.POSITIVE_INFINITY
+}
 
 /**
  * 竖横锁定的拖动跟踪。手指一动过系统认的「拖动门槛」就先定方向：竖着为主定成竖、横着为主定成横，
@@ -366,11 +438,15 @@ private fun expandedFor(month: LocalDate, records: List<RecordView>): List<Recor
  *   同一天、同一个关联人的账单再合成一条，金额相加（合并只是为了看着省事，底下的记录还是各管各的）。
  *   转账日的条按结算状态着色（未结算紫 / 已结算绿），还款日的条按还款状态着色（未还款红 / 已还款绿），
  *   两个状态相互独立。成员端不展示还款日和状态，只看得到中性灰蓝的转账条
+ * - 报销单（报销视图）：按报销日期各一条，条上是金额，待结算紫 / 已结算绿；同一天的也不合并
  * - 待办：紫色横条显示名称；跨天待办连成一条直线；重复待办按规则在每一天各出一次，完成了的那一次变淡
- * - 事件按天找空位逐行紧挨堆叠，不留空行
+ * - 事件按天找空位逐行紧挨堆叠，不留空行；没完成的（未结算 / 未还款 / 报销单待结算）排在每天最上面，两种视图都一样
  * - 点格子查看下方「详情条目」；点条目打开条目详情；卡片上可以直接「标记已结 / 已还」，
  *   合并的卡片（MergedBillCard）点状态按钮里面所有账单一起变；
- *   底部固定操作条双入口：记待办 / 记一笔（不悬浮、不压卡片）；顶部「账目总览」按周期（上月 29 日 ~ 本月 28 日）看总的数和按人的统计
+ *   底部固定操作条双入口：记待办 / 记一笔（报销视图里是报销费用；成员是提一笔，见 MemberSubmitEntry），不悬浮、不压卡片；
+ *   顶部「账目总览」（报销视图里是「报销总览」）按周期（上月 29 日 ~ 本月 28 日）看总的数和按人的统计
+ * - 在两种视图之间来回切：一个能拖着走的圆泡（见 ViewSwitchFloating），没拖过时贴着屏幕右边、和「详情条目」那一行对齐，
+ *   拖过松手就贴到近的那条边；点一下，朝屏幕里面冒出一块面板才列出两种视图。只在日历页上有；只有报销视图的成员、还有假界面里没有
  * - 翻月：月历是一个月一页的横向分页，日期格子跟着手指走，松手过了半页才翻过去（和别的日历软件一样）；
  *   两边各一个月的数据提前备好。顶上年月那一行、下面的列表上左右滑也能翻月（那种是整页滑过去）
  * - 其他手势（月历、顶上年月那一行、「详情条目」的标题、空着的那块和列表上都行，底部两个按钮除外）：
@@ -392,8 +468,14 @@ fun CalendarScreen(
     onAddTodo: (LocalDate) -> Unit,
     isAdmin: Boolean = false,
     ownPersonId: Long? = null,
-    /** 简洁视图：只有待办，账目总览、记一笔这些都不显示 */
-    simpleView: Boolean = false,
+    /** 能不能用账目视图（管理员都能）。成员两种视图都有时，底部是会展开的「提一笔」；只有报销视图时直接就是报销 */
+    hasBillView: Boolean = isAdmin,
+    /** 记账 / 报销两种视图（见 [CalendarMode]） */
+    mode: CalendarMode = CalendarMode.BILLS,
+    /** 报销视图里点「报销费用」：传当前选中的日期，表单的日期直接就是那一天的 */
+    onAddExpense: (LocalDate) -> Unit = {},
+    /** 切到另一种视图（能用账目视图的账号才有，见 [CalendarMode]）；null = 不给切 */
+    onToggleView: (() -> Unit)? = null,
     /** date = 待办「哪一天的那一次」（重复待办点开的是某一次，不是整串的第一天）；账单传 null */
     onOpenRecord: (recordId: Long, entry: BillEntry, date: String?) -> Unit = { _, _, _ -> },
     onChanged: () -> Unit = {},
@@ -406,9 +488,10 @@ fun CalendarScreen(
     var page by remember { mutableIntStateOf(HOME_PAGE) }
     val month = monthOf(page)
     var selected by remember { mutableStateOf(DateUtil.today()) }
-    /** 各个月的账单和待办。当前月和它两边各一个月都提前备好，翻过去不用等 */
+    /** 各个月的记录（服务端给的账单、报销单、待办都在一起）。当前月和它两边各一个月都提前备好，翻过去不用等 */
     var recordsByMonth by remember { mutableStateOf<Map<String, List<RecordView>>>(emptyMap()) }
-    val records = recordsByMonth[DateUtil.monthKey(month)] ?: emptyList()
+    // 当前视图下看得到的那几种（切换视图时已经加载过的月份不用重拉）
+    val records = (recordsByMonth[DateUtil.monthKey(month)] ?: emptyList()).filter { it.shownIn(mode) }
     var refreshing by remember { mutableStateOf(false) }
     var showOverview by remember { mutableStateOf(false) }
     /**
@@ -426,6 +509,10 @@ fun CalendarScreen(
     val density = LocalDensity.current
     /** 详情条目里展开着的那张合并卡片（一次只展开一张） */
     var expandedKey by remember { mutableStateOf<String?>(null) }
+    /** 「详情条目」那一行现在多高（px）：切换视图的悬浮窗要和它对齐 */
+    var detailTitleHeight by remember { mutableIntStateOf(0) }
+    /** 切换视图的悬浮窗展开着 */
+    var viewSwitchOpen by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
 
     // 翻到新一页：选中日换成那个月的「同一天」（回到今天那一页就是今天），和点箭头翻月一个效果
@@ -441,7 +528,12 @@ fun CalendarScreen(
         val keys = ((page - 1)..(page + 1)).map { DateUtil.monthKey(monthOf(it)) }
         try {
             val fresh = loadMonths(repo, keys) {
-                showMessage(if (simpleView) "有月份的待办没加载出来，下拉可以重试" else "有月份的账目没加载出来，下拉可以重试")
+                showMessage(
+                    when (mode) {
+                        CalendarMode.EXPENSES -> "有月份的报销和待办没加载出来，下拉可以重试"
+                        CalendarMode.BILLS -> "有月份的账目没加载出来，下拉可以重试"
+                    },
+                )
             }
             // 只留着前后三个月的，翻得再远也不会越攒越多
             val keep = ((page - 3)..(page + 3)).map { DateUtil.monthKey(monthOf(it)) }.toSet()
@@ -459,29 +551,60 @@ fun CalendarScreen(
     }
 
     if (showOverview) {
-        BillOverviewScreen(
-            // 日历停在当月就看当前这一期（上月 29 日 ~ 本月 28 日）；停在别的月份就看那个月的 28 日收尾的那一期
-            initialPeriod = remember(month) {
-                val today = DateUtil.today()
-                if (DateUtil.monthKey(month) == DateUtil.monthKey(today)) BillPeriod.containing(today) else BillPeriod.ending(month)
-            },
-            showRepay = isAdmin,
-            // 成员在总览里只看自己名下的账
-            ownPersonId = ownPersonId,
-            onClose = { showOverview = false },
-            repo = repo,
-            isAdmin = isAdmin,
-            setBusy = setBusy,
-            showMessage = showMessage,
-            onSessionExpired = onSessionExpired,
-            onChanged = onChanged,
-            // 总览里一张卡是一整笔账，点开看转账日条目
-            onOpenRecord = { onOpenRecord(it, BillEntry.TRANSFER, null) },
-            onAddBill = { onAddBill(selected) },
-            // 别人改了账、自己改了关联人：总览自己的一份账单也要重新取
-            refreshTick = refreshTick,
-        )
+        // 日历停在当月就看当前这一期（上月 29 日 ~ 本月 28 日）；停在别的月份就看那个月的 28 日收尾的那一期
+        val initialPeriod = remember(month) {
+            val today = DateUtil.today()
+            if (DateUtil.monthKey(month) == DateUtil.monthKey(today)) BillPeriod.containing(today) else BillPeriod.ending(month)
+        }
+        if (mode == CalendarMode.EXPENSES) {
+            ExpenseOverviewScreen(
+                initialPeriod = initialPeriod,
+                onClose = { showOverview = false },
+                repo = repo,
+                isAdmin = isAdmin,
+                setBusy = setBusy,
+                showMessage = showMessage,
+                onSessionExpired = onSessionExpired,
+                onChanged = onChanged,
+                onOpenRecord = { onOpenRecord(it, BillEntry.TRANSFER, null) },
+                refreshTick = refreshTick,
+            )
+        } else {
+            BillOverviewScreen(
+                initialPeriod = initialPeriod,
+                showRepay = isAdmin,
+                // 成员在总览里只看自己名下的账
+                ownPersonId = ownPersonId,
+                onClose = { showOverview = false },
+                repo = repo,
+                isAdmin = isAdmin,
+                setBusy = setBusy,
+                showMessage = showMessage,
+                onSessionExpired = onSessionExpired,
+                onChanged = onChanged,
+                // 总览里一张卡是一整笔账，点开看转账日条目
+                onOpenRecord = { onOpenRecord(it, BillEntry.TRANSFER, null) },
+                onAddBill = { onAddBill(selected) },
+                // 别人改了账、自己改了关联人：总览自己的一份账单也要重新取
+                refreshTick = refreshTick,
+            )
+        }
         return
+    }
+
+    /**
+     * 报销单在「详情条目」里直接切换结算状态（只有管理员、已通过的才给这个按钮）
+     */
+    fun toggleExpenseSettled(item: RecordView) {
+        val target = item.settlement != "SETTLED"
+        scope.launch {
+            safeCall(setBusy, showMessage, onSessionExpired) {
+                val updated = repo.setSettled(item, target)
+                replaceRecord(updated)
+                showMessage(if (target) "已标记结清" else "已改回待结算")
+                onChanged()
+            }
+        }
     }
 
     /**
@@ -546,6 +669,9 @@ fun CalendarScreen(
                 // 转账与还款同一天的账单也分两张卡：转账卡带结算、还款卡带还款，一张卡只有一个按钮
                 if (occurPrefix == prefix) items.add(DayItem(r, repay = false))
                 if (repayToday) items.add(DayItem(r, repay = true))
+            } else if (r.isExpense) {
+                // 报销单只有报销日期一个条目，带结算状态
+                if (r.occurAt?.take(10) == prefix) items.add(DayItem(r, repay = false))
             } else if (coversDay(r, prefix)) {
                 items.add(DayItem(r, repay = false))
             }
@@ -553,7 +679,7 @@ fun CalendarScreen(
         // 按当天时间先后排列
         fun timeOf(item: DayItem) = (if (item.repay) item.record.repayAt else item.record.occurAt) ?: ""
         val sorted = items.sortedWith(compareBy<DayItem> { timeOf(it) }.thenBy { it.record.id })
-        // 同一天、同一个关联人的账单合成一张卡（转账的 和 还款的各合各的）；待办一张一条，不合并
+        // 同一天、同一个关联人的账单合成一张卡（转账的 和 还款的各合各的）；待办、报销单一张一条，不合并
         return sorted.groupBy { if (it.record.type == "BILL") Pair(it.repay, it.record.personName) else it }
             .values
             .map { group -> DayEntry(group.map { it.record }, group.first().repay) }
@@ -576,6 +702,22 @@ fun CalendarScreen(
     // 摊开 = 星期标题 + 整月的几周，收着 = 只留一行。5 行的月份和 6 行的月份高度不一样：换页的时候平滑地变
     val fullH by animateDpAsState(WEEKDAY_HEIGHT + layout.rowHeight * layout.weeks.size, label = "calFull")
     val collapsedH by animateDpAsState(layout.rowHeight, label = "calCollapsed")
+
+    /**
+     * 切换视图的悬浮窗贴着的那一行（「详情条目」）：它的顶离页面顶多远、它多高，都是 px。
+     * 顶 = 年月那一行 + 星期标题（跟着收起进度变矮）+ 月历现在的高度。
+     * 这两个只在排版阶段读：月历收 / 展的时候这一行跟着上下挪，悬浮窗也跟着走，不用重组
+     */
+    val detailLineTop: () -> Int = {
+        with(density) {
+            val c = collapse.floatValue
+            val weekday = (WEEKDAY_HEIGHT.toPx() * (1f - c)).roundToInt()
+            val single = collapsedH.roundToPx()
+            val full = fullH.roundToPx()
+            HEADER_ROW_HEIGHT.roundToPx() + weekday + (single + (full - single) * (1f - c)).roundToInt()
+        }
+    }
+    val detailLineHeight: () -> Int = { detailTitleHeight }
 
     /** 从摊开到收成一行一共要走多远（px）：手指挪这么多，月历正好收完 */
     fun travelPx(): Float = with(density) { (fullH - collapsedH).toPx() }
@@ -703,13 +845,13 @@ fun CalendarScreen(
                             maxLines = 1,
                         )
                     }
-                    if (!simpleView) TextButton(
+                    TextButton(
                         onClick = { showOverview = true },
                         contentPadding = PaddingValues(horizontal = 6.dp),
                     ) {
-                        // 渐变画在这段文字自己的宽度上：四个字从紫过渡到琥珀
+                        // 渐变画在这段文字自己的宽度上：从紫过渡到琥珀
                         Text(
-                            "账目总览",
+                            if (mode == CalendarMode.EXPENSES) "报销总览" else "账目总览",
                             style = MaterialTheme.typography.labelLarge.copy(
                                 brush = Brush.horizontalGradient(OnePalette.colors.overviewEntry),
                             ),
@@ -757,7 +899,8 @@ fun CalendarScreen(
                 val pageMonth = monthOf(p)
                 MonthPage(
                     month = pageMonth,
-                    records = recordsByMonth[DateUtil.monthKey(pageMonth)] ?: emptyList(),
+                    // 相邻的月份也要按视图过滤：不然切了视图，格子里的条还是原来那几种
+                    records = (recordsByMonth[DateUtil.monthKey(pageMonth)] ?: emptyList()).filter { it.shownIn(mode) },
                     // 只有当前这一页有选中的日子；两边的是相邻月份，翻过去之前不高亮
                     selected = if (p == page) selected else null,
                     collapse = { collapse.floatValue },
@@ -768,15 +911,21 @@ fun CalendarScreen(
             // 「详情条目」的标题 + 列表：竖着拖是收起 / 复原（跟手），横着拖翻一页
             Column(modifier = Modifier.fillMaxWidth().weight(1f)) {
                 val dayList = entriesOn(selected)
-                Text(
-                    "${selected.monthNumber} 月 ${selected.dayOfMonth} 日 · 详情条目",
-                    style = MaterialTheme.typography.titleSmall,
-                    fontWeight = FontWeight.Bold,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(top = 10.dp, bottom = 6.dp)
-                        .axisDrag(onVertical, canStart, onStart, onDragEnd, { goTo(if (it) 1 else -1) }, onGestureEnd),
-                )
+                // 这一行多高记下来：切换视图的悬浮窗要和它对齐（见下面的 detailLine）
+                Row(
+                    Modifier.fillMaxWidth().onGloballyPositioned { detailTitleHeight = it.size.height },
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        "${DateUtil.day(selected)} · 详情条目",
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.Bold,
+                        modifier = Modifier
+                            .weight(1f)
+                            .padding(top = 10.dp, bottom = 6.dp)
+                            .axisDrag(onVertical, canStart, onStart, onDragEnd, { goTo(if (it) 1 else -1) }, onGestureEnd),
+                    )
+                }
                 if (dayList.isEmpty()) {
                     // 没有列表的时候这一块撑到底，把底部操作条压到最下面；在上面拖和在标题上拖一样
                     Box(
@@ -795,17 +944,18 @@ fun CalendarScreen(
                             // 整个月都是空的：说清楚为什么空、下一步去哪（成员只看得到与自己相关的账，新成员进来就是一片空白）
                             if (records.isEmpty()) {
                                 Text(
-                                    if (simpleView) {
-                                        "本月还没有待办。点下方「记待办」开始"
-                                    } else if (isAdmin) {
-                                        "本月还没有账目和待办。点下方「记一笔」或「记待办」开始"
-                                    } else {
-                                        "这个月还没有与你相关的账目。管理员登记与你相关的账单后会显示在这里；你也可以自己提交账单，审核通过后记入日历"
+                                    when (mode) {
+                                        CalendarMode.EXPENSES ->
+                                            if (isAdmin) "本月还没有报销和待办。点下方「报销费用」或「记待办」开始"
+                                            else "本月还没有报销和待办。提交报销并通过审核后会显示在这里，也可以先记一条待办"
+                                        else ->
+                                            if (isAdmin) "本月还没有账目和待办。点下方「记一笔」或「记待办」开始"
+                                            else "这个月还没有与你相关的账目。管理员登记与你相关的账单后会显示在这里；你也可以自己提交账单，审核通过后记入日历"
                                     },
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 )
-                                if (!isAdmin && !simpleView) {
+                                if (!isAdmin && mode == CalendarMode.BILLS) {
                                     TextButton(
                                         onClick = { onAddBill(selected) },
                                         contentPadding = PaddingValues(horizontal = 0.dp, vertical = 4.dp),
@@ -883,13 +1033,23 @@ fun CalendarScreen(
                                     } else null,
                                 )
                                 } else {
-                                    // 转账卡切换结算，还款卡切换还款；成员没有这个按钮
+                                    // 转账卡切换结算，还款卡切换还款；报销单（管理员、已通过）切换结算；成员没有这个按钮
+                                    val expense = item.record.isExpense
                                     RecordCard(
                                         item.record,
                                         repayment = item.repay,
+                                        showSubmitter = isAdmin,
                                         onClick = { onOpenRecord(item.record.id, kind, null) },
                                         onToggle = if (approved) {
-                                            { if (item.repay) toggleRepaid(listOf(item.record)) else toggleSettled(listOf(item.record)) }
+                                            {
+                                                if (item.repay) {
+                                                    toggleRepaid(listOf(item.record))
+                                                } else if (expense) {
+                                                    toggleExpenseSettled(item.record)
+                                                } else {
+                                                    toggleSettled(listOf(item.record))
+                                                }
+                                            }
                                         } else null,
                                     )
                                 }
@@ -925,23 +1085,514 @@ fun CalendarScreen(
                     Spacer(Modifier.width(6.dp))
                     Text("记待办")
                 }
-                // 简洁视图只有记待办，它自己占满一行
-                if (!simpleView) Button(
-                    onClick = { onAddBill(selected) },
-                    modifier = Modifier.weight(1f).height(48.dp),
-                    shape = RoundedCornerShape(24.dp),
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = OnePalette.colors.billFabContainer,
-                        contentColor = OnePalette.colors.billFabContent,
-                    ),
-                    contentPadding = PaddingValues(horizontal = 12.dp),
-                ) {
-                    Icon(Icons.Outlined.Add, contentDescription = null, modifier = Modifier.size(18.dp))
-                    Spacer(Modifier.width(6.dp))
-                    // 成员是提交给管理员审核，不叫「记一笔」
-                    Text(if (isAdmin) "记一笔" else "提交账单")
+                if (isAdmin) {
+                    // 管理员照旧：报销视图里是「报销费用」，账目视图里是「记一笔」
+                    Button(
+                        onClick = { if (mode == CalendarMode.EXPENSES) onAddExpense(selected) else onAddBill(selected) },
+                        modifier = Modifier.weight(1f).height(48.dp),
+                        shape = RoundedCornerShape(24.dp),
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = OnePalette.colors.billFabContainer,
+                            contentColor = OnePalette.colors.billFabContent,
+                        ),
+                        contentPadding = PaddingValues(horizontal = 12.dp),
+                    ) {
+                        // 报销是带单子的，用票据图标
+                        Icon(
+                            if (mode == CalendarMode.EXPENSES) Icons.Outlined.ReceiptLong else Icons.Outlined.Add,
+                            contentDescription = null,
+                            modifier = Modifier.size(18.dp),
+                        )
+                        Spacer(Modifier.width(6.dp))
+                        Text(if (mode == CalendarMode.EXPENSES) "报销费用" else "记一笔")
+                    }
+                } else {
+                    // 成员：提交的入口不跟着日历的视图走（和审核页一样，账单、报销单不分家），见 MemberSubmitEntry
+                    Box(Modifier.weight(1f)) {
+                        MemberSubmitEntry(
+                            hasBillView = hasBillView,
+                            onBill = { onAddBill(selected) },
+                            onExpense = { onAddExpense(selected) },
+                        )
+                    }
                 }
             }
+        }
+
+        // 切换视图的悬浮窗（见 ViewSwitchFloating）。只有能用账目视图的账号才有，假界面里没有
+        if (onToggleView != null) {
+            // 展开着的时候点哪儿都先收回去（这一下不给下面的月历和列表）；底下的内容淡淡地压暗一点，面板像是浮在上面
+            if (viewSwitchOpen) {
+                val dim by animateFloatAsState(0.07f, tween(160), label = "dim")
+                Box(
+                    Modifier
+                        .fillMaxSize()
+                        .background(Color.Black.copy(alpha = dim))
+                        .pointerInput(Unit) { detectTapGestures { viewSwitchOpen = false } },
+                )
+            }
+            ViewSwitchFloating(
+                expenseView = mode == CalendarMode.EXPENSES,
+                expanded = viewSwitchOpen,
+                onOpen = { viewSwitchOpen = true },
+                onClose = { viewSwitchOpen = false },
+                onSwitch = {
+                    viewSwitchOpen = false
+                    onToggleView()
+                },
+                lineTop = detailLineTop,
+                lineHeight = detailLineHeight,
+            )
+        }
+    }
+}
+
+/**
+ * 成员日历底部的提交入口（管理员不走这里，管理员的按钮照旧）。提交什么不跟着日历的视图走，
+ * 和审核页一样账单、报销单不分家：
+ * - 两种视图都有的成员：「提一笔」，点一下在按钮上方展开两个选项——「账目审核」进账单表单、「报销审核」进报销表单
+ * - 只有报销视图的成员：提不了账单，这个按钮直接就是「报销审核」，点进去就是报销表单
+ */
+@Composable
+private fun MemberSubmitEntry(hasBillView: Boolean, onBill: () -> Unit, onExpense: () -> Unit) {
+    if (!hasBillView) {
+        Button(
+            onClick = onExpense,
+            modifier = Modifier.fillMaxWidth().height(48.dp),
+            shape = RoundedCornerShape(24.dp),
+            colors = ButtonDefaults.buttonColors(
+                containerColor = OnePalette.colors.billFabContainer,
+                contentColor = OnePalette.colors.billFabContent,
+            ),
+            contentPadding = PaddingValues(horizontal = 12.dp),
+        ) {
+            Icon(Icons.Outlined.ReceiptLong, contentDescription = null, modifier = Modifier.size(18.dp))
+            Spacer(Modifier.width(6.dp))
+            Text("报销审核")
+        }
+        return
+    }
+    var open by remember { mutableStateOf(false) }
+    Box {
+        Button(
+            onClick = { open = true },
+            modifier = Modifier.fillMaxWidth().height(48.dp),
+            shape = RoundedCornerShape(24.dp),
+            colors = ButtonDefaults.buttonColors(
+                containerColor = OnePalette.colors.billFabContainer,
+                contentColor = OnePalette.colors.billFabContent,
+            ),
+            contentPadding = PaddingValues(horizontal = 12.dp),
+        ) {
+            Icon(Icons.Outlined.Add, contentDescription = null, modifier = Modifier.size(18.dp))
+            Spacer(Modifier.width(6.dp))
+            Text("提一笔")
+        }
+        // 菜单贴着按钮往上弹：两个选项，点了哪个进哪个表单
+        DropdownMenu(expanded = open, onDismissRequest = { open = false }, shape = RoundedCornerShape(18.dp)) {
+            DropdownMenuItem(
+                text = { Text("账目审核") },
+                leadingIcon = { Icon(Icons.Outlined.AccountBalanceWallet, contentDescription = null) },
+                onClick = { open = false; onBill() },
+            )
+            DropdownMenuItem(
+                text = { Text("报销审核") },
+                leadingIcon = { Icon(Icons.Outlined.ReceiptLong, contentDescription = null) },
+                onClick = { open = false; onExpense() },
+            )
+        }
+    }
+}
+
+/**
+ * 日历页上切换视图的悬浮窗（只在这页上有，见 CalendarScreen 的 onToggleView）。
+ * 平时是一个能拖着走的圆泡，松手贴到近的那条屏幕边；没拖过的话停在「详情条目」那一行的右边，那一行随月历收起 / 展开上下挪时它跟着走。
+ * 点一下，朝屏幕里面冒出一块面板（见 [ViewPanel]）：里面「报销视图 / 账目视图」各一行，点另一种才切过去，
+ * 点现在这种、点别处、按返回都只是收回去
+ *
+ * @param lineTop 「详情条目」那一行的顶离页面顶多远（px），到排版阶段才读
+ * @param lineHeight 那一行的高度（px），还没排出来之前是 0
+ */
+@Composable
+private fun ViewSwitchFloating(
+    expenseView: Boolean,
+    expanded: Boolean,
+    onOpen: () -> Unit,
+    onClose: () -> Unit,
+    onSwitch: () -> Unit,
+    lineTop: () -> Int,
+    lineHeight: () -> Int,
+) {
+    // 展开着的时候按返回只是收回去（排在月历收起那个返回处理的后面：后注册的先响应）
+    BackHandler(enabled = expanded, onBack = onClose)
+    val scope = rememberCoroutineScope()
+    val density = LocalDensity.current
+    val touchPx = with(density) { VIEW_SWITCH_TOUCH_SIZE.roundToPx() }
+    val bubblePx = with(density) { VIEW_SWITCH_BUBBLE_SIZE.roundToPx() }
+    val gapPx = with(density) { VIEW_SWITCH_GAP.roundToPx() }
+    val edgePx = with(density) { VIEW_SWITCH_EDGE.roundToPx() }
+    val panelW = with(density) { VIEW_SWITCH_PANEL_WIDTH.roundToPx() }
+    val panelH = with(density) { VIEW_SWITCH_PANEL_HEIGHT.roundToPx() }
+    // 这一块（整个日历页）和圆泡上一次放的地方，都是 px
+    val area = remember { IntArray(2) }
+    val placed = remember { FloatArray(2) }
+    // 圆泡左上角：拖过之后记在这儿。还没拖过时是 NaN，这时按默认的地方放（见下面 placement）
+    val x = remember { mutableFloatStateOf(Float.NaN) }
+    val y = remember { mutableFloatStateOf(Float.NaN) }
+    var dragging by remember { mutableStateOf(false) }
+    // 面板从圆泡那一头长出来：圆泡在右半边时面板朝左
+    var panelLeft by remember { mutableStateOf(true) }
+
+    /** 松手：贴到近的那条边上（横向吸过去，竖向留在松手的高度） */
+    fun settle() {
+        val (w, h) = area
+        val targetX = if (placed[0] + touchPx / 2f < w / 2f) 0f else (w - touchPx).toFloat()
+        val targetY = y.floatValue.coerceIn(0f, (h - touchPx).toFloat())
+        ViewSwitchAnchor.atRight = targetX > 0f
+        ViewSwitchAnchor.yFraction = targetY / h.coerceAtLeast(1)
+        val snap = spring<Float>(dampingRatio = 0.8f, stiffness = Spring.StiffnessMediumLow)
+        scope.launch { animate(x.floatValue, targetX, animationSpec = snap) { value, _ -> x.floatValue = value } }
+        scope.launch { animate(y.floatValue, targetY, animationSpec = snap) { value, _ -> y.floatValue = value } }
+    }
+
+    Layout(
+        content = {
+            AnimatedVisibility(
+                visible = expanded,
+                // 收着的时候这一块压根不参与测量，所以靠 layoutId 认，不靠顺序（记号要打在这层上：它里面的内容不是这里的直接子节点）
+                modifier = Modifier.layoutId(PANEL_ID),
+                enter = fadeIn(tween(150)) + scaleIn(
+                    spring(dampingRatio = Spring.DampingRatioMediumBouncy, stiffness = Spring.StiffnessMediumLow),
+                    initialScale = 0.8f,
+                    transformOrigin = if (panelLeft) TransformOrigin(1f, 0.5f) else TransformOrigin(0f, 0.5f),
+                ),
+                exit = fadeOut(tween(110)) + scaleOut(
+                    tween(110),
+                    targetScale = 0.8f,
+                    transformOrigin = if (panelLeft) TransformOrigin(1f, 0.5f) else TransformOrigin(0f, 0.5f),
+                ),
+            ) {
+                ViewPanel(expenseView, onSwitch, onClose)
+            }
+            ViewBubble(
+                dragging = dragging,
+                expanded = expanded,
+                onTap = {
+                    if (expanded) {
+                        onClose()
+                    } else {
+                        panelLeft = placed[0] + touchPx / 2f >= area[0] / 2f
+                        onOpen()
+                    }
+                },
+                onDragStart = {
+                    dragging = true
+                    // 从它现在显示的地方开始跟手
+                    x.floatValue = placed[0]
+                    y.floatValue = placed[1]
+                    onClose()
+                },
+                onDrag = { dx, dy ->
+                    // 这一块自己是跟着手指挪的：每一段位移直接累加上去，夹在这一页的范围内
+                    x.floatValue = (x.floatValue + dx).coerceIn(0f, (area[0] - touchPx).toFloat())
+                    y.floatValue = (y.floatValue + dy).coerceIn(0f, (area[1] - touchPx).toFloat())
+                },
+                onDragEnd = {
+                    dragging = false
+                    settle()
+                },
+                modifier = Modifier.layoutId(BUBBLE_ID),
+            )
+        },
+        // 铺满整个日历页，圆泡和面板在上面按位置放。这一层自己没有点按处理，空着的地方不挡下面的东西
+        modifier = Modifier.fillMaxSize(),
+    ) { measurables, constraints ->
+        val w = constraints.maxWidth
+        val h = constraints.maxHeight
+        area[0] = w
+        area[1] = h
+        // 这一层自己铺满整页，传下来的约束是「多大都要占满」的，不能原样拿去量面板（会撑满一页）；面板的大小是定死的，按它量
+        val bubble = measurables.first { it.layoutId == BUBBLE_ID }.measure(Constraints.fixed(touchPx, touchPx))
+        val panel = measurables.firstOrNull { it.layoutId == PANEL_ID }?.measure(Constraints.fixed(panelW, panelH))
+        layout(w, h) {
+            var bx = x.floatValue
+            var by = y.floatValue
+            if (bx.isNaN() || by.isNaN()) {
+                // 没拖过：这个进程里之前停过就回到那儿，不然贴着右边缘、和那一行对齐（那一行还没排出来时先按圆泡的高度算）
+                if (ViewSwitchAnchor.yFraction.isFinite()) {
+                    bx = if (ViewSwitchAnchor.atRight) (w - touchPx).toFloat() else 0f
+                    by = ViewSwitchAnchor.yFraction * h
+                } else {
+                    val line = lineHeight().takeIf { it > 0 } ?: bubblePx
+                    bx = (w - touchPx).toFloat()
+                    by = lineTop() + (line - touchPx) / 2f
+                }
+            }
+            bx = bx.coerceIn(0f, (w - touchPx).toFloat())
+            by = by.coerceIn(0f, (h - touchPx).toFloat())
+            placed[0] = bx
+            placed[1] = by
+            bubble.place(bx.roundToInt(), by.roundToInt())
+            panel?.let {
+                // 面板在圆泡旁边、竖向居中，不出这一页
+                val bubbleMidX = bx + touchPx / 2f
+                val bubbleMidY = by + touchPx / 2f
+                val px = if (panelLeft) bubbleMidX - bubblePx / 2f - gapPx - it.width else bubbleMidX + bubblePx / 2f + gapPx
+                val py = bubbleMidY - it.height / 2f
+                it.place(
+                    px.roundToInt().coerceIn(edgePx, (w - it.width - edgePx).coerceAtLeast(edgePx)),
+                    py.roundToInt().coerceIn(edgePx, (h - it.height - edgePx).coerceAtLeast(edgePx)),
+                )
+            }
+        }
+    }
+}
+
+/** ViewSwitchFloating 里两块的记号（见那里的 layoutId） */
+private const val BUBBLE_ID = "bubble"
+private const val PANEL_ID = "panel"
+
+/**
+ * 圆泡：半透明的玻璃——斜向的渐变（青 → 蓝 → 紫），越往下越透，一圈细细的亮边（见 [glass]）。
+ * 拖着的时候放大一点，展开着的时候也放大一点。
+ * 点按交给 clickable（有无障碍的点击、也有按下去的水波）；拖动自己认：按着挪过系统认的拖动门槛才算拖，
+ * 拖动时每一段位移都交给 onDrag，抬手那一下不消费
+ */
+@Composable
+private fun ViewBubble(
+    dragging: Boolean,
+    expanded: Boolean,
+    onTap: () -> Unit,
+    onDragStart: () -> Unit,
+    onDrag: (Float, Float) -> Unit,
+    onDragEnd: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val scheme = MaterialTheme.colorScheme
+    val dark = scheme.surface.luminance() < 0.5f
+    // 渐变：青 → 蓝 → 紫，斜着过渡，越往下越透。三段都取亮档的饱和色、中间单独给一个蓝：
+    // 只拿青和紫两头去混，中间会混成一团灰蓝，隔着半透明的底看着还是一整块青色（用户嫌渐变不明显）。
+    // 紫就是这一页待办用的那个紫；顶上「账目总览」那几个字的渐变也是从它出发的
+    val purple = OnePalette.colors.todo
+    val glassColors = if (dark) {
+        listOf(
+            Color(0xFF7FE9DC).copy(alpha = 0.68f),
+            Color(0xFF64B5F6).copy(alpha = 0.62f),
+            purple.copy(alpha = 0.58f),
+        )
+    } else {
+        // 浅色下页面几乎是白的，得实一些颜色才压得住
+        listOf(
+            Color(0xFF7FE9DC).copy(alpha = 0.8f),
+            Color(0xFF64B5F6).copy(alpha = 0.74f),
+            purple.copy(alpha = 0.7f),
+        )
+    }
+    // 底子是半透明的，不能用「主题色上面配的那个深色 / 浅色」：照页面自己的文字色走，深色下浅字、浅色下深字，两头都看得清
+    val iconTint = scheme.onSurface
+    val scale by animateFloatAsState(
+        when {
+            dragging -> 1.14f
+            expanded -> 1.08f
+            else -> 1f
+        },
+        animationSpec = spring(dampingRatio = Spring.DampingRatioMediumBouncy, stiffness = Spring.StiffnessMedium),
+        label = "bubbleScale",
+    )
+    val currentOnTap by rememberUpdatedState(onTap)
+    val currentOnDragStart by rememberUpdatedState(onDragStart)
+    val currentOnDrag by rememberUpdatedState(onDrag)
+    val currentOnDragEnd by rememberUpdatedState(onDragEnd)
+    Box(
+        modifier
+            .size(VIEW_SWITCH_TOUCH_SIZE)
+            // 贴着屏幕边的时候，靠边的那一半正压在系统的返回手势区上：不让系统抢，不然从那儿开始拖圆泡一动不动、反而返回了
+            .excludeSystemGestures()
+            .pointerInput(Unit) {
+                val slop = viewConfiguration.touchSlop
+                awaitEachGesture {
+                    val down = awaitFirstDown(requireUnconsumed = false)
+                    var dx = 0f
+                    var dy = 0f
+                    var isDrag = false
+                    while (true) {
+                        val event = awaitPointerEvent()
+                        val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                        val delta = change.positionChange()
+                        // 这一块自己是跟着手指挪的，所以用一段段的位移累加
+                        dx += delta.x
+                        dy += delta.y
+                        if (!isDrag && (abs(dx) >= slop || abs(dy) >= slop)) {
+                            isDrag = true
+                            currentOnDragStart()
+                        }
+                        if (isDrag && change.pressed) {
+                            change.consume()
+                            currentOnDrag(delta.x, delta.y)
+                        }
+                        // 抬手那一下不消费
+                        if (!change.pressed) break
+                    }
+                    if (isDrag) currentOnDragEnd()
+                }
+            },
+        contentAlignment = Alignment.Center,
+    ) {
+        Box(
+            Modifier
+                .size(VIEW_SWITCH_BUBBLE_SIZE)
+                .graphicsLayer {
+                    scaleX = scale
+                    scaleY = scale
+                }
+                // 圆泡的投影自己画（见 halo），不用系统的
+                .halo(9.dp)
+                .glass(CircleShape, glassColors, rim = if (dark) Color.White.copy(alpha = 0.28f) else Color.White.copy(alpha = 0.5f), shadow = 0.dp)
+                .clickable(onClick = currentOnTap)
+                .semantics { contentDescription = "切换视图" },
+            contentAlignment = Alignment.Center,
+        ) {
+            Icon(
+                Icons.Outlined.SwapHoriz,
+                contentDescription = null,
+                modifier = Modifier.size(22.dp),
+                tint = iconTint,
+            )
+        }
+    }
+}
+
+/**
+ * 切换视图的圆泡和面板共用的一套质感：斜向的半透明渐变底 + 一圈细细的亮边
+ * （颜色都取自页面：主题色和卡片色，见 ViewBubble / ViewPanel）。
+ * shadow 是系统的投影：面板的底比较实，用它没事；圆泡太透，系统的投影隔着底能看出多边形的轮廓，
+ * 所以圆泡传 0、另用 [halo] 自己画。另外别为它开离屏合成：投影会被裁成节点那一块方块，浅色下四四方方的灰边很明显
+ */
+private fun Modifier.glass(
+    shape: Shape,
+    colors: List<Color>,
+    rim: Color,
+    shadow: Dp,
+): Modifier = this
+    .shadow(shadow, shape, clip = false)
+    .background(Brush.linearGradient(colors), shape)
+    .border(1.dp, rim, shape)
+    .clip(shape)
+
+/**
+ * 圆泡的投影：一圈由深到透明的径向渐变，画在圆泡底下。
+ * 不用系统的投影——系统的投影是一小块一小块的多边形拼出来的，隔着半透明的底能看出轮廓（圆泡右下方浮出一块发亮的八边形）；
+ * 这一层隔着底只是均匀地暗一点，看不出形状。要和圆泡画在同一个节点上，放大时才跟着一起放大
+ */
+private fun Modifier.halo(shadow: Dp): Modifier = drawBehind {
+    val r = size.minDimension / 2f
+    val reach = shadow.toPx() * 1.8f
+    val c = center + Offset(0f, shadow.toPx() * 0.4f)
+    val radius = r + reach
+    drawCircle(
+        Brush.radialGradient(
+            colorStops = arrayOf(
+                0f to Color.Black.copy(alpha = 0.3f),
+                0.55f to Color.Black.copy(alpha = 0.18f),
+                1f to Color.Black.copy(alpha = 0f),
+            ),
+            center = c,
+            radius = radius,
+        ),
+        radius = radius,
+        center = c,
+    )
+}
+
+/**
+ * 展开的面板：圆角矩形，和圆泡同一套半透明的玻璃底（顶上带一点主题色，往下淡回页面的卡片色），一圈亮边。
+ * 里面「报销视图 / 账目视图」各一行，样子照「我」页的行：图标块 + 名字。
+ * 现在用的那行底下有一层半透明的主题色（换视图时它从一行滑到另一行）、右边一个勾
+ */
+@Composable
+private fun ViewPanel(expenseView: Boolean, onSwitch: () -> Unit, onClose: () -> Unit) {
+    val scheme = MaterialTheme.colorScheme
+    val dark = scheme.surface.luminance() < 0.5f
+    val shape = RoundedCornerShape(VIEW_PANEL_RADIUS)
+    val card = if (dark) scheme.surfaceContainerHighest else scheme.surfaceContainerHigh
+    val panelColors = listOf(
+        // 深色下压在卡片上要分得开，比菜单再亮一档；浅色下和菜单一样
+        lerp(card, scheme.primary, if (dark) 0.12f else 0.07f).copy(alpha = if (dark) 0.96f else 0.97f),
+        (if (dark) scheme.surfaceContainerHigh else scheme.surfaceContainer).copy(alpha = if (dark) 0.9f else 0.93f),
+    )
+    val highlight = Brush.linearGradient(
+        listOf(scheme.primary.copy(alpha = if (dark) 0.34f else 0.24f), scheme.primary.copy(alpha = if (dark) 0.12f else 0.08f)),
+    )
+    Column(
+        Modifier
+            .size(VIEW_SWITCH_PANEL_WIDTH, VIEW_SWITCH_PANEL_HEIGHT)
+            .glass(
+                shape,
+                panelColors,
+                rim = if (dark) Color.White.copy(alpha = 0.1f) else Color.White.copy(alpha = 0.75f),
+                shadow = 14.dp,
+            )
+            .padding(VIEW_PANEL_PADDING),
+    ) {
+        Box {
+            val highlightTop by animateDpAsState(
+                if (expenseView) 0.dp else VIEW_OPTION_HEIGHT,
+                animationSpec = spring(dampingRatio = Spring.DampingRatioMediumBouncy, stiffness = Spring.StiffnessMediumLow),
+                label = "highlight",
+            )
+            // 现在用的那行底下的底色：半透明的主题色，圆角和面板的那一圈对得上
+            Box(
+                Modifier
+                    .offset(y = highlightTop)
+                    .fillMaxWidth()
+                    .height(VIEW_OPTION_HEIGHT)
+                    .background(highlight, RoundedCornerShape(VIEW_OPTION_RADIUS)),
+            )
+            Column {
+                ViewOption("报销视图", Icons.Outlined.ReceiptLong, current = expenseView) {
+                    if (expenseView) onClose() else onSwitch()
+                }
+                ViewOption("账目视图", Icons.Outlined.AccountBalanceWallet, current = !expenseView) {
+                    if (expenseView) onSwitch() else onClose()
+                }
+            }
+        }
+    }
+}
+
+/** 面板里的一种视图：一行，样子照「我」页的行（图标块 + 名字）；现在用的那行右边一个勾弹出来 */
+@Composable
+private fun ViewOption(label: String, icon: ImageVector, current: Boolean, onClick: () -> Unit) {
+    val scheme = MaterialTheme.colorScheme
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .height(VIEW_OPTION_HEIGHT)
+            .clip(RoundedCornerShape(VIEW_OPTION_RADIUS))
+            .clickable(onClick = onClick)
+            .padding(horizontal = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        Box(
+            Modifier
+                .size(36.dp)
+                .background(scheme.primaryContainer, RoundedCornerShape(10.dp)),
+            contentAlignment = Alignment.Center,
+        ) {
+            Icon(icon, contentDescription = null, modifier = Modifier.size(20.dp), tint = scheme.primary)
+        }
+        Text(
+            label,
+            style = MaterialTheme.typography.bodyLarge,
+            color = scheme.onSurface,
+            modifier = Modifier.weight(1f),
+        )
+        AnimatedVisibility(
+            visible = current,
+            enter = scaleIn(spring(dampingRatio = Spring.DampingRatioMediumBouncy, stiffness = Spring.StiffnessMedium)) + fadeIn(),
+        ) {
+            Icon(Icons.Outlined.Check, contentDescription = "当前用的", modifier = Modifier.size(20.dp), tint = scheme.primary)
         }
     }
 }
@@ -975,10 +1626,11 @@ private class WeekEvent(
     /** 这一条里的账单：同一天、同一个关联人的合成了一条（金额相加）；其余都是只有自己 */
     val records: List<RecordView> = listOf(record),
 ) {
-    val isBill = record.type == "BILL"
+    /** 条上显示金额的两种（账单、报销单）；待办的条上显示名称、带时钟图标 */
+    val isBill: Boolean = record.type != "TODO"
     /** 条上显示的金额：合并的几笔相加 */
     val total: Double get() = records.sumOf { it.amount }
-    /** 这一条里的账单是不是都完成了：转账日看结算、还款日看还款 */
+    /** 这一条里的记录是不是都完成了：转账日看结算、还款日看还款（报销单只有结算） */
     val allDone: Boolean get() = records.all { if (repay) it.repayment == "REPAID" else it.settlement == "SETTLED" }
     val isSpan = record.endAt != null
     /** 待办的这一次已经完成：横条变淡 */
@@ -988,8 +1640,9 @@ private class WeekEvent(
 /**
  * 周行排布：每条事件放进它覆盖的日子里第一个空着的行，
  * 所以任何一天的事件都是从第一行起紧挨着往下排，中间不会留空行。
- * 账单在转账日与还款日各占一条（同一天合并为一条）；默认账单在上、待办紧挨其下；
- * 账单多到把跨天条压到最后一行（maxLanes）时，跨天条改放第一行。
+ * 账单在转账日与还款日各占一条（同一天合并为一条）；没完成的（未结算 / 未还款 / 报销单待结算）排在每天最上面，
+ * 其次是跨天待办，再是已经完成的，最后是普通待办；
+ * 没完成的账单多到把跨天条压到最后一行（maxLanes）时，跨天条改放第一行
  */
 private fun layoutWeek(
     week: List<LocalDate?>,
@@ -1006,8 +1659,15 @@ private fun layoutWeek(
     val spans = mutableListOf<WeekEvent>()
     val singles = mutableListOf<WeekEvent>()
     for (r in records) {
-        if (r.type == "BILL") {
+        if (r.type == "BILL" || r.isExpense) {
             val occurDate = r.occurAt?.take(10)?.let { LocalDate.parse(it) } ?: continue
+            // 报销单只有报销日期一个条目，同一天的也不和别的合并（下面按 id 分组）
+            if (r.isExpense) {
+                if (occurDate in firstDate..lastDate) {
+                    bills.add(WeekEvent(r, (occurDate.toEpochDays() - base).toInt(), (occurDate.toEpochDays() - base).toInt(), true, true))
+                }
+                continue
+            }
             val repayDate = r.repayAt?.take(10)?.let { LocalDate.parse(it) }
             if (occurDate in firstDate..lastDate) {
                 val idx = (occurDate.toEpochDays() - base).toInt()
@@ -1035,9 +1695,11 @@ private fun layoutWeek(
             else -> singles.add(ev)
         }
     }
-    // 同一天、同一个关联人的账单合成一条（金额相加）：转账的和还款的各合各的
+    // 同一天、同一个关联人的账单合成一条（金额相加）：转账的和还款的各合各的；报销单各是各的
     val mergedBills = bills
-        .groupBy { Triple(it.startIdx, it.repay, it.record.personName) }
+        .groupBy {
+            Triple(it.startIdx, it.repay, if (it.record.isExpense) "#${it.record.id}" else it.record.personName)
+        }
         .values
         .map { group ->
             val head = group.first()
@@ -1071,8 +1733,11 @@ private fun layoutWeek(
         return laneOf
     }
 
-    var placed = pack(mergedBills + spans + singles)
-    if (spans.any { placed.getValue(it) >= maxLanes - 1 }) placed = pack(spans + mergedBills + singles)
+    // 没完成的排最上面（两种视图都一样：账单看结算 / 还款，报销单看结算）；成员端拿不到状态，账单条全算没完成的，
+    // 本来就都在待办上面，顺序不变
+    val (open, done) = mergedBills.partition { !it.allDone }
+    var placed = pack(open + spans + done + singles)
+    if (spans.any { placed.getValue(it) >= maxLanes - 1 }) placed = pack(spans + open + done + singles)
     return placed.entries.map { it.key to it.value }
 }
 

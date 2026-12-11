@@ -1,5 +1,6 @@
 package com.lensen.one.server.dto
 
+import com.fasterxml.jackson.annotation.JsonInclude
 import jakarta.validation.constraints.DecimalMax
 import jakarta.validation.constraints.DecimalMin
 import jakarta.validation.constraints.Digits
@@ -42,12 +43,20 @@ data class RefreshRequest(
 /**
  * 顺着长连接推给 App 的一条通知；conversationId 非空时点通知直接进到那个会话。
  * type=records 是「账单 / 待办有变动」的信号：App 只重新拉数据，不弹系统通知。
+ * 为空的字段不发（Jackson 默认会写成 "me":null）：App 那边的 me 是个布尔，带 null 过去它解析不了、整条通知就丢了
  */
+@JsonInclude(JsonInclude.Include.NON_NULL)
 data class PushNotice(
     val title: String,
     val content: String,
     val conversationId: String? = null,
     val type: String = TYPE_MESSAGE,
+    /**
+     * true = 这个账号的「我是谁」在服务端变了（管理员给 TA 打开 / 关掉了账目视图），
+     * App 要重新取一次 /api/auth/me。只在 type=records 的信号里出现：旧版 App 不认得这个字段，会忽略它，
+     * 只当「数据变了」重新拉一遍，不会弹出一条空的通知
+     */
+    val me: Boolean? = null,
 ) {
     companion object {
         const val TYPE_MESSAGE = "message"
@@ -73,9 +82,19 @@ data class MemberInfo(
     val joinCode: String?,
     /** 账号对应的账目人物（账目总览按它认出自己的账）；没有账过的账号为空 */
     val personId: Long? = null,
-    /** 简洁视图：App 据此隐去记账、审核相关的部分 */
-    val simpleView: Boolean = false,
+    /**
+     * 报销视图（字段名沿用刚上线时的「简洁视图」）：true = 这个账号只有待办 + 报销。
+     * 新账号默认是 true；成员要管理员在用户管理里给 TA 打开账目视图才是 false。对管理员不起作用（两种视图都有）
+     */
+    val simpleView: Boolean = true,
+    /** 这个账号在 App 的设置里打开了内置的长连接推送：推送只走长连接，不走阿里云。默认关着 */
+    val pushSse: Boolean = false,
+    /** 服务器有没有开阿里云推送这一路（配置了才会是 true）。App 按它决定能不能用阿里云推送，没开就用自己的长连接 */
+    val emasPush: Boolean = false,
 )
+
+/** 「我 → 通知与推送」里开 / 关内置的长连接推送 */
+data class PushSseBody(val sse: Boolean)
 
 // ---------- 预设 ----------
 
@@ -94,9 +113,13 @@ data class UploadView(val path: String, val mime: String)
 // ---------- 账目 ----------
 
 data class RecordRequest(
-    /** BILL=账单（渠道+金额+转账时间，截图选填，提交审核，人物自动取提交人账号；管理员带关联人+转账/还款时间可直接添加） TODO=名称+描述+日期（仅自己可见） */
+    /**
+     * BILL=账单（渠道+金额+转账时间，截图选填，提交审核，人物自动取提交人账号；管理员带关联人+转账/还款时间可直接添加）
+     * TODO=名称+描述+日期（仅自己可见）
+     * EXPENSE=报销单（报销事由 title + 金额 + 日期 occurAt，材料选填，提交审核，通过后待结算；人物不适用）
+     */
     val type: String = "BILL",
-    /** TODO 名称 */
+    /** TODO 名称 / 报销单的报销事由 */
     @field:Size(max = 120) val title: String? = null,
     val channelId: Long? = null,
     /** 管理员直接添加时关联的账号 */
@@ -122,8 +145,10 @@ data class RecordRequest(
     /** 未来账的提醒时间；不填则默认为发生时间 */
     @field:Future(message = "提醒时间必须是未来时间")
     val remindAt: LocalDateTime? = null,
-    /** 转账截图（选填） */
+    /** 第一张材料（选填，上传后的路径）。旧版 App 只传这一张；新版 App 传下面的 imagePaths */
     val imagePath: String? = null,
+    /** 全部材料（选填）：新版 App 传这一份，传了就以它为准；最多 9 张 */
+    val imagePaths: List<String>? = null,
     /** TODO 的事项内容（账单不再使用备注） */
     @field:Size(max = 255) val remark: String? = null,
     /** 备注（选填） */
@@ -135,14 +160,15 @@ data class RecordRequest(
 data class ApproveRequest(
     /** 转账时间：不填则沿用提交时的值，都没有则取当前时刻 */
     val occurAt: LocalDateTime? = null,
-    /** 还款时间：管理员审批时填写 */
-    @field:NotNull val repayAt: LocalDateTime,
+    /** 还款时间：账单审批时填写；报销单不使用 */
+    val repayAt: LocalDateTime? = null,
     /** 单独设置的还款提醒时间（选填）：到还款时间本来就会提醒一次，填了就在这个时间另外再提醒一次 */
     @field:Future(message = "提醒时间必须是未来时间")
     val repayRemindAt: LocalDateTime? = null,
     /** 不填则沿用提交时绑定的账号 */
     val personId: Long? = null,
-    @field:NotNull val channelId: Long,
+    /** 账单审批时填写；报销单不使用 */
+    val channelId: Long? = null,
     @field:Digits(integer = 10, fraction = 2, message = "金额最多 10 位整数、2 位小数")
     @field:DecimalMin(value = "0.01", message = "金额必须大于 0")
     val amount: BigDecimal? = null,
@@ -171,9 +197,11 @@ data class RecordUpdateRequest(
     val settlement: String? = null,
     /** REPAID / UNPAID（还款日条目）。新版 App 改结算状态时会把 repayment 原样带上，两个状态才各管各的 */
     val repayment: String? = null,
-    /** 新材料（先走 /api/uploads 拿到存储路径）；不能与 removeImage 同时提交 */
+    /** 换材料（旧版 App 用的）：换成这一张；不能与 removeImage 同时提交 */
     val imagePath: String? = null,
     val removeImage: Boolean = false,
+    /** 改材料（新版 App 用的）：传改完之后的整份清单（全删掉就传空清单），不传 = 不动 */
+    val imagePaths: List<String>? = null,
     /** 改关联人：挂到这个账号的人物下（带下面的 personName 时以账号为准）。改的是这个人物名下的所有账单，见 RecordService.changePerson */
     val relatedMemberId: Long? = null,
     /** 改关联人：手写姓名，挂到同名人物下（没有则新建） */
@@ -212,10 +240,19 @@ data class RecordView(
     /** 收款方（手输）；没填为 null */
     val payee: String? = null,
     val rejectReason: String?,
+    /** 第一张材料；没有材料为 null（旧版 App 只认这个字段） */
     val imagePath: String?,
+    /** 全部材料（按顺序）；没有材料为空 */
+    val imagePaths: List<String> = emptyList(),
     val submittedByMemberId: Long,
     val submittedByName: String,
+    /** 提交人的真名备注。只有管理员的响应里有值 */
+    val submittedByRealName: String? = null,
+    /** 关联人账号的真名备注。只有管理员的响应里有值 */
+    val personRealName: String? = null,
     val approvedByName: String?,
+    /** 审批人的真名备注。只有管理员的响应里有值 */
+    val approvedByRealName: String? = null,
     val createdAt: LocalDateTime,
     /** 待办重复规则：NONE / DAILY / WEEKLY / MONTHLY / YEARLY（账单恒为 NONE） */
     val repeat: String = "NONE",
@@ -263,8 +300,15 @@ data class MemberBrief(
     val username: String,
     val displayName: String,
     val role: String,
-    /** 简洁视图（管理员按人指定） */
-    val simpleView: Boolean = false,
+    /** 报销视图（新账号默认是）；false = 管理员给 TA 打开过账目视图。字段名沿用「简洁视图」 */
+    val simpleView: Boolean = true,
+    /** 名称备注（界面上叫「备注名称」）。这个接口只有管理员能调 */
+    val realName: String? = null,
+)
+
+data class RealNameBody(
+    /** 空串 = 清掉备注 */
+    @field:Size(max = 64) val realName: String = "",
 )
 
 /** 关联人预选名单里的一项：账号人物带 memberId（客户端按它对上账号），手写的没有 */
@@ -329,8 +373,45 @@ data class RoleBody(
     val role: String,
 )
 
-/** 开 / 关简洁视图 */
+/** 给成员开 / 关账目视图（字段名沿用 simpleView）：true = 报销视图（账目视图关着），false = 账目视图已打开 */
 data class SimpleViewBody(val simpleView: Boolean)
+
+// ---------- 使用反馈 ----------
+
+/** 提交一条使用反馈 */
+data class FeedbackBody(
+    @field:Size(max = 1000, message = "反馈最多 1000 字")
+    val content: String,
+)
+
+/** 一条使用反馈 */
+data class FeedbackView(
+    val id: Long,
+    val memberId: Long,
+    /** 提交人的昵称 */
+    val memberName: String,
+    /** 提交人的名称备注。只有管理员的响应里有值 */
+    val memberRealName: String? = null,
+    val content: String,
+    val createdAt: LocalDateTime,
+)
+
+/** 还没看过的反馈有几条（管理员「我」上的红点） */
+data class FeedbackUnread(val count: Int)
+
+/** 看过了：maxId = 这次看到过的最后一条反馈的 id（列表里最大的那个），比它新的才算没看过 */
+data class FeedbackSeenBody(val maxId: Long)
+
+/** 把一个用户 ID 加进保护名单 */
+data class ChatIdBody(val chatId: String)
+
+/** 用户 ID 保护名单里的一项 */
+data class ProtectedIdView(
+    val memberId: Long,
+    val chatId: String,
+    val displayName: String,
+    val username: String,
+)
 
 // ---------- 审核分配 ----------
 
@@ -350,6 +431,8 @@ data class ConversationView(
     val id: Long,
     val peerMemberId: Long,
     val peerName: String,
+    /** 对方的真名备注。只有管理员的响应里有值 */
+    val peerRealName: String? = null,
     val peerChatId: String,
     val lastMessage: String?,
     val lastMessageAt: LocalDateTime?,

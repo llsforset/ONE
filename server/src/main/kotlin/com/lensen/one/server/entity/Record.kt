@@ -10,8 +10,8 @@ import java.time.LocalDateTime
 
 enum class Direction { IN, OUT }
 
-/** BILL=转账账单（走审批、按保留期清理） TODO=待办（永久保存，同日历同提醒） */
-enum class RecordType { BILL, TODO }
+/** BILL=转账账单（走审批、按保留期清理） TODO=待办（永久保存，同日历同提醒） EXPENSE=报销单（走审批，通过后待结算） */
+enum class RecordType { BILL, TODO, EXPENSE }
 
 /** 审批状态：仅 BILL 有值（TODO 为 null） */
 enum class RecordStatus { PENDING, APPROVED, REJECTED }
@@ -65,6 +65,8 @@ class Record {
     var rejectReason: String? = null
     var imagePath: String? = null
     var imageMime: String? = null
+    /** 全部材料的路径，逗号分隔；只有一张时为空（按 imagePath 算），见 [materials] */
+    var imagePaths: String? = null
     var remark: String? = null
     /** 收款方（手输，选填）；没填为 null */
     var payee: String? = null
@@ -93,4 +95,32 @@ object Repeat {
     /** 完成记录列 ↔ 日期列表 */
     fun doneDates(raw: String?): List<String> =
         raw?.split(',')?.map { it.trim() }?.filter { it.isNotEmpty() } ?: emptyList()
+}
+
+/** 一笔账的材料：请求里的清单怎么整理、最多几张。存储见 [Record.materials] */
+object RecordMaterials {
+    /** 一笔账最多几张材料 */
+    const val MAX = 9
+
+    /** 请求里传来的材料清单：去掉首尾空白和空的，同一张重复传只算一次。没传（null）原样返回 null */
+    fun normalize(raw: List<String>?): List<String>? =
+        raw?.mapNotNull { it.trim().takeIf { it.isNotEmpty() } }?.distinct()
+}
+
+/**
+ * 这笔账的全部材料。一笔账可以有多张：第一张一直在 imagePath 里（旧版 App 只认它），
+ * 其余的记在 imagePaths（逗号分隔）。只有一张的账单 imagePaths 为空——老数据就是这样，不用迁移
+ */
+fun Record.materials(): List<String> {
+    val all = imagePaths?.split(',')?.mapNotNull { it.trim().takeIf { it.isNotEmpty() } } ?: emptyList()
+    return all.ifEmpty { listOfNotNull(imagePath) }
+}
+
+/**
+ * 把一份完整的材料清单写进账单（[imageMime] 由调用方跟着 imagePath 设）：
+ * 第一张进 imagePath，其余的进 imagePaths；只有一张时 imagePaths 是空的
+ */
+fun Record.setMaterials(paths: List<String>) {
+    imagePath = paths.firstOrNull()
+    imagePaths = paths.takeIf { it.size > 1 }?.joinToString(",")
 }

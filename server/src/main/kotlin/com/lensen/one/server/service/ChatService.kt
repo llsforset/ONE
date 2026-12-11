@@ -22,7 +22,7 @@ import org.springframework.transaction.annotation.Transactional
 import java.nio.file.Files
 
 /**
- * 聊天：按对方 chat_id 建立会话；会话永久保留；
+ * 聊天：按对方用户 ID 建立会话；会话永久保留；
  * 消息 3 个月由定时任务硬清理（客户端每次从服务端拉取，本地不落库 → 服务器清空即本地清空）。
  * 消息有文字、图片、语音三种，都可以带一条引用。
  * 只有会话的两个人看得到：所有读写都先过 [requireParticipant]，管理员和别的成员一律按「不存在」处理。
@@ -48,21 +48,27 @@ class ChatService(
         if (convs.isEmpty()) return emptyList()
         val peerIds = convs.map { if (it.memberLow == me) it.memberHigh else it.memberLow }
         val peers = memberMapper.selectBatchIds(peerIds).associate { it.id!! to it }
-        val lastMessages = messageMapper.selectList(
-            QueryWrapper<Message>().`in`("conversation_id", convs.map { it.id!! }).orderByDesc("id")
-        ).groupBy { it.conversationId }.mapValues { (_, list) -> list.maxBy { it.id!! } }
-
-        // 未读：只取「对方发的、且晚于我各个会话里最早的已读位置」的消息，再按会话各自的已读位置过滤
+        // 最后一条、未读数都按会话各自查。消息 id 是全局自增的，不能拿「所有会话里最小的已读位置」去滤，
+        // 否则一个已经读到很大 id 的新会话会把另一个还没打开过的旧会话的未读全部滤掉
+        val lastMessages = convs.associate { conv ->
+            conv.id!! to messageMapper.selectList(
+                QueryWrapper<Message>()
+                    .eq("conversation_id", conv.id!!)
+                    .orderByDesc("id")
+                    .last("LIMIT 1")
+            ).firstOrNull()
+        }
         val readOf = conversationReadMapper.selectList(QueryWrapper<ConversationRead>().eq("member_id", me))
             .associate { it.conversationId to it.lastReadId }
-        val unreadOf: Map<Long, Int> =
-            messageMapper.selectList(
+        val unreadOf = convs.associate { conv ->
+            val since = readOf[conv.id!!] ?: 0L
+            conv.id!! to (messageMapper.selectCount(
                 QueryWrapper<Message>()
-                    .`in`("conversation_id", convs.map { it.id!! })
+                    .eq("conversation_id", conv.id!!)
                     .ne("sender_id", me)
-                    .gt("id", readOf.values.minOrNull() ?: 0L)
-            ).groupBy { it.conversationId }
-                .mapValues { (cid, list) -> list.count { it.id!! > (readOf[cid] ?: 0L) } }
+                    .gt("id", since)
+            ) ?: 0L).toInt()
+        }
 
         return convs.map { conv ->
             val peerId = if (conv.memberLow == me) conv.memberHigh else conv.memberLow
@@ -72,6 +78,9 @@ class ChatService(
                 id = conv.id!!,
                 peerMemberId = peerId,
                 peerName = peer?.displayName ?: "未知用户",
+                peerRealName = if (com.lensen.one.server.security.SecurityUtils.isAdmin()) {
+                    peer?.realName?.takeIf { it.isNotBlank() }
+                } else null,
                 peerChatId = peer?.chatId ?: "-",
                 // 最后一条是图片的话写「[图片]」，不漏内容
                 lastMessage = last?.preview()?.take(30),
@@ -114,18 +123,23 @@ class ChatService(
         }
     }
 
-    /** 按对方聊天 ID 建立会话（已存在则直接返回） */
+    /**
+     * 按对方用户 ID 建立会话（已存在则直接返回）。
+     * 对方在用户 ID 保护名单里、而自己不在：回答和「不存在」一模一样（名单里的人互相不受限制）
+     */
     @Transactional
     fun getOrCreateConversation(peerChatIdRaw: String): ConversationView {
         val me = SecurityUtils.memberId()
         val peerChatId = peerChatIdRaw.trim().uppercase()
+        val notFound = ApiException(ErrorCode.NOT_FOUND, "该用户 ID 不存在")
         val peer = memberMapper.selectOne(
             QueryWrapper<Member>().eq("chat_id", peerChatId)
-        ) ?: throw ApiException(ErrorCode.NOT_FOUND, "该聊天 ID 不存在")
+        ) ?: throw notFound
         if (peer.id == me) throw ApiException(ErrorCode.BAD_REQUEST, "不能和自己建立会话")
         if (peer.tenantId != SecurityUtils.principal().tenantId) {
-            throw ApiException(ErrorCode.NOT_FOUND, "该聊天 ID 不存在") // 跨租户等同不存在，防枚举
+            throw notFound // 跨租户等同不存在，防枚举
         }
+        if (peer.idProtected && memberMapper.selectById(me)?.idProtected != true) throw notFound
 
         val low = minOf(me, peer.id!!)
         val high = maxOf(me, peer.id!!)
@@ -229,6 +243,9 @@ class ChatService(
             this.quoteText = quoteText
         }
         messageMapper.insert(message)
+        // 发送时间在库里是默认值（CURRENT_TIMESTAMP），插完对象上还没有：取回来带上。
+        // 客户端发完直接用这条返回的消息画气泡（不再另拉一次列表），没有它就不显示时间、日期分隔线也排不进去
+        message.createdAt = messageMapper.selectById(message.id)?.createdAt
 
         memberMapper.selectById(peerId)?.let { peer ->
             val senderName = memberMapper.selectById(me)?.displayName ?: "好友"

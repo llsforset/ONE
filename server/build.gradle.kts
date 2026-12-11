@@ -43,6 +43,9 @@ dependencies {
     // 接口限流（登录防爆破）
     implementation("com.bucket4j:bucket4j_jdk17-core:8.23.0")
 
+    // 阿里云 EMAS 移动推送的服务端 SDK：调它的「高级推送」接口给设备发通知、发透传消息（见 push/EmasPushService）
+    implementation("com.aliyun:push20160801:2.1.10")
+
     testImplementation("org.springframework.boot:spring-boot-starter-test")
     testImplementation("org.springframework.security:spring-security-test")
 }

@@ -1,7 +1,9 @@
 package com.lensen.one.ui.screens
 
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -11,17 +13,29 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.Badge
 import androidx.compose.material.icons.outlined.ChevronRight
+import androidx.compose.material.icons.outlined.Delete
+import androidx.compose.material.icons.outlined.MoreVert
+import androidx.compose.material.icons.outlined.PersonAdd
+import androidx.compose.material.icons.outlined.Search
+import androidx.compose.material.icons.outlined.SwapHoriz
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Button
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.RadioButton
@@ -41,13 +55,17 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.lensen.one.data.MemberBrief
 import com.lensen.one.data.MemberInfo
 import com.lensen.one.data.OneRepository
 import com.lensen.one.data.RetentionView
+import com.lensen.one.ui.AdminName
+import com.lensen.one.ui.BiometricUnlock
 import com.lensen.one.ui.FieldError
+import com.lensen.one.ui.OnePalette
 import com.lensen.one.ui.PasswordField
 import com.lensen.one.ui.PlainNextKeyboard
 import com.lensen.one.ui.SearchKeyboard
@@ -57,12 +75,16 @@ import com.lensen.one.ui.safeCall
 import kotlinx.coroutines.launch
 
 /**
- * 「我 → 权限管理」里的三个页面，只有管理员看得到。
+ * 「我 → 权限管理」里的几个页面，只有管理员看得到。
  * 各自进页面时才取自己要的数据；改角色、指派审核人、改保留期都要先确认：改角色后对方要重新登录，保留期关系到会不会删账。
  * 用户管理与审核分配列出全员，可按用户名 / 昵称搜索
  */
 
-/** 用户管理：新增用户、搜索、升降管理员、按人开关简洁视图 */
+/**
+ * 用户管理：一行一个人——头像、昵称（带名称备注）、用户名 · 身份；成员那一行的右边是「账目视图」开关
+ * （新账号默认是报销视图，打开之后 TA 才能用账单相关的功能；管理员两种视图都有，不用设）。
+ * 升降管理员、备注名称、删除收在每行末尾的「⋮」里，行上只留最常用的那一个开关
+ */
 @Composable
 fun UsersScreen(
     repo: OneRepository,
@@ -73,10 +95,14 @@ fun UsersScreen(
     showMessage: (String) -> Unit,
     onSessionExpired: () -> Unit,
     onLogout: () -> Unit,
+    /** 本机开了指纹解锁才能删用户 */
+    canUseFingerprint: Boolean = false,
 ) {
     var members by remember { mutableStateOf<List<MemberBrief>>(emptyList()) }
     var query by remember { mutableStateOf("") }
     var reload by remember { mutableIntStateOf(0) }
+    /** 「⋮」菜单开在哪一行上（一次只开一行） */
+    var menuFor by remember { mutableStateOf<Long?>(null) }
 
     // 新增用户
     var showAddUser by remember { mutableStateOf(false) }
@@ -92,11 +118,39 @@ fun UsersScreen(
     var roleTarget by remember { mutableStateOf<MemberBrief?>(null) }
     var roleError by remember { mutableStateOf<String?>(null) }
 
-    // 改简洁视图：同样先说清楚后果，等确认
+    // 改视图：同样先说清楚后果，等确认
     var viewTarget by remember { mutableStateOf<MemberBrief?>(null) }
     var viewError by remember { mutableStateOf<String?>(null) }
+    var deleteTarget by remember { mutableStateOf<MemberBrief?>(null) }
+    var realNameTarget by remember { mutableStateOf<MemberBrief?>(null) }
+    var realNameText by remember { mutableStateOf("") }
+    var bioTrigger by remember { mutableStateOf<Int?>(null) }
+    var pendingDeleteId by remember { mutableStateOf<Long?>(null) }
 
     val scope = rememberCoroutineScope()
+
+    BiometricUnlock(
+        trigger = bioTrigger,
+        title = "确认删除用户",
+        onSuccess = {
+            val id = pendingDeleteId
+            bioTrigger = null
+            pendingDeleteId = null
+            if (id == null) return@BiometricUnlock
+            scope.launch {
+                safeCall(setBusy, showMessage, onSessionExpired) {
+                    repo.deleteMember(id)
+                    reload++
+                    showMessage("已删除")
+                }
+            }
+        },
+        onFail = {
+            bioTrigger = null
+            pendingDeleteId = null
+            showMessage(it)
+        },
+    )
 
     LaunchedEffect(reload) {
         loadOr({ onLogout() }, showMessage, "users") { members = repo.members() }
@@ -112,66 +166,126 @@ fun UsersScreen(
         LazyColumn(Modifier.fillMaxSize().navigationBarsPadding()) {
             item { FormHeader("用户管理", onClose) }
             item {
-                Column(Modifier.padding(horizontal = 16.dp, vertical = 4.dp)) {
-                    Button(onClick = {
-                        newUsername = ""; newPassword = ""; newDisplayName = ""; newRole = "MEMBER"
-                        addUserSubmitted = false
-                        addUserError = null
-                        showAddUser = true
-                    }, modifier = Modifier.fillMaxWidth()) {
-                        Text("新增用户")
+                Column(Modifier.padding(horizontal = 16.dp)) {
+                    Row(
+                        Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        OutlinedTextField(
+                            value = query,
+                            onValueChange = { query = it },
+                            label = { Text("搜索用户名 / 昵称") },
+                            leadingIcon = { Icon(Icons.Outlined.Search, contentDescription = null) },
+                            modifier = Modifier.weight(1f),
+                            singleLine = true,
+                            keyboardOptions = SearchKeyboard,
+                        )
+                        FilledTonalButton(onClick = {
+                            newUsername = ""; newPassword = ""; newDisplayName = ""; newRole = "MEMBER"
+                            addUserSubmitted = false
+                            addUserError = null
+                            showAddUser = true
+                        }) {
+                            Icon(Icons.Outlined.PersonAdd, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text("新增用户")
+                        }
                     }
-                    Spacer(Modifier.height(8.dp))
-                    OutlinedTextField(
-                        value = query,
-                        onValueChange = { query = it },
-                        label = { Text("搜索成员（用户名 / 昵称）") },
-                        modifier = Modifier.fillMaxWidth(),
-                        singleLine = true,
-                        keyboardOptions = SearchKeyboard,
-                    )
-                    Spacer(Modifier.height(8.dp))
+                    Spacer(Modifier.height(10.dp))
                     Text(
-                        if (users.isEmpty()) "没有匹配的成员" else "共 ${users.size} 人",
-                        style = MaterialTheme.typography.bodySmall,
+                        if (users.isEmpty()) "没有匹配的用户" else "共 ${users.size} 人",
+                        style = MaterialTheme.typography.labelMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
+                    Spacer(Modifier.height(6.dp))
                 }
             }
-            items(users, key = { it.id }) { m ->
-                Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Column(Modifier.weight(1f)) {
-                        Text("${m.displayName}（${m.username}）", style = MaterialTheme.typography.bodyMedium)
-                        // 第二行：身份在左，简洁视图的开关靠右（放在名字旁边会把名字挤得折行）
-                        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                            Text(
-                                if (m.role == "ADMIN") "管理员" else "成员",
-                                style = MaterialTheme.typography.labelMedium,
-                                color = if (m.role == "ADMIN") MaterialTheme.colorScheme.primary
-                                else MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
-                            Spacer(Modifier.weight(1f))
-                            // 简洁视图按人开关：拨一下先说清楚后果，等确认
-                            Text(
-                                "简洁视图",
-                                style = MaterialTheme.typography.labelMedium,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
-                            Switch(
-                                checked = m.simpleView,
-                                onCheckedChange = { viewError = null; viewTarget = m },
-                                modifier = Modifier.semantics { contentDescription = "简洁视图" },
+            item {
+                // 一张卡片，一个人一行（和「我」页的卡片一个样子）
+                Surface(
+                    shape = RoundedCornerShape(16.dp),
+                    color = OnePalette.colors.settingCard,
+                    modifier = Modifier.padding(horizontal = 16.dp),
+                ) {
+                    Column {
+                        users.forEachIndexed { index, m ->
+                            if (index > 0) HorizontalDivider(Modifier.padding(start = 68.dp))
+                            UserRow(
+                                m = m,
+                                self = m.id == me.id,
+                                menuOpen = menuFor == m.id,
+                                onMenu = { open -> menuFor = if (open) m.id else null },
+                                onViewChange = { viewError = null; viewTarget = m },
+                                onRole = { roleError = null; roleTarget = m },
+                                onRealName = {
+                                    realNameTarget = m
+                                    realNameText = m.realName.orEmpty()
+                                },
+                                onDelete = { deleteTarget = m },
                             )
                         }
                     }
-                    TextButton(onClick = { roleError = null; roleTarget = m }) {
-                        Text(if (m.role == "ADMIN") "降为成员" else "升为管理员")
-                    }
                 }
-                HorizontalDivider(modifier = Modifier.padding(horizontal = 16.dp))
             }
             item { Spacer(Modifier.height(24.dp)) }
         }
+    }
+
+    deleteTarget?.let { m ->
+        AlertDialog(
+            onDismissRequest = { deleteTarget = null },
+            title = { Text("删除 ${m.displayName}？") },
+            text = {
+                Text(
+                    if (canUseFingerprint) "删除后这个账号不能再登录。接下来要用指纹确认。"
+                    else "还没开启指纹解锁，不能删除用户。请先在「我 → 应用锁」里打开指纹。",
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    deleteTarget = null
+                    if (!canUseFingerprint) {
+                        showMessage("还没开启指纹解锁，不能删除用户")
+                    } else {
+                        pendingDeleteId = m.id
+                        bioTrigger = (bioTrigger ?: 0) + 1
+                    }
+                }) { Text(if (canUseFingerprint) "指纹确认" else "知道了") }
+            },
+            dismissButton = { TextButton(onClick = { deleteTarget = null }) { Text("取消") } },
+        )
+    }
+
+    realNameTarget?.let { m ->
+        AlertDialog(
+            onDismissRequest = { realNameTarget = null },
+            title = { Text("备注名称 · ${m.displayName}") },
+            text = {
+                OutlinedTextField(
+                    value = realNameText,
+                    onValueChange = { realNameText = it.take(64) },
+                    label = { Text("名称（比如真名），留空则清除") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    val id = m.id
+                    val name = realNameText
+                    realNameTarget = null
+                    scope.launch {
+                        safeCall(setBusy, showMessage, onSessionExpired) {
+                            repo.setRealName(id, name)
+                            reload++
+                            showMessage(if (name.isBlank()) "已清除名称" else "已备注名称")
+                        }
+                    }
+                }) { Text("保存") }
+            },
+            dismissButton = { TextButton(onClick = { realNameTarget = null }) { Text("取消") } },
+        )
     }
 
     // 改角色：先说清楚后果
@@ -186,10 +300,10 @@ fun UsersScreen(
                     Text(
                         when {
                             // 自己降自己：改完当前登录立刻失效，回到登录页
-                            self && !promote -> "降为成员后你只能提交自己的账单，看不到审核和管理功能。改完后需要重新登录。"
+                            self && !promote -> "降为成员后你看不到审核和管理功能，名下的账目不受影响。改完后需要重新登录。"
                             self -> "升为管理员后你能审核账单、看到全租户的账目、管理用户和保留期。改完后需要重新登录。"
                             promote -> "升为管理员后，TA 能审核账单、看到全租户的账目、管理用户和保留期。TA 需要重新登录后才会看到这些功能。"
-                            else -> "降为成员后，TA 只能提交自己的账单，看不到审核和管理功能，名下的账目不受影响。TA 需要重新登录后才会生效。"
+                            else -> "降为成员后，TA 看不到审核和管理功能，名下的账目不受影响。TA 需要重新登录后才会生效。"
                         },
                     )
                     // 比如「至少保留一名管理员」
@@ -222,25 +336,24 @@ fun UsersScreen(
         )
     }
 
-    // 改简洁视图：先说清楚后果
+    // 改视图：先说清楚后果。行上的开关叫「账目视图」（接口字段 simpleView 的意思正好反过来）
     viewTarget?.let { m ->
-        val enable = !m.simpleView
-        val self = m.id == me.id
+        val open = m.simpleView
         AlertDialog(
             onDismissRequest = { viewTarget = null },
-            title = { Text(if (enable) "给 ${m.displayName} 开简洁视图？" else "给 ${m.displayName} 关简洁视图？") },
+            title = { Text(if (open) "给 ${m.displayName} 打开账目视图？" else "给 ${m.displayName} 关掉账目视图？") },
             text = {
                 Column {
                     Text(
-                        when {
-                            // 自己给自己开：改完当前登录立刻失效，回到登录页
-                            enable && self -> "开了之后你这边只剩聊天、待办和设置：记账、审核相关的都看不到，也不能再提交账单。改完后需要重新登录。"
-                            enable -> "开了之后 TA 只能用聊天、待办和设置：记账、审核相关的都看不到，也不能再提交账单。TA 需要重新登录后才会生效。"
-                            self -> "关掉之后记账、审核相关的功能恢复。改完后需要重新登录。"
-                            else -> "关掉之后 TA 重新登录，记账、审核相关的功能就恢复了。"
+                        if (open) {
+                            "打开后 TA 可以在账目视图和报销视图之间切换：账目视图里能提交账单、看到和自己相关的账目，" +
+                                "全部账目只有管理员看得到。TA 的 App 正开着的话马上就换过去，不用重新登录。"
+                        } else {
+                            "关掉后 TA 只有报销视图：日历上是待办和报销，不能提交账单，也看不到账目。" +
+                                "TA 的 App 正开着的话马上就换过去，不用重新登录。"
                         },
                     )
-                    // 比如「成员不存在」
+                    // 比如「管理员两种视图都有，不用设置」
                     FieldError(viewError)
                 }
             },
@@ -248,19 +361,14 @@ fun UsersScreen(
                 TextButton(onClick = {
                     scope.launch {
                         dialogCall(setBusy, onError = { viewError = it }, onSessionExpired) {
-                            repo.setSimpleView(m.id, enable)
+                            repo.setBillView(m.id, open)
                             viewTarget = null
-                            if (self) {
-                                showMessage("简洁视图已变更，请重新登录")
-                                onLogout()
-                            } else {
-                                showMessage(if (enable) "已开简洁视图，TA 需要重新登录" else "已关简洁视图，TA 需要重新登录")
-                                reload++
-                            }
+                            showMessage(if (open) "已打开账目视图" else "已关掉账目视图")
+                            reload++
                         }
                     }
                 }) {
-                    Text(if (enable) "开启" else "关闭", color = MaterialTheme.colorScheme.primary)
+                    Text(if (open) "打开" else "关掉", color = MaterialTheme.colorScheme.primary)
                 }
             },
             dismissButton = { TextButton(onClick = { viewTarget = null }) { Text("取消") } },
@@ -311,6 +419,9 @@ fun UsersScreen(
                         FilterChip(selected = newRole == "MEMBER", onClick = { newRole = "MEMBER" }, label = { Text("成员") })
                         FilterChip(selected = newRole == "ADMIN", onClick = { newRole = "ADMIN" }, label = { Text("管理员") })
                     }
+                    Spacer(Modifier.height(4.dp))
+                    // 新账号默认是报销视图；要用账单相关功能的，创建之后在列表里给 TA 打开「账目视图」
+                    SettingHint("新用户默认是报销视图（待办 + 报销）。要用账单相关功能的，创建后在列表里给 TA 打开「账目视图」")
                 }
             },
             confirmButton = {
@@ -329,6 +440,98 @@ fun UsersScreen(
             },
             dismissButton = { TextButton(onClick = { showAddUser = false }) { Text("取消") } },
         )
+    }
+}
+
+/** 用户管理里的一行：头像 · 昵称（带名称备注）· 用户名与身份 ｜ 视图开关 · 「⋮」 */
+@Composable
+private fun UserRow(
+    m: MemberBrief,
+    self: Boolean,
+    menuOpen: Boolean,
+    onMenu: (Boolean) -> Unit,
+    onViewChange: () -> Unit,
+    onRole: () -> Unit,
+    onRealName: () -> Unit,
+    onDelete: () -> Unit,
+) {
+    val muted = MaterialTheme.colorScheme.onSurfaceVariant
+    Row(
+        modifier = Modifier.fillMaxWidth().padding(start = 16.dp, end = 4.dp, top = 10.dp, bottom = 10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Box(
+            Modifier.size(40.dp).background(MaterialTheme.colorScheme.primaryContainer, CircleShape),
+            contentAlignment = Alignment.Center,
+        ) {
+            Text(
+                m.displayName.take(1),
+                style = MaterialTheme.typography.titleSmall,
+                fontWeight = FontWeight.Bold,
+                color = MaterialTheme.colorScheme.primary,
+            )
+        }
+        Spacer(Modifier.width(12.dp))
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            AdminName(m.displayName, m.realName, style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium)
+            Text(
+                listOf(m.username, if (m.role == "ADMIN") "管理员" else "成员", if (self) "我" else null)
+                    .filterNotNull().joinToString(" · "),
+                style = MaterialTheme.typography.labelMedium,
+                color = muted,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+        Spacer(Modifier.width(8.dp))
+        // 视图：管理员两种都有，不用设；成员默认是报销视图，开关 = 账目视图有没有打开。拨一下先说清楚后果，等确认
+        if (m.role == "ADMIN") {
+            Text("两种都有", style = MaterialTheme.typography.labelSmall, color = muted)
+        } else {
+            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                Text("账目视图", style = MaterialTheme.typography.labelSmall, color = muted)
+                Switch(
+                    checked = !m.simpleView,
+                    onCheckedChange = { onViewChange() },
+                    modifier = Modifier.semantics { contentDescription = "账目视图" },
+                )
+            }
+        }
+        Box {
+            IconButton(onClick = { onMenu(true) }) {
+                Icon(Icons.Outlined.MoreVert, contentDescription = "更多操作")
+            }
+            DropdownMenu(expanded = menuOpen, onDismissRequest = { onMenu(false) }) {
+                DropdownMenuItem(
+                    text = { Text(if (m.role == "ADMIN") "降为成员" else "升为管理员") },
+                    leadingIcon = { Icon(Icons.Outlined.SwapHoriz, contentDescription = null) },
+                    onClick = {
+                        onMenu(false)
+                        onRole()
+                    },
+                )
+                DropdownMenuItem(
+                    text = { Text(if (m.realName.isNullOrBlank()) "备注名称" else "改名称") },
+                    leadingIcon = { Icon(Icons.Outlined.Badge, contentDescription = null) },
+                    onClick = {
+                        onMenu(false)
+                        onRealName()
+                    },
+                )
+                if (!self) {
+                    DropdownMenuItem(
+                        text = { Text("删除", color = MaterialTheme.colorScheme.error) },
+                        leadingIcon = {
+                            Icon(Icons.Outlined.Delete, contentDescription = null, tint = MaterialTheme.colorScheme.error)
+                        },
+                        onClick = {
+                            onMenu(false)
+                            onDelete()
+                        },
+                    )
+                }
+            }
+        }
     }
 }
 

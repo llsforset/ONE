@@ -63,7 +63,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 /**
- * 应用内的拍照页（CameraX）：全屏取景，按一下快门照片就直接交给 onPhoto，没有预览和确认。
+ * 应用内的拍照页（CameraX）：全屏取景，按一下快门照片交给 onPhoto（调用方先给人预览，确认了才发）。
  * 第一次用要先给相机权限；不给、或者这台设备没有摄像头，回调 onUnavailable 关掉这一页。
  */
 @Composable
@@ -224,7 +224,6 @@ actual fun CameraCapture(onPhoto: (ByteArray) -> Unit, onClose: () -> Unit, onUn
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
             error?.let { Text(it, color = Color.White, modifier = Modifier.padding(bottom = 12.dp)) }
-            Text("拍下就直接发送", color = Color.White.copy(alpha = 0.72f), style = MaterialTheme.typography.labelMedium)
             Spacer(Modifier.height(14.dp))
             Box(Modifier.fillMaxWidth()) {
                 Box(

@@ -1,19 +1,15 @@
 package com.lensen.one.ui.screens
 
-import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
@@ -23,7 +19,6 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.ChevronRight
 import androidx.compose.material.icons.outlined.Delete
 import androidx.compose.material3.AlertDialog
@@ -42,16 +37,14 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.ImageBitmap
-import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.unit.dp
@@ -64,7 +57,9 @@ import com.lensen.one.data.PersonSuggestion
 import com.lensen.one.data.PresetView
 import com.lensen.one.data.RecordView
 import com.lensen.one.data.UpdateBillBody
-import com.lensen.one.data.rememberImagePicker
+import com.lensen.one.data.isExpense
+import com.lensen.one.data.materials
+import com.lensen.one.data.rememberMultiImagePicker
 import com.lensen.one.ui.AmountKeyboard
 import com.lensen.one.ui.BackHandler
 import com.lensen.one.ui.DateField
@@ -82,6 +77,7 @@ import com.lensen.one.ui.TagText
 import com.lensen.one.ui.TypeBadge
 import com.lensen.one.ui.formatMoney
 import com.lensen.one.ui.loadOr
+import com.lensen.one.ui.nameWithNote
 import com.lensen.one.ui.occurrenceOf
 import com.lensen.one.ui.repeatLabel
 import com.lensen.one.data.PayeeView
@@ -89,7 +85,6 @@ import com.lensen.one.data.PayeeView
 import com.lensen.one.ui.quietCall
 
 import com.lensen.one.ui.safeCall
-import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -110,12 +105,13 @@ enum class BillEntry {
 }
 
 /**
- * 条目详情：日历「详情条目」、审核页、「我的提交」里的卡片点开进来。
+ * 条目详情：日历「详情条目」、审核页里的卡片点开进来。
  * - 账单：成员、以及还没生效（待审核/已驳回）的账单只读；管理员打开已审核的账单可以直接改。
  *   转账日条目和还款日条目相互独立：转账条目管渠道、金额、转账时间、材料和结算状态，
  *   还款条目管还款日期、还款提醒和还款状态；页面底部可以互相跳到另一个条目
+ * - 报销单：类目、金额、日期、提交人、材料和结算状态（见 ExpenseDetail）
  * - 待办：可以标记这一次完成 / 取消完成、编辑、删除
- * - 删除：创建者本人和管理员可以删（账单和待办），删之前确认
+ * - 删除：创建者本人和管理员可以删（账单、报销单和待办），删之前确认
  */
 @Composable
 fun RecordDetailScreen(
@@ -170,7 +166,13 @@ fun RecordDetailScreen(
         scope.launch {
             safeCall(setBusy, showMessage, onSessionExpired) {
                 repo.deleteRecord(target.id)
-                showMessage(if (target.type == "TODO") "待办已删除" else "账单已删除")
+                showMessage(
+                    when {
+                        target.type == "TODO" -> "待办已删除"
+                        target.isExpense -> "报销单已删除"
+                        else -> "账单已删除"
+                    },
+                )
                 showDelete = false
                 onChanged()
                 onClose()
@@ -181,7 +183,11 @@ fun RecordDetailScreen(
     Surface(modifier = Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
         Column(Modifier.fillMaxSize()) {
             FormHeader(
-                if (r?.type == "TODO") "待办详情" else "账目详情",
+                when {
+                    r?.type == "TODO" -> "待办详情"
+                    r?.isExpense == true -> "报销详情"
+                    else -> "账目详情"
+                },
                 onClose = onClose,
                 trailing = if (canDelete) {
                     {
@@ -219,6 +225,26 @@ fun RecordDetailScreen(
                     },
                     onEdit = { b?.let(onEditTodo) },
                 )
+                r.isExpense -> ExpenseDetail(
+                    repo = repo,
+                    record = r,
+                    // 管理员打开已通过的报销单可以直接切换结算；改完和账单一样收回到列表
+                    canSettle = isAdmin && r.status == "APPROVED",
+                    onToggleSettle = {
+                        val target = b ?: return@ExpenseDetail
+                        val settled = target.settlement == "SETTLED"
+                        scope.launch {
+                            safeCall(setBusy, showMessage, onSessionExpired) {
+                                val updated = repo.setSettled(target, !settled)
+                                showMessage(if (settled) "已改回待结算" else "已标记结清")
+                                base = updated
+                                record = updated
+                                onChanged()
+                                onClose()
+                            }
+                        }
+                    },
+                )
                 else -> BillDetail(
                     repo = repo,
                     record = r,
@@ -250,6 +276,7 @@ fun RecordDetailScreen(
                     when {
                         isRepeatingTodo -> "这是重复待办，删除后以后每一次也会一起消失，无法恢复。"
                         b?.type == "TODO" -> "删除后无法恢复。"
+                        b?.isExpense == true -> "报销单和它的材料会一并删除，无法恢复。"
                         else -> "账单和它的材料截图会一并删除，无法恢复。"
                     },
                 )
@@ -312,9 +339,9 @@ private fun TodoDetail(record: RecordView, onToggleDone: () -> Unit, onEdit: () 
                 record.remark?.let { Text(it, style = MaterialTheme.typography.bodyMedium) }
             }
         }
-        DetailRow("开始时间", record.occurAt?.take(16) ?: "")
-        record.endAt?.let { DetailRow("结束时间", it.take(16)) }
-        record.remindAt?.let { DetailRow("提醒时间", it.take(16)) }
+        DetailRow("开始时间", record.occurAt?.let(DateUtil::dateTime) ?: "")
+        record.endAt?.let { DetailRow("结束时间", DateUtil.dateTime(it)) }
+        record.remindAt?.let { DetailRow("提醒时间", DateUtil.dateTime(it)) }
         if (record.repeat != "NONE") DetailRow("重复", repeatLabel(record.repeat))
         record.note?.let { DetailRow("备注", it) }
 
@@ -403,6 +430,61 @@ private fun BillHead(
     }
 }
 
+// ------------------------------ 报销单 ------------------------------
+
+/**
+ * 报销单详情：类目、金额、日期、提交人、结算状态、材料。没有关联人、渠道、还款这些。
+ * 管理员打开已通过的报销单可以直接「标记已结 / 取消已结」；其余情况只能看
+ */
+@Composable
+private fun ExpenseDetail(
+    repo: OneRepository,
+    record: RecordView,
+    canSettle: Boolean,
+    onToggleSettle: () -> Unit,
+) {
+    val settled = record.settlement == "SETTLED"
+    DetailColumn {
+        Surface(shape = RoundedCornerShape(12.dp), tonalElevation = 1.dp, modifier = Modifier.fillMaxWidth()) {
+            Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Row(
+                    Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    TypeBadge(record.type)
+                    Spacer(Modifier.weight(1f))
+                    SettlementBadge(record.settlement, unsettledLabel = "待结算")
+                    // 已通过的不用再挂「已审核」，留给结算徽章
+                    if (record.status != "APPROVED") StatusBadge(record.status)
+                }
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        record.title ?: "报销",
+                        style = MaterialTheme.typography.bodyLarge,
+                        fontWeight = FontWeight.Medium,
+                        modifier = Modifier.weight(1f),
+                    )
+                    Text("¥${formatMoney(record.amount)}", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                }
+            }
+        }
+        DetailRow("日期", record.occurAt?.let(DateUtil::day) ?: "待定")
+        DetailRow("提交人", nameWithNote(record.submittedByName, record.submittedByRealName))
+        record.createdAt?.let { DetailRow("提交时间", DateUtil.dateTime(it)) }
+        record.approvedByName?.let { DetailRow("审核人", nameWithNote(it, record.approvedByRealName)) }
+        record.rejectReason?.let {
+            Text("驳回原因：$it", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
+        }
+        MaterialSection(repo, record)
+        if (canSettle) {
+            Button(onClick = onToggleSettle, modifier = Modifier.fillMaxWidth().height(48.dp)) {
+                Text(if (settled) "取消已结" else "标记已结")
+            }
+        }
+    }
+}
+
 /** 去同一笔账的另一个条目 */
 @Composable
 private fun EntrySwitch(label: String, onClick: () -> Unit) {
@@ -421,18 +503,15 @@ private fun TransferReadOnly(
 ) {
     DetailColumn {
         BillHead(record, showSettlement = true)
-        DetailRow("转账日期", record.occurAt?.take(10) ?: "待审核确定")
+        DetailRow("转账日期", record.occurAt?.let(DateUtil::day) ?: "待审核确定")
         DetailRow("收款方", record.payee ?: "无")
         DetailRow("提交人", record.submittedByName)
-        record.createdAt?.let { DetailRow("提交时间", it.take(16)) }
+        record.createdAt?.let { DetailRow("提交时间", DateUtil.dateTime(it)) }
         record.approvedByName?.let { DetailRow("审核人", it) }
         record.rejectReason?.let {
             Text("驳回原因：$it", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
         }
-        record.imagePath?.let {
-            FieldLabel("材料")
-            RecordImage(repo, record.id, it)
-        }
+        MaterialSection(repo, record)
         // 成员端拿不到还款时间，也就没有还款日条目
         if (record.repayAt != null) EntrySwitch("查看还款日条目") { onSwitchEntry(BillEntry.REPAY) }
     }
@@ -443,18 +522,15 @@ private fun TransferReadOnly(
 private fun RepayReadOnly(repo: OneRepository, record: RecordView, onSwitchEntry: (BillEntry) -> Unit) {
     DetailColumn {
         BillHead(record, showRepayment = true)
-        DetailRow("还款日期", record.repayAt?.take(10) ?: "待审核确定")
-        record.repayRemindAt?.let { DetailRow("还款提醒", it.take(16)) }
-        DetailRow("转账日期", record.occurAt?.take(10) ?: "")
+        DetailRow("还款日期", record.repayAt?.let(DateUtil::day) ?: "待审核确定")
+        record.repayRemindAt?.let { DetailRow("还款提醒", DateUtil.dateTime(it)) }
+        DetailRow("转账日期", record.occurAt?.let(DateUtil::day) ?: "")
         DetailRow("收款方", record.payee ?: "无")
         record.rejectReason?.let {
             Text("驳回原因：$it", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
         }
-        // 材料截图在还款日条目上也能看
-        record.imagePath?.let {
-            FieldLabel("材料")
-            RecordImage(repo, record.id, it)
-        }
+        // 材料（可能有多张）在还款日条目上也能看
+        MaterialSection(repo, record)
         EntrySwitch("查看转账日条目") { onSwitchEntry(BillEntry.TRANSFER) }
     }
 }
@@ -482,16 +558,8 @@ private class TransferForm(record: RecordView) {
             personText.trim().takeIf { personMemberId == null && it.isNotEmpty() && it != record.personName }
     /** 结算状态属于转账日条目 */
     var settled by mutableStateOf(record.settlement == "SETTLED")
-    /** 新选的材料：选了就上传。newBytes 是本机那份（显示小图用），newUpload 是上传后的路径 */
-    var newBytes by mutableStateOf<ByteArray?>(null)
-    var newMime by mutableStateOf<String?>(null)
-    var newName by mutableStateOf<String?>(null)
-    var newUpload by mutableStateOf<String?>(null)
-    var uploadState by mutableStateOf(UploadState.NONE)
-    /** 把原来的材料撤掉了 */
-    var removed by mutableStateOf(false)
 
-    /** 和账单当前值比有没有变（决定关闭时要不要问「放弃改动」） */
+    /** 和账单当前值比有没有变（决定关闭时要不要问「放弃改动」）。材料有没有动由外面一起算 */
     fun differsFrom(record: RecordView, amountValid: Boolean): Boolean {
         // 金额合法、而且按分比和原来一样，才算没改；填得不合法也算有改动，关闭时照常提醒
         val amountChanged = !amountValid ||
@@ -500,7 +568,7 @@ private class TransferForm(record: RecordView) {
         val occurChanged = DateUtil.at(occurDate).take(10) + " " + occurTime != record.occurAt
         val (member, name) = personChange(record)
         return channelId != record.channelId || amountChanged || occurChanged ||
-            settled != (record.settlement == "SETTLED") || newBytes != null || removed ||
+            settled != (record.settlement == "SETTLED") ||
             payeeText.trim() != (record.payee ?: "") || member != null || name != null
     }
 }
@@ -534,20 +602,12 @@ private fun TransferEditForm(
     var showPersonConfirm by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
 
-    val pickImage = rememberImagePicker { bytes, mime, name ->
-        form.newBytes = bytes
-        form.newMime = mime
-        form.newName = name
-        form.newUpload = null
-        form.uploadState = UploadState.UPLOADING
-        form.removed = false
-        scope.launch {
-            // 不盖全屏的转圈：材料位自己的小图上有进度
-            safeCall(setBusy = {}, showMessage, onSessionExpired) {
-                form.newUpload = repo.uploadImage(bytes, name ?: "shot.png", mime ?: "image/png").path
-            }
-            form.uploadState = if (form.newUpload == null) UploadState.FAILED else UploadState.DONE
-        }
+    /** 这笔账上留下来的材料：记的是「原来的第几张」（保存时按它找回路径），去掉哪张就从这里拿掉 */
+    val kept = remember(record.id) { mutableStateListOf<Int>().apply { addAll(record.materials.indices) } }
+    /** 新选的材料：选了就上传 */
+    val uploader = rememberMaterialUploader(repo, showMessage, onSessionExpired)
+    val pickImages = rememberMultiImagePicker(maxItems = MAX_MATERIALS) { picks ->
+        uploader.add(picks, already = kept.size)
     }
 
     LaunchedEffect(record.id) {
@@ -562,7 +622,9 @@ private fun TransferEditForm(
     val amountText = form.amount.trim()
     val amountValid = Regex("^\\d{1,10}(\\.\\d{1,2})?$").matches(amountText) && (amountText.toDoubleOrNull() ?: 0.0) > 0
     val occurAt = DateUtil.at(form.occurDate).take(10) + " " + form.occurTime
-    val dirty = form.differsFrom(record, amountValid)
+    // 材料也算改动：去掉了原来的哪张，或者新选了
+    val materialsChanged = kept != record.materials.indices.toList() || uploader.items.isNotEmpty()
+    val dirty = form.differsFrom(record, amountValid) || materialsChanged
     val (personMember, personTyped) = form.personChange(record)
     val personChanged = personMember != null || personTyped != null
     // 改完之后这个人叫什么（确认弹窗里用）
@@ -581,8 +643,8 @@ private fun TransferEditForm(
         scope.launch {
             safeCall(setBusy, showMessage, onSessionExpired) {
                 val cid = form.channelId!!
-                // 材料选了就已经传好了
-                val uploaded = form.newUpload
+                // 材料：原来留下的 + 新传上去的。和账单上现在的清单不一样，才把改完之后的整份交给服务端
+                val materials = kept.map { record.materials[it] } + uploader.uploaded
                 // 收款方：空串 = 清掉；和原来一样就不传
                 val payee = form.payeeText.trim().takeIf { it != (record.payee ?: "") }
                 val settlement = if (form.settled) "SETTLED" else "UNSETTLED"
@@ -594,16 +656,15 @@ private fun TransferEditForm(
                     settlement = settlement.takeIf { it != record.settlement },
                     // 另一个状态原样带上：服务端据此区分新旧版 App，只传结算的话会按老语义把还款一起改了
                     repayment = record.repayment,
-                    imagePath = uploaded,
-                    removeImage = (form.removed && uploaded == null).takeIf { it },
+                    imagePaths = materials.takeIf { it != record.materials },
                     // 改关联人：服务端会把这个人物名下的所有账单一起改
                     relatedMemberId = personMember,
                     personName = personTyped,
                     payee = payee,
                 )
                 val changed = listOf(
-                    body.channelId, body.amount, body.occurAt, body.settlement, body.imagePath, body.relatedMemberId, body.personName, body.payee,
-                ).any { it != null } || body.removeImage == true
+                    body.channelId, body.amount, body.occurAt, body.settlement, body.imagePaths, body.relatedMemberId, body.personName, body.payee,
+                ).any { it != null }
                 if (!changed) {
                     showMessage("没有改动")
                     return@safeCall
@@ -621,13 +682,9 @@ private fun TransferEditForm(
             showMessage(if (errors.size == 1) errors.first() else "有 ${errors.size} 处还没填对，已标红")
             return
         }
-        // 材料没传完 / 传失败了都不让保存：界面上明明有张图，存下来却没有就说不清了
-        if (form.uploadState == UploadState.UPLOADING) {
-            showMessage("材料还在上传，稍等一下再保存")
-            return
-        }
-        if (form.uploadState == UploadState.FAILED) {
-            showMessage("材料上传失败，换一张或者撤掉它再保存")
+        // 材料没传完 / 传失败了都不让保存：界面上明明有图，存下来却没有就说不清了
+        uploader.blockedReason?.let {
+            showMessage(it)
             return
         }
         // 这个关联人名下不止一笔：它们会一起改，先说清楚
@@ -637,9 +694,6 @@ private fun TransferEditForm(
         }
         performSave()
     }
-
-    val picked = form.newBytes
-    val hasMaterial = record.imagePath != null && !form.removed
 
     DetailColumn {
         // 这笔账现在是谁的、多少钱（关联人在下面改）
@@ -738,33 +792,14 @@ private fun TransferEditForm(
         }
 
         FieldLabel("材料", optional = true)
-        if (picked != null) {
-            // 新选的材料：选了就上传，传成功了材料位上是小图；撤掉就回到原来的材料
-            MaterialPicker(
-                bytes = picked,
-                path = form.newUpload,
-                state = form.uploadState,
-                onPick = { pickImage() },
-                onRemove = {
-                    form.newBytes = null
-                    form.newUpload = null
-                    form.uploadState = UploadState.NONE
-                },
-            )
-        } else {
-            if (hasMaterial) RecordImage(repo, record.id, record.imagePath)
-            else Text("无", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                OutlinedButton(onClick = { pickImage() }) {
-                    Icon(Icons.Outlined.Add, contentDescription = null, modifier = Modifier.size(18.dp))
-                    Spacer(Modifier.width(4.dp))
-                    Text(if (hasMaterial) "更换材料" else "选择材料")
-                }
-                if (hasMaterial) {
-                    TextButton(onClick = { form.removed = true }) { Text("移除", color = MaterialTheme.colorScheme.error) }
-                }
-            }
-        }
+        // 原来就有的 + 新选的排在一起：去掉哪张点它右上角的 ×，想加就点「添加」（相册里可以一次选多张）
+        MaterialGrid(
+            repo = repo,
+            existing = kept.map { ExistingMaterial(record.id, it) },
+            uploader = uploader,
+            onAdd = { pickImages() },
+            onRemoveExisting = { material -> kept.removeAll { it == material.index } },
+        )
 
         Button(onClick = { save() }, modifier = Modifier.fillMaxWidth().height(48.dp)) {
             Text("保存")
@@ -946,12 +981,9 @@ private fun RepayEditForm(
             FilterChip(selected = !form.repaid, onClick = { form.repaid = false }, label = { Text("未还款") })
         }
 
-        // 收款方记在转账日条目上，这里只是给人看一眼；材料截图在还款日条目上也能看（换材料要去转账日条目）
+        // 收款方记在转账日条目上，这里只是给人看一眼；材料在还款日条目上也能看（换材料要去转账日条目）
         DetailRow("收款方", record.payee ?: "无")
-        record.imagePath?.let {
-            FieldLabel("材料")
-            RecordImage(repo, record.id, it)
-        }
+        MaterialSection(repo, record)
 
         Button(onClick = { save() }, modifier = Modifier.fillMaxWidth().height(48.dp)) {
             Text("保存")
@@ -963,62 +995,11 @@ private fun RepayEditForm(
     DiscardConfirmDialog(show = showDiscard, onStay = { showDiscard = false }, onDiscard = onClose, what = "这次修改")
 }
 
-// ------------------------------ 材料 ------------------------------
-
-/** 已上传的材料：按账目取图，材料换了（路径变了）重新取 */
+/** 这笔账的材料：待审核、转账日、还款日几个条目上都能看（一张一张排着，点开全屏看、能存相册） */
 @Composable
-private fun RecordImage(repo: OneRepository, recordId: Long, imagePath: String?) {
-    var bitmap by remember(imagePath) { mutableStateOf<ImageBitmap?>(null) }
-    /** 原始字节留着：全屏看的时候「保存到相册」用它 */
-    var bytes by remember(imagePath) { mutableStateOf<ByteArray?>(null) }
-    var failed by remember(imagePath) { mutableStateOf(false) }
-    LaunchedEffect(recordId, imagePath) {
-        failed = false
-        try {
-            val loaded = repo.fetchRecordImage(recordId)
-            bitmap = decodeImage(loaded)
-            failed = bitmap == null
-            bytes = loaded.takeIf { bitmap != null }
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            failed = true
-        }
-    }
-    ImageSlot(bitmap, failed, bytes, bytes?.let { savedImageName(recordId, it) } ?: "")
-}
-
-/** 材料缩略图：点开全屏看 */
-@Composable
-private fun ImageSlot(bitmap: ImageBitmap?, failed: Boolean, bytes: ByteArray?, fileName: String) {
-    var viewing by remember { mutableStateOf(false) }
-    Box(
-        modifier = Modifier
-            .fillMaxWidth()
-            .heightIn(min = 120.dp, max = 400.dp)
-            .clip(RoundedCornerShape(12.dp))
-            .background(MaterialTheme.colorScheme.surfaceVariant),
-        contentAlignment = Alignment.Center,
-    ) {
-        when {
-            bitmap != null -> {
-                // 竖图（手机截图）限高留边，其余按原比例铺满宽度
-                val tall = bitmap.width.toFloat() / bitmap.height < 0.8f
-                Image(
-                    bitmap = bitmap,
-                    contentDescription = "材料",
-                    contentScale = ContentScale.Fit,
-                    modifier = (if (tall) Modifier.fillMaxWidth().height(400.dp) else Modifier.fillMaxWidth().aspectRatio(bitmap.width.toFloat() / bitmap.height))
-                        .clickable { viewing = true },
-                )
-            }
-            failed -> Text("材料加载失败", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            else -> CircularProgressIndicator(modifier = Modifier.size(24.dp))
-        }
-    }
-    val shown = bitmap
-    // 全屏看：底部有「保存到相册」
-    if (viewing && shown != null) {
-        FullScreenImage(shown, bytes, fileName, onDismiss = { viewing = false })
-    }
+private fun MaterialSection(repo: OneRepository, record: RecordView) {
+    val materials = record.materials
+    if (materials.isEmpty()) return
+    FieldLabel("材料")
+    RecordMaterials(repo, record.id, materials.size)
 }

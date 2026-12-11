@@ -9,8 +9,12 @@ data class MemberPrincipal(
     val memberId: Long,
     val tenantId: Long,
     val role: String,
-    /** 简洁视图：只用聊天和待办，账目 / 审核功能对它关闭 */
-    val simpleView: Boolean = false,
+    /**
+     * 报销视图（字段名沿用刚上线时的「简洁视图」）：true = 这个账号只有待办和报销，账单相关的功能对它关闭。
+     * 新账号默认是 true；管理员在用户管理里给成员打开「账目视图」就是把它改成 false。
+     * 对管理员不起作用：管理员两种视图都有（见 [SecurityUtils.hasBillView]）
+     */
+    val simpleView: Boolean = true,
 )
 
 object SecurityUtils {
@@ -22,13 +26,22 @@ object SecurityUtils {
 
     fun isAdmin(): Boolean = principal().role == "ADMIN"
 
+    /** 这个账号是不是报销视图（对管理员没有意义，见 [hasBillView]） */
     fun isSimpleView(): Boolean = principal().simpleView
 
     /**
-     * 账目 / 审核相关的接口只给完整视图的账号用。简洁视图的账号（哪怕是旧版 App、界面还没隐去这些入口）
-     * 一律拒绝；日历、未来列表这种待办也在用的接口不拒绝，只是不再返回账单
+     * 能不能用账目视图（看账单、记账）：管理员都可以；成员默认是报销视图，
+     * 要管理员在用户管理里给 TA 打开过账目视图才行。每次请求现查，改完立刻生效
+     */
+    fun hasBillView(): Boolean = isAdmin() || !principal().simpleView
+
+    /**
+     * 账单相关的接口只给有账目视图的账号用（见 [hasBillView]）。没有的一律拒绝——哪怕是旧版 App、界面还没换过来；
+     * 日历、未来列表、我的提交这种待办、报销也在用的接口不拒绝，只是不返回账单。
+     * 报销单不走这里：谁都提，报销视图里也能看、能改自己那份。
+     * 成员就算有账目视图，看到的也只有和自己相关的账单（见 RecordService.ownBillsOnly），全部账目只有管理员看得到
      */
     fun requireBillAccess() {
-        if (isSimpleView()) throw ApiException(ErrorCode.FORBIDDEN, "这个账号只开了聊天和待办功能")
+        if (!hasBillView()) throw ApiException(ErrorCode.FORBIDDEN, "这个账号用的是报销视图，不能记账")
     }
 }

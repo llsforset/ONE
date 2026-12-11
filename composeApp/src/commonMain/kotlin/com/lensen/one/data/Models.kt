@@ -21,8 +21,19 @@ data class MemberInfo(
     val joinCode: String? = null,
     /** 账号对应的账目人物；账目总览按它认出自己的账，没有账过的账号为空 */
     val personId: Long? = null,
-    /** 简洁视图（管理员指定）：只用聊天、待办和设置，记账、审核相关的都隐去 */
+    /**
+     * 报销视图（字段名沿用刚上线时的「简洁视图」）：true = 这个账号只有待办和报销。
+     * 新账号默认是 true；成员要管理员在用户管理里给 TA 打开账目视图才是 false（改完服务端会推个信号，App 马上换过去）。
+     * 对管理员不起作用：管理员两种视图都有，在日历页的悬浮按钮上来回切（记在本机，见 TokenStore.readExpenseView）
+     */
     val simpleView: Boolean = false,
+    /**
+     * 在「我 → 通知与推送」里打开了内置的长连接推送：这个账号的通知只走长连接，不走阿里云（服务器按它分流）。
+     * 默认关着。按账号记：同一个账号在别的设备上也是这个设置
+     */
+    val pushSse: Boolean = false,
+    /** 服务器开没开阿里云推送这一路（配置了才是 true）。没开的话 App 直接用自己的长连接 */
+    val emasPush: Boolean = false,
 )
 
 @Serializable
@@ -31,8 +42,10 @@ data class MemberBrief(
     val username: String,
     val displayName: String,
     val role: String,
-    /** 简洁视图（管理员指定） */
+    /** 报销视图（新账号默认是）；false = 管理员给 TA 打开过账目视图。字段名沿用「简洁视图」 */
     val simpleView: Boolean = false,
+    /** 管理员备注的名称。成员的接口不会带回 */
+    val realName: String? = null,
 )
 
 @Serializable
@@ -65,6 +78,8 @@ data class RecordView(
     val repayment: String? = null,
     val personId: Long? = null,
     val personName: String,
+    /** 关联人账号的名称备注。只有管理员能看到 */
+    val personRealName: String? = null,
     /** 这个人物对应的账号；手写的关联人为 null */
     val personMemberId: Long? = null,
     /** 这个人物名下一共有几笔账单（改关联人时它们会一起改） */
@@ -86,10 +101,17 @@ data class RecordView(
     /** 收款方（手输，选填）；没填为 null，界面上显示「无」 */
     val payee: String? = null,
     val rejectReason: String? = null,
+    /** 第一张材料；没有材料为 null */
     val imagePath: String? = null,
+    /** 全部材料（按顺序）；没有材料为空 */
+    val imagePaths: List<String> = emptyList(),
     val submittedByMemberId: Long,
     val submittedByName: String,
+    /** 提交人的名称备注。只有管理员能看到 */
+    val submittedByRealName: String? = null,
     val approvedByName: String? = null,
+    /** 审批人的名称备注。只有管理员能看到 */
+    val approvedByRealName: String? = null,
     val createdAt: String? = null,
     /** 待办重复规则：NONE / DAILY / WEEKLY / MONTHLY / YEARLY */
     val repeat: String = "NONE",
@@ -97,11 +119,22 @@ data class RecordView(
     val doneDates: List<String> = emptyList(),
 )
 
+/** 报销单：类目（title）+ 金额 + 日期，提交后审核，通过后待结算。没有关联人、渠道、还款这些 */
+val RecordView.isExpense: Boolean get() = type == "EXPENSE"
+
+/** 这笔账的全部材料（按顺序）。老服务端只返回第一张 imagePath，那就按它算 */
+val RecordView.materials: List<String> get() = imagePaths.ifEmpty { listOfNotNull(imagePath) }
+
+/** 这笔账有没有材料（列表卡片上的「有材料」用它） */
+val RecordView.hasMaterial: Boolean get() = imagePath != null || imagePaths.isNotEmpty()
+
 @Serializable
 data class ConversationView(
     val id: Long,
     val peerMemberId: Long,
     val peerName: String,
+    /** 对方的名称备注。只有管理员能看到 */
+    val peerRealName: String? = null,
     val peerChatId: String,
     val lastMessage: String? = null,
     val lastMessageAt: String? = null,
@@ -193,7 +226,10 @@ data class CreateRecordBody(
     val repayRemindAt: String? = null,
     val endAt: String? = null,
     val remindAt: String? = null,
+    /** 第一张材料（上传后的路径）：旧服务端只认这一张 */
     val imagePath: String? = null,
+    /** 全部材料（上传后的路径，按顺序）；没有材料不带 */
+    val imagePaths: List<String>? = null,
     val remark: String? = null,
     /** 备注（待办选填） */
     val note: String? = null,
@@ -207,13 +243,13 @@ data class CreateRecordBody(
 data class ApproveBody(
     /** 不填则沿用提交时的转账时间 */
     val occurAt: String? = null,
-    /** 还款时间（管理员必填） */
-    val repayAt: String,
+    /** 还款时间（账单审批必填；报销单不传） */
+    val repayAt: String? = null,
     /** 单独设置的还款提醒时间（选填）：到还款时间本来就会提醒一次，填了就在这个时间另外再提醒一次 */
     val repayRemindAt: String? = null,
     /** 不填则沿用提交时绑定的账号 */
     val personId: Long? = null,
-    val channelId: Long,
+    val channelId: Long? = null,
     val amount: String? = null,
     val remindAt: String? = null,
 )
@@ -235,9 +271,8 @@ data class UpdateBillBody(
     val settlement: String? = null,
     /** REPAID / UNPAID（还款日条目）。改它时同理带上 settlement */
     val repayment: String? = null,
-    /** 新材料（已上传后的存储路径）；与 removeImage 互斥 */
-    val imagePath: String? = null,
-    val removeImage: Boolean? = null,
+    /** 改材料：传改完之后的整份清单（已上传后的路径，全删掉就传空清单）；不传 = 不动 */
+    val imagePaths: List<String>? = null,
     /** 改关联人：挂到这个账号的人物下（带了 personName 时以账号为准）。这个人物名下的所有账单会一起改 */
     val relatedMemberId: Long? = null,
     /** 改关联人：手写姓名，挂到同名人物下（没有则新建） */
@@ -303,7 +338,51 @@ data class CreateUserBody(
 data class RoleBody(val role: String)
 
 @Serializable
+data class RealNameBody(val realName: String = "")
+
+@Serializable
 data class SimpleViewBody(val simpleView: Boolean)
+
+/** 「我 → 通知与推送」：开 / 关内置的长连接推送 */
+@Serializable
+data class PushSseBody(val sse: Boolean)
+
+// ---------- 使用反馈 ----------
+
+@Serializable
+data class FeedbackBody(val content: String)
+
+/** 一条使用反馈。memberRealName（名称备注）只有管理员拿得到 */
+@Serializable
+data class FeedbackView(
+    val id: Long,
+    val memberId: Long,
+    val memberName: String,
+    val memberRealName: String? = null,
+    val content: String,
+    val createdAt: String,
+)
+
+/** 还没看过的反馈有几条（管理员「我」上的红点） */
+@Serializable
+data class FeedbackUnread(val count: Int = 0)
+
+/** 看过了：maxId = 这次看到过的最后一条反馈的 id，比它新的才算没看过 */
+@Serializable
+data class FeedbackSeenBody(val maxId: Long)
+
+/** 把一个用户 ID 加进保护名单 */
+@Serializable
+data class ChatIdBody(val chatId: String)
+
+/** 用户 ID 保护名单里的一项 */
+@Serializable
+data class ProtectedIdView(
+    val memberId: Long,
+    val chatId: String,
+    val displayName: String,
+    val username: String,
+)
 
 @Serializable
 data class AssignBody(val adminId: Long? = null)

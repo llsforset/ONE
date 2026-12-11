@@ -2,6 +2,7 @@
 
 import org.jetbrains.compose.desktop.application.dsl.TargetFormat
 import org.jetbrains.kotlin.gradle.dsl.JvmTarget
+import java.util.Properties
 
 plugins {
     alias(libs.plugins.kotlinMultiplatform)
@@ -25,6 +26,30 @@ fun currentDesktopComposeArtifact(): String {
         else -> error("Compose Desktop 不支持的操作系统: $os")
     }
 }
+
+// ---------- 阿里云推送的厂商通道（App 的进程不在时由手机厂商的系统弹通知）----------
+// 哪一家配了，就把那一家的适配包打进包里、App 启动时注册它（见 push/VendorPush.kt）。没配的不进包。
+// 参数放 local.properties（不入库），键名：
+//   one.push.huawei.appId             华为 App ID
+//   one.push.honor.appId              荣耀 App ID
+//   one.push.xiaomi.appId / appKey    小米 AppID、AppKey
+//   one.push.oppo.appKey / appSecret  OPPO AppKey、AppSecret（给客户端的是 AppSecret；MasterSecret 填在阿里云控制台）
+//   one.push.vivo.appId / appKey      vivo AppID、AppKey
+// 要填两个的那几家，两个都填了才算配了
+val pushLocal = Properties().apply {
+    rootProject.file("local.properties").takeIf { it.exists() }?.inputStream()?.use { load(it) }
+}
+
+fun pushParam(key: String): String? = pushLocal.getProperty("one.push.$key")?.trim()?.takeIf { it.isNotEmpty() }
+
+fun pushPair(first: String, second: String): Pair<String, String>? =
+    pushParam(first)?.let { a -> pushParam(second)?.let { b -> a to b } }
+
+val pushHuaweiAppId = pushParam("huawei.appId")
+val pushHonorAppId = pushParam("honor.appId")
+val pushXiaomi = pushPair("xiaomi.appId", "xiaomi.appKey")
+val pushOppo = pushPair("oppo.appKey", "oppo.appSecret")
+val pushVivo = pushPair("vivo.appId", "vivo.appKey")
 
 kotlin {
     // Android
@@ -77,6 +102,18 @@ kotlin {
                 implementation("com.squareup.okhttp3:okhttp") { version { strictly("4.12.0") } }
                 // 消息通知的长连接（SSE）：PushConnectionService 用，版本和 OkHttp 引擎保持一致
                 implementation("com.squareup.okhttp3:okhttp-sse") { version { strictly("4.12.0") } }
+                // 阿里云 EMAS 移动推送：默认的推送方式（见 push/EmasPush.kt、PushMode.kt）。自建的长连接也留着，
+                // 在「通知与推送」里可以当备用打开
+                implementation(libs.aliyun.push)
+                // 厂商通道的基础适配包一定要带：「辅助弹窗」的中转页 PushPopupActivity 继承的类在里面
+                implementation(libs.aliyun.push.third)
+                // 各家的适配包（会带上那一家自己的推送 SDK）：在 local.properties 里配了哪家才打进哪家，没配的不进包。
+                // 注册它们的代码用反射找类（见 push/VendorPush.kt），没打进包的就是没配
+                if (pushHuaweiAppId != null) implementation(libs.aliyun.push.huawei)
+                if (pushHonorAppId != null) implementation(libs.aliyun.push.honor)
+                if (pushXiaomi != null) implementation(libs.aliyun.push.xiaomi)
+                if (pushOppo != null) implementation(libs.aliyun.push.oppo)
+                if (pushVivo != null) implementation(libs.aliyun.push.vivo)
             }
         }
 
@@ -91,6 +128,14 @@ kotlin {
         val desktopMain by getting {
             dependencies {
                 implementation("${currentDesktopComposeArtifact()}:${libs.versions.composeMultiplatform.get()}")
+                implementation(libs.ktor.client.cio)
+            }
+        }
+
+        // Web 和桌面一样要有自己的 HTTP 引擎，commonMain 里的 HttpClient 才能编过
+        val wasmJsMain by getting {
+            dependencies {
+                implementation(libs.ktor.client.js)
             }
         }
     }
@@ -101,11 +146,30 @@ android {
     compileSdk = libs.versions.androidCompileSdk.get().toInt()
 
     defaultConfig {
-        applicationId = "com.lensen.one"
+        // 包名是 com.albatross.one（阿里云推送只认控制台里登记的这个包名，见 push/EmasPush.kt）。
+        // 1.1.8 之前是 com.lensen.one，那个包名没在阿里云登记，所以换了；代码里的类名不变，只是装到手机上的包名变了。
+        // 要打旧包名的包：-Pone.applicationId=com.lensen.one
+        applicationId = (findProperty("one.applicationId") as String?)?.takeIf { it.isNotBlank() } ?: "com.albatross.one"
         minSdk = libs.versions.androidMinSdk.get().toInt()
         targetSdk = libs.versions.androidTargetSdk.get().toInt()
-        versionCode = 11
-        versionName = "1.1.7"
+        versionCode = 12
+        versionName = "1.1.8"
+
+        // 厂商通道的参数编进 BuildConfig（App 启动时按它注册，见 push/VendorPush.kt）；
+        // 华为、荣耀、vivo 的 SDK 是从清单的 meta-data 里读参数的，也从这里填进清单（没配是空的）
+        fun quoted(value: String?) = "\"" + (value ?: "") + "\""
+        buildConfigField("String", "PUSH_HUAWEI_APP_ID", quoted(pushHuaweiAppId))
+        buildConfigField("String", "PUSH_HONOR_APP_ID", quoted(pushHonorAppId))
+        buildConfigField("String", "PUSH_XIAOMI_APP_ID", quoted(pushXiaomi?.first))
+        buildConfigField("String", "PUSH_XIAOMI_APP_KEY", quoted(pushXiaomi?.second))
+        buildConfigField("String", "PUSH_OPPO_APP_KEY", quoted(pushOppo?.first))
+        buildConfigField("String", "PUSH_OPPO_APP_SECRET", quoted(pushOppo?.second))
+        buildConfigField("String", "PUSH_VIVO_APP_ID", quoted(pushVivo?.first))
+        buildConfigField("String", "PUSH_VIVO_APP_KEY", quoted(pushVivo?.second))
+        manifestPlaceholders["pushHuaweiAppId"] = pushHuaweiAppId ?: ""
+        manifestPlaceholders["pushHonorAppId"] = pushHonorAppId ?: ""
+        manifestPlaceholders["pushVivoAppId"] = pushVivo?.first ?: ""
+        manifestPlaceholders["pushVivoAppKey"] = pushVivo?.second ?: ""
     }
 
     packaging {
@@ -121,11 +185,13 @@ android {
     buildTypes {
         // 默认连的服务器按构建类型区分：调试包是模拟器访问开发机的地址，发布包连线上（见 ServerConfig.android.kt）
         debug {
-            buildConfigField("String", "DEFAULT_BASE_URL", "\"http://10.0.2.2:8090\"")
+            // 调试包装到真手机上时换成本机的局域网地址：-Pone.baseUrl=http://192.168.0.2:8090（手机和电脑连同一个 Wi-Fi）
+            val debugBaseUrl = (findProperty("one.baseUrl") as String?)?.trim()?.trimEnd('/')?.takeIf { it.isNotEmpty() }
+            buildConfigField("String", "DEFAULT_BASE_URL", "\"" + (debugBaseUrl ?: "http://10.0.2.2:8090") + "\"")
         }
         release {
             isMinifyEnabled = false
-            buildConfigField("String", "DEFAULT_BASE_URL", "\"http://47.103.65.160:443\"")
+            buildConfigField("String", "DEFAULT_BASE_URL", "\"https://47.103.65.160\"")
             // 项目还没有正式签名证书，发布包先用调试证书签：已装的也都是调试证书签的，能直接覆盖升级。
             // 换正式证书前要记得：换过之后旧包都得卸载重装
             signingConfig = signingConfigs.getByName("debug")

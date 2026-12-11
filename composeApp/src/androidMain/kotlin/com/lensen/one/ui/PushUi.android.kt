@@ -47,7 +47,7 @@ actual fun NotificationPermissionRequest() {
     val context = LocalContext.current
     val launcher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
         // 常驻的连接通知是服务启动时就发的，那时权限还没给、被系统丢了：给了就让它再发一次
-        if (granted) PushManager.onLoggedIn()
+        if (granted) PushManager.onLoggedIn(null)
     }
     LaunchedEffect(Unit) {
         // 安卓 13 以前装上就能发通知，没有这个权限可问

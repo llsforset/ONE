@@ -5,6 +5,7 @@ import com.lensen.one.server.entity.Record
 import com.lensen.one.server.entity.RecordType
 import com.lensen.one.server.entity.Repeat
 import com.lensen.one.server.entity.Repayment
+import com.lensen.one.server.entity.materials
 import com.lensen.one.server.mapper.ChannelMapper
 import com.lensen.one.server.mapper.MemberMapper
 import com.lensen.one.server.mapper.MessageMapper
@@ -91,6 +92,12 @@ class Jobs(
                 recordMapper.updateById(r)
                 continue
             }
+            // 两条提醒挨得很近时只推一次。计划时间那条已经送出过，这条就只记账、不再推
+            if (singleShotReminder(r) && r.remindedAtOccur && !r.occurAt!!.isAfter(now)) {
+                r.reminded = true
+                recordMapper.updateById(r)
+                continue
+            }
             val title = "ONE 提醒"
             val content = describe(r, personNames, channelNames, fmt) + " · 到提醒时间了"
             if (pushService.sendToMember(member, title, content)) {
@@ -101,6 +108,8 @@ class Jobs(
                     r.reminded = next == null
                 } else {
                     r.reminded = true
+                    // 计划时间也已经到了、又和这条挨得很近：算一起送过，避免下一轮再推「已到计划时间」
+                    if (singleShotReminder(r) && !r.occurAt!!.isAfter(now)) r.remindedAtOccur = true
                 }
                 recordMapper.updateById(r)
             }
@@ -114,9 +123,12 @@ class Jobs(
                 recordMapper.updateById(r)
                 continue
             }
-            // remind_at 提醒与计划时间提醒若几乎同时到点，只推一次（避免重复打扰）
-            val remindJustFired = r.remindAt != null && !r.reminded &&
-                !r.remindAt!!.isBefore(now.minusMinutes(1))
+            // 提醒时间那条已经送出、两个时间点又挨得很近：这一条不再推。没送出去的不能在这里标掉，否则人上线后补不回来
+            if (r.reminded && remindersNearlySimultaneous(r.remindAt, r.occurAt)) {
+                r.remindedAtOccur = true
+                recordMapper.updateById(r)
+                continue
+            }
             val member = memberMapper.selectById(r.memberId)
             if (member == null) {
                 r.remindedAtOccur = true
@@ -124,11 +136,6 @@ class Jobs(
                 continue
             }
             if (hidesBills(r, member)) {
-                r.remindedAtOccur = true
-                recordMapper.updateById(r)
-                continue
-            }
-            if (remindJustFired) {
                 r.remindedAtOccur = true
                 recordMapper.updateById(r)
                 continue
@@ -155,7 +162,11 @@ class Jobs(
                 else -> " · 已过还款时间，还没还款"
             }
             val content = describe(r, personNames, channelNames, fmt) + tail
-            if (repaymentNotifiees(r).any { pushService.sendToMember(it, "ONE 还款提醒", content) }) {
+            val notifiees = repaymentNotifiees(r)
+            // 每位管理员都送。有人收到就记上：一个人都不在线时留到下一轮再试。
+            // 不能用 any：它在第一个成功之后就停，后面的人这次没送到，标记一写上也补不回来
+            val delivered = notifiees.map { pushService.sendToMember(it, "ONE 还款提醒", content) }
+            if (delivered.any { it }) {
                 r.remindedRepay = r.remindedRepay || flags.due
                 // 到还款时间这条发了，同一轮里一起到点的单独提醒就不另发，直接算发过
                 r.remindedRepayCustom = r.remindedRepayCustom || flags.custom || flags.due
@@ -186,7 +197,7 @@ class Jobs(
         return null
     }
 
-    /** 还款提醒只发给管理员（还款时间是管理员填的，成员端不展示）：优先审批人，没有则发给本租户全部管理员 */
+    /** 还款提醒只发给管理员（还款时间是管理员填的，成员端不展示）：优先审批人，没有则发给本租户全部管理员（管理员两种视图都有） */
     private fun repaymentNotifiees(record: Record): List<com.lensen.one.server.entity.Member> {
         val tenantId = record.tenantId ?: return emptyList()
         val admins = memberMapper.selectList(
@@ -194,15 +205,13 @@ class Jobs(
                 .eq("tenant_id", tenantId)
                 .eq("role", "ADMIN")
         )
-        // 开了简洁视图的管理员看不到账单，还款提醒也不发给 TA
-        val full = admins.filter { !it.simpleView }
-        val approver = record.approvedBy?.let { id -> full.firstOrNull { it.id == id } }
-        return if (approver != null) listOf(approver) else full
+        val approver = record.approvedBy?.let { id -> admins.firstOrNull { it.id == id } }
+        return if (approver != null) listOf(approver) else admins
     }
 
-    /** 这个人开了简洁视图时，账单的提醒直接算发过：TA 看不到账单，也不该收到账单的通知 */
+    /** 这个人只有报销视图（成员）时，账单的提醒直接算发过：TA 看不到账单，也不该收到账单的通知 */
     private fun hidesBills(record: Record, member: com.lensen.one.server.entity.Member): Boolean =
-        record.type == RecordType.BILL && member.simpleView
+        record.type == RecordType.BILL && member.role != com.lensen.one.server.entity.Role.ADMIN && member.simpleView
 
     private fun describe(
         record: Record,
@@ -241,19 +250,23 @@ class Jobs(
                     .expiredBefore(cutoff)
             )
             if (expired.isEmpty()) continue
-            // 截图文件连带物理删除
-            expired.forEach { it.imagePath?.let(fileStorageService::delete) }
+            // 材料文件连带物理删除（一笔账可以有多张）
+            expired.forEach { it.materials().forEach(fileStorageService::delete) }
             deleted += recordMapper.deleteByIds(expired.map { it.id!! })
         }
         if (deleted > 0) log.info("过期清理：删除 {} 条账单", deleted)
 
-        // 选了材料却没保存表单的上传文件没有任何账目引用，没人删它，一起清掉
-        // 账目的材料和聊天图片都算有人用：选了却没保存的上传文件没有任何引用，没人删它，一起清掉
-        val referenced = recordMapper.selectObjs<String>(
-            QueryWrapper<Record>().select("image_path").isNotNull("image_path")
-        ).toSet() + messageMapper.selectObjs<String>(
-            QueryWrapper<com.lensen.one.server.entity.Message>().select("image_path").isNotNull("image_path")
-        ).toSet()
+        // 选了材料却没保存表单的上传文件没有任何引用，没人删它，一起清掉。
+        // 账目的材料（第一张在 image_path，其余在 image_paths）和聊天图片都算有人用
+        val referenced = (
+            recordMapper.selectObjs<String>(
+                QueryWrapper<Record>().select("image_path").isNotNull("image_path")
+            ) + recordMapper.selectObjs<String>(
+                QueryWrapper<Record>().select("image_paths").isNotNull("image_paths")
+            ).flatMap { it.split(',') } + messageMapper.selectObjs<String>(
+                QueryWrapper<com.lensen.one.server.entity.Message>().select("image_path").isNotNull("image_path")
+            )
+            ).toSet()
         val orphans = fileStorageService.deleteOrphans(referenced)
         if (orphans > 0) log.info("过期清理：删除 {} 个未使用的上传文件", orphans)
     }
@@ -277,6 +290,17 @@ internal data class RepayRemindersDue(
     /** 单独设的提醒时间那条要发 */
     val custom: Boolean,
 )
+
+/** 提醒时间和计划时间挨得足够近，两条合成一次推送。超过 1 分钟就各推各的 */
+internal fun remindersNearlySimultaneous(remindAt: LocalDateTime?, occurAt: LocalDateTime?): Boolean {
+    if (remindAt == null || occurAt == null) return false
+    return Duration.between(remindAt, occurAt).abs() <= Duration.ofMinutes(1)
+}
+
+/** 非重复待办、以及账单：两条时间点挨得很近时只推一次。重复待办只走提醒指针，不走这条 */
+private fun singleShotReminder(record: Record): Boolean =
+    (record.type != RecordType.TODO || record.repeatRule == "NONE") &&
+        remindersNearlySimultaneous(record.remindAt, record.occurAt)
 
 /** 还款提醒两个时间点各提醒一次、各记各的：到还款时间（remindedRepay）、单独设的提醒时间（remindedRepayCustom）。
  *  两个都到点了（服务停过一阵，或两个时间设得一样）只发「已到还款时间」这一条，免得连发两条。 */

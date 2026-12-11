@@ -47,7 +47,7 @@ import com.lensen.one.data.PersonSuggestion
 import com.lensen.one.data.PresetView
 import com.lensen.one.data.RecordView
 import com.lensen.one.data.UpdateTodoBody
-import com.lensen.one.data.rememberImagePicker
+import com.lensen.one.data.rememberMultiImagePicker
 import com.lensen.one.ui.AmountKeyboard
 import com.lensen.one.ui.BackHandler
 import com.lensen.one.ui.DateField
@@ -233,7 +233,7 @@ private fun FormBody(content: @Composable () -> Unit) {
  * 账目只到天：转账、还款都不选几点几分（服务端存的是带时刻的时间，时刻在内部取一个合理的值，表单里不露出来）。
  * 先在日历上点了格子再进来，转账日期默认就是那一天
  * 校验是行内的：一次把所有没填对的字段标红，顺序和表单从上到下一致。
- * 材料是选了就上传（见 MaterialPicker），保存时交给服务端的是上传后的路径。
+ * 材料可以有多张，选了就上传（见 MaterialGrid），保存时交给服务端的是上传后的路径。
  */
 @Composable
 fun AddBillScreen(
@@ -254,10 +254,11 @@ fun AddBillScreen(
     var persons by remember { mutableStateOf<List<PersonSuggestion>>(emptyList()) }
     var channelId by remember { mutableStateOf<Long?>(null) }
     var amountText by remember { mutableStateOf("") }
-    /** 材料：选了就马上上传。imageBytes 是本机那份（显示小图用），imagePath 是上传后的路径（保存时交给服务端） */
-    var imageBytes by remember { mutableStateOf<ByteArray?>(null) }
-    var imagePath by remember { mutableStateOf<String?>(null) }
-    var uploadState by remember { mutableStateOf(UploadState.NONE) }
+    /** 材料：可以有多张，选了就马上上传（见 MaterialUploader） */
+    val uploader = rememberMaterialUploader(repo, showMessage, onSessionExpired)
+    val pickImages = rememberMultiImagePicker(maxItems = MAX_MATERIALS) { picks ->
+        uploader.add(picks, already = 0)
+    }
     /** 收款方：手输，选填；名单是这个团队输入过的，最近用过的在前 */
     var payeeText by remember { mutableStateOf("") }
     var payeeExpanded by remember { mutableStateOf(false) }
@@ -283,19 +284,6 @@ fun AddBillScreen(
     var submitted by remember { mutableStateOf(false) }
     var showDiscard by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
-
-    val pickImage = rememberImagePicker { bytes, mime, name ->
-        imageBytes = bytes
-        imagePath = null
-        uploadState = UploadState.UPLOADING
-        scope.launch {
-            // 不盖全屏的转圈：材料位自己的小图上有进度
-            safeCall(setBusy = {}, showMessage, onSessionExpired) {
-                imagePath = repo.uploadImage(bytes, name ?: "shot.png", mime ?: "image/png").path
-            }
-            uploadState = if (imagePath == null) UploadState.FAILED else UploadState.DONE
-        }
-    }
 
     LaunchedEffect(Unit) {
         loadOr(onSessionExpired, showMessage, "bill-form") {
@@ -326,7 +314,7 @@ fun AddBillScreen(
     val errors = listOfNotNull(if (isAdmin) personError else null, channelError, amountError, repayError, remindError)
 
     val dirty = personText.isNotEmpty() || relatedMemberId != null || channelId != null || amountText.isNotEmpty() ||
-        imageBytes != null || payeeText.isNotBlank() || occurDate != defaultDate || repayDate != null || remindOn
+        uploader.items.isNotEmpty() || payeeText.isNotBlank() || occurDate != defaultDate || repayDate != null || remindOn
 
     /** 提醒时间回到「跟随还款时间」 */
     fun syncRemind() {
@@ -349,28 +337,25 @@ fun AddBillScreen(
             showMessage(if (errors.size == 1) errors.first() else "有 ${errors.size} 处还没填对，已标红")
             return
         }
-        // 材料没传完 / 传失败了都不让保存：界面上明明有张图，存下来却没有就说不清了
-        if (uploadState == UploadState.UPLOADING) {
-            showMessage("材料还在上传，稍等一下再保存")
-            return
-        }
-        if (uploadState == UploadState.FAILED) {
-            showMessage("材料上传失败，换一张或者删掉它再保存")
+        // 材料没传完 / 传失败了都不让保存：界面上明明有图，存下来却没有就说不清了
+        uploader.blockedReason?.let {
+            showMessage(it)
             return
         }
         scope.launch {
             safeCall(setBusy, showMessage, onSessionExpired) {
                 val cid = channelId!!
-                // 材料选了就已经传好了（imagePath 是上传后的路径）
+                // 材料选了就已经传好了
+                val images = uploader.uploaded
                 val payee = payeeText.trim().takeIf { it.isNotEmpty() }
                 if (isAdmin) {
                     repo.addBillDirect(
                         relatedMemberId, personText.trim(), cid, amount, occurAt,
-                        repayAtOf(repayDate!!, occurAt), imagePath, repayRemindAt = remindPicked, payee = payee,
+                        repayAtOf(repayDate!!, occurAt), images, repayRemindAt = remindPicked, payee = payee,
                     )
                     onDone("已记一笔")
                 } else {
-                    repo.submitBill(cid, amount, occurAt, imagePath, payee)
+                    repo.submitBill(cid, amount, occurAt, images, payee)
                     onDone("已提交审核，通过后记入日历")
                 }
             }
@@ -499,17 +484,13 @@ fun AddBillScreen(
                 }
 
                 FieldLabel("材料", optional = true)
-                // 选了就上传：传成功了这里才有一张小图（可以点开看、可以撤掉）
-                MaterialPicker(
-                    bytes = imageBytes,
-                    path = imagePath,
-                    state = uploadState,
-                    onPick = { pickImage() },
-                    onRemove = {
-                        imageBytes = null
-                        imagePath = null
-                        uploadState = UploadState.NONE
-                    },
+                // 选了就上传：可以一次选多张，传成功了材料位上各有各的小图（可以点开看、可以撤掉）
+                MaterialGrid(
+                    repo = repo,
+                    existing = emptyList(),
+                    uploader = uploader,
+                    onAdd = { pickImages() },
+                    onRemoveExisting = {},
                 )
 
                 Button(onClick = { submit() }, modifier = Modifier.fillMaxWidth().height(48.dp)) {
@@ -776,4 +757,107 @@ fun AddTodoScreen(
     }
 
     DiscardConfirmDialog(show = showDiscard, onStay = { showDiscard = false }, onDiscard = onClose, what = "这个待办")
+}
+
+/** 报销单：报销事由、金额、日期，材料可以多张。提交后等管理员审核，通过后待结算 */
+@Composable
+fun AddExpenseScreen(
+    repo: OneRepository,
+    onClose: () -> Unit,
+    onDone: (String) -> Unit,
+    setBusy: (Boolean) -> Unit,
+    showMessage: (String) -> Unit,
+    onSessionExpired: () -> Unit,
+    /** 日历上选中的那一天：先点格子再报销，日期默认就是它 */
+    initialDate: LocalDate? = null,
+) {
+    var title by remember { mutableStateOf("") }
+    var amountText by remember { mutableStateOf("") }
+    var date by remember { mutableStateOf(initialDate ?: DateUtil.today()) }
+    var submitted by remember { mutableStateOf(false) }
+    var showDiscard by remember { mutableStateOf(false) }
+    val uploader = rememberMaterialUploader(repo, showMessage, onSessionExpired)
+    val pickImages = rememberMultiImagePicker(maxItems = MAX_MATERIALS) { picks ->
+        uploader.add(picks, already = 0)
+    }
+    val scope = rememberCoroutineScope()
+    val initHour = remember { currentHour() }
+    val initMinute = remember { currentMinute() }
+    val amount = amountText.trim()
+    val amountValid = Regex("^\\d{1,10}(\\.\\d{1,2})?$").matches(amount) && (amount.toDoubleOrNull() ?: 0.0) > 0
+    val titleError = if (title.isBlank()) "请填写报销事由" else null
+    val amountError = if (!amountValid) "请填写大于 0 的金额，最多两位小数" else null
+    val dirty = title.isNotBlank() || amountText.isNotEmpty() || uploader.items.isNotEmpty() || date != DateUtil.today()
+
+    fun requestClose() {
+        if (dirty) showDiscard = true else onClose()
+    }
+    BackHandler { requestClose() }
+
+    fun submit() {
+        submitted = true
+        val errors = listOfNotNull(titleError, amountError)
+        if (errors.isNotEmpty()) {
+            showMessage(if (errors.size == 1) errors.first() else "有 ${errors.size} 处还没填对")
+            return
+        }
+        uploader.blockedReason?.let { showMessage(it); return }
+        scope.launch {
+            safeCall(setBusy, showMessage, onSessionExpired) {
+                repo.submitExpense(title.trim(), amount, DateUtil.at(date, initHour, initMinute), uploader.uploaded)
+                onDone("报销单已提交，等待审核")
+            }
+        }
+    }
+
+    Surface(modifier = Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
+        Column(Modifier.fillMaxSize()) {
+            FormHeader("费用报销", onClose = { requestClose() })
+            FormBody {
+                OutlinedTextField(
+                    value = title,
+                    onValueChange = { title = it.take(64) },
+                    label = { Text("报销事由") },
+                    placeholder = { Text("比如打车、餐费、办公用品") },
+                    modifier = Modifier.fillMaxWidth(),
+                    singleLine = true,
+                    isError = submitted && titleError != null,
+                    supportingText = { if (submitted && titleError != null) Text(titleError) },
+                )
+                OutlinedTextField(
+                    value = amountText,
+                    onValueChange = { amountText = it },
+                    label = { Text("金额（元，最多两位小数）") },
+                    modifier = Modifier.fillMaxWidth(),
+                    singleLine = true,
+                    keyboardOptions = AmountKeyboard,
+                    isError = (submitted || amountText.isNotBlank()) && !amountValid,
+                    supportingText = {
+                        if ((submitted || amountText.isNotBlank()) && !amountValid) Text(amountError ?: "")
+                    },
+                )
+                DateField("日期", date, { date = it }, Modifier.fillMaxWidth())
+                FieldLabel("材料", optional = true)
+                MaterialGrid(
+                    repo = repo,
+                    existing = emptyList(),
+                    uploader = uploader,
+                    onAdd = { pickImages() },
+                    onRemoveExisting = {},
+                )
+                Button(onClick = { submit() }, modifier = Modifier.fillMaxWidth().height(48.dp)) {
+                    Text("提交审核")
+                }
+                // 提交之后的去向说清楚，免得以为提交了就完事
+                Text(
+                    "提交后由管理员审核，通过后进入待结算",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(top = 4.dp),
+                )
+                Spacer(Modifier.height(24.dp))
+            }
+        }
+    }
+    DiscardConfirmDialog(show = showDiscard, onStay = { showDiscard = false }, onDiscard = onClose, what = "这张报销单")
 }

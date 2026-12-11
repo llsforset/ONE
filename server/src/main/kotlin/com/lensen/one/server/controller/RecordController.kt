@@ -14,6 +14,7 @@ import com.lensen.one.server.dto.RejectRequest
 import com.lensen.one.server.dto.TodoUpdateRequest
 import com.lensen.one.server.service.FileStorageService
 import com.lensen.one.server.service.RecordService
+import com.lensen.one.server.entity.materials
 import jakarta.servlet.http.HttpServletResponse
 import jakarta.validation.Valid
 import org.springframework.web.bind.annotation.DeleteMapping
@@ -36,12 +37,13 @@ class RecordController(
 
     /**
      * 查询账目：
-     * - month=yyyy-MM → 日历月视图（已通过账单：管理员全租户、成员只有自己名下的 + 自己的待办）
+     * - month=yyyy-MM → 日历月视图（已通过账单：管理员全租户、成员只有自己名下的 + 已通过的报销单 + 自己的待办）
      * - future=true   → 未来账单/待办列表（账单同样只有自己名下的，管理员除外）
-     * - pending=true  → 待审核列表（仅管理员，按审核分配过滤）
+     * - pending=true  → 待审核列表（仅管理员，按审核分配过滤；账单、报销单都在，显不显示哪种由 App 按当前视图定）
      * - reviewed=true → 已审核列表（仅管理员，全部可见）
      * - mine=true     → 我的提交（含审批状态与驳回原因）
      * - all=true      → 全部已审核账单（不分月份；管理员全租户、成员只有自己名下的）：账目总览从这一份算各种统计
+     * - expenses=true → 全部已通过的报销单（不分月份；管理员全租户、成员只有自己提交的）：报销总览用
      */
     @GetMapping
     fun list(
@@ -51,6 +53,7 @@ class RecordController(
         @RequestParam(required = false) reviewed: Boolean?,
         @RequestParam(required = false) mine: Boolean?,
         @RequestParam(required = false) all: Boolean?,
+        @RequestParam(required = false) expenses: Boolean?,
     ): ApiResponse<List<RecordView>> {
         val data = when {
             pending == true -> recordService.pendingList()
@@ -58,6 +61,7 @@ class RecordController(
             mine == true -> recordService.mine()
             future == true -> recordService.futureList()
             all == true -> recordService.allBills()
+            expenses == true -> recordService.allExpenses()
             !month.isNullOrBlank() -> recordService.monthView(month)
             else -> throw ApiException(ErrorCode.BAD_REQUEST, "需提供 month / future / pending / reviewed / mine 参数之一")
         }
@@ -75,11 +79,19 @@ class RecordController(
     @GetMapping("/{id}")
     fun detail(@PathVariable id: Long): ApiResponse<RecordView> = ApiResponse.ok(recordService.detail(id))
 
-    /** 账目材料（鉴权后按可见性访问，不支持无凭证直链） */
+    /** 第一张材料（不带序号：旧版 App 用的是这个地址） */
     @GetMapping("/{id}/image")
-    fun image(@PathVariable id: Long, response: HttpServletResponse) {
+    fun image(@PathVariable id: Long, response: HttpServletResponse) = serveImage(id, 0, response)
+
+    /** 第 index 张材料（从 0 起）：一笔账可以有多张，新版 App 按序号一张一张取 */
+    @GetMapping("/{id}/image/{index}")
+    fun imageAt(@PathVariable id: Long, @PathVariable index: Int, response: HttpServletResponse) =
+        serveImage(id, index, response)
+
+    /** 账目材料（鉴权后按可见性访问，不支持无凭证直链） */
+    private fun serveImage(id: Long, index: Int, response: HttpServletResponse) {
         val record = recordService.readable(id)
-        val path = record.imagePath ?: throw ApiException(ErrorCode.NOT_FOUND)
+        val path = record.materials().getOrNull(index) ?: throw ApiException(ErrorCode.NOT_FOUND)
         val file = fileStorageService.open(path)
         response.contentType = fileStorageService.mimeOf(path)
         response.setHeader("Cache-Control", "private, max-age=3600")

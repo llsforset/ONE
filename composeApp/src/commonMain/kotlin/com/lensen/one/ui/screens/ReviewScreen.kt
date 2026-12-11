@@ -28,7 +28,6 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -36,6 +35,7 @@ import com.lensen.one.data.MemberInfo
 import com.lensen.one.data.OneRepository
 import com.lensen.one.data.PresetView
 import com.lensen.one.data.RecordView
+import com.lensen.one.data.isExpense
 import com.lensen.one.ui.AmountKeyboard
 import com.lensen.one.ui.DateField
 import com.lensen.one.ui.DateUtil
@@ -55,12 +55,16 @@ import kotlinx.datetime.LocalDate
 private val AmountPattern = Regex("^\\d{1,10}(\\.\\d{1,2})?$")
 
 /**
- * 审核：管理员分「待审核 / 已审核」，底部页签叫「审核」；成员看自己的提交，页签叫「我的提交」。
+ * 审核：分「待审核 / 已审核」两个页签，管理员和成员都一样，只是成员看到的全是自己的单子
+ * （页签也叫「审核」，不叫「我的提交」：成员在这里看自己提的走到哪一步了）。
  * 待审核可见性由审核分配决定；审核完成后所有管理员可见。
  * 审批时管理员确认转账日期并填还款日期（可修正渠道、金额；还款提醒平时收着，需要时再单独设）；
- * 这笔账的归属就是提交人的账号，不需要再选。
+ * 这笔账的归属就是提交人的账号，不需要再选。报销单通过不用填这些，单独确认一下。
  * 点卡片打开条目详情（转账日条目）。已审核列表里一张卡是一整笔账：结算状态、还款状态都显示，
- * 卡片上可以直接「标记已结」「标记已还」，两个状态互相独立。
+ * 卡片上可以直接「标记已结」「标记已还」，两个状态互相独立（成员没有这些按钮）。
+ * 账单和报销单放在一起显示，不跟着日历的视图走（两种视图只管日历上显示什么、总览看什么）：
+ * 有账目视图的人两种都看得到；只有报销视图的人看不了账单、也提不了，自然只有报销单
+ * （服务端就是按这个给的，这里不用再筛）。提交的入口在日历页，这里只在成员一条都没提过时的空状态里给按钮
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -73,13 +77,18 @@ fun ReviewScreen(
     onSessionExpired: () -> Unit,
     onChanged: () -> Unit,
     onOpenRecord: (Long) -> Unit,
-    /** 成员页空状态的「去提交」 */
+    /** 成员页空状态的「提交账单」（有账目视图的才有这个按钮） */
     onAddBill: () -> Unit = {},
-    /** 回报底部页签的角标：管理员 = 待审核笔数，成员 = 被驳回的提交数 */
+    /** 回报底部页签的角标：待审核 + 报销单待结算（成员再加上被驳回的） */
     onBadge: (Int) -> Unit = {},
+    /** 成员页空状态的「报销」 */
+    onAddExpense: () -> Unit = {},
 ) {
     val isAdmin = member.role == "ADMIN"
-    var adminTab by remember { mutableIntStateOf(0) }
+    /** 能不能用账目视图：管理员都能；成员要管理员给 TA 打开过。决定成员的空状态里有没有「提交账单」 */
+    val hasBillView = isAdmin || !member.simpleView
+    /** 0 = 待审核，1 = 已审核 */
+    var tab by remember { mutableIntStateOf(0) }
     var pending by remember { mutableStateOf<List<RecordView>>(emptyList()) }
     var reviewed by remember { mutableStateOf<List<RecordView>>(emptyList()) }
     var mine by remember { mutableStateOf<List<RecordView>>(emptyList()) }
@@ -105,6 +114,8 @@ fun ReviewScreen(
     var repayRemindMinute by remember { mutableIntStateOf(0) }
     var approveAmount by remember { mutableStateOf("") }
 
+    /** 报销单通过不需要填渠道和还款日，单独确认 */
+    var expenseApprove by remember { mutableStateOf<RecordView?>(null) }
     // 驳回弹窗
     var rejectTarget by remember { mutableStateOf<RecordView?>(null) }
     var rejectReason by remember { mutableStateOf("") }
@@ -114,19 +125,24 @@ fun ReviewScreen(
     /** 按当前页签取数，并把「有事待处理」的数字回报给底栏角标 */
     suspend fun load() {
         if (isAdmin) {
-            if (adminTab == 0) {
-                pending = repo.recordsPending()
-                channels = repo.channels()
-            } else {
-                reviewed = repo.recordsReviewed()
-            }
+            pending = repo.recordsPending()
+            reviewed = repo.recordsReviewed()
+            if (tab == 0) channels = repo.channels()
         } else {
             mine = repo.recordsMine()
         }
-        onBadge(if (isAdmin) pending.size else mine.count { it.status == "REJECTED" })
+        val waitingSettle = (if (isAdmin) reviewed else mine)
+            .count { it.type == "EXPENSE" && it.status == "APPROVED" && it.settlement != "SETTLED" }
+        onBadge(
+            if (isAdmin) pending.size + waitingSettle
+            else mine.count {
+                it.status == "REJECTED" || it.status == "PENDING" ||
+                    (it.type == "EXPENSE" && it.status == "APPROVED" && it.settlement != "SETTLED")
+            },
+        )
     }
 
-    LaunchedEffect(adminTab, refreshTick) {
+    LaunchedEffect(tab, refreshTick) {
         loadOr(onSessionExpired, showMessage, "review") { load() }
     }
 
@@ -137,35 +153,51 @@ fun ReviewScreen(
             safeCall(setBusy, showMessage, onSessionExpired) {
                 val updated = repo.setSettled(record, target)
                 reviewed = reviewed.map { if (it.id == updated.id) updated else it }
-                showMessage(if (target) "已标记结清" else "已改回未结算")
+                val back = if (record.type == "EXPENSE") "已改回待结算" else "已改回未结算"
+                showMessage(if (target) "已标记结清" else back)
                 onChanged()
             }
         }
     }
 
+    // 成员自己的单子也按两个页签分开：待审核的，和已经有结果的（通过 / 驳回）
+    val minePending = mine.filter { it.status == "PENDING" }
+    val mineReviewed = mine.filter { it.status == "APPROVED" || it.status == "REJECTED" }
+    val pendingCount = if (isAdmin) pending.size else minePending.size
+    // 「已审核」页签上的数字：通过了、还没结算的报销单
+    val unsettledExpenseCount = (if (isAdmin) reviewed else mineReviewed)
+        .count { it.type == "EXPENSE" && it.status == "APPROVED" && it.settlement != "SETTLED" }
     Column(Modifier.fillMaxSize()) {
         Text(
-            if (isAdmin) "审核" else "我的提交",
+            "审核",
             style = MaterialTheme.typography.titleLarge,
             fontWeight = FontWeight.Bold,
             modifier = Modifier.padding(start = 16.dp, top = 12.dp, bottom = 4.dp),
         )
-        if (isAdmin) {
-            TabRow(selectedTabIndex = adminTab) {
-                Tab(selected = adminTab == 0, onClick = { adminTab = 0 }, text = { Text("待审核${if (pending.isEmpty()) "" else " ${pending.size}"}") })
-                Tab(selected = adminTab == 1, onClick = { adminTab = 1 }, text = { Text("已审核") })
-            }
+        TabRow(selectedTabIndex = tab) {
+            Tab(selected = tab == 0, onClick = { tab = 0 }, text = { Text(if (pendingCount == 0) "待审核" else "待审核 $pendingCount") })
+            Tab(
+                selected = tab == 1,
+                onClick = { tab = 1 },
+                text = { Text(if (unsettledExpenseCount == 0) "已审核" else "已审核 $unsettledExpenseCount") },
+            )
         }
 
         val list = when {
-            !isAdmin -> mine
-            adminTab == 0 -> pending
-            else -> reviewed
+            isAdmin && tab == 0 -> pending
+            isAdmin -> reviewed
+            tab == 0 -> minePending
+            else -> mineReviewed
         }
         val emptyText = when {
-            !isAdmin -> "还没有提交过账单。提交后管理员审核通过，就会记入日历"
-            adminTab == 0 -> "没有待审核的提交"
-            else -> "暂无已审核记录"
+            tab == 1 -> "暂无已审核记录"
+            isAdmin -> "没有待审核的提交"
+            // 成员：一条都没提过的时候说清楚提交了会发生什么，有结果了的就只是说这一页没有
+            mine.isEmpty() ->
+                if (hasBillView) "还没有提交过账单或报销。提交后由管理员审核：账单通过后记入日历，报销通过后进入待结算"
+                else "还没有提交过报销。提交后管理员审核，通过后进入待结算"
+            hasBillView -> "没有待审核的单子"
+            else -> "没有待审核的报销"
         }
 
         PullToRefreshBox(
@@ -184,7 +216,7 @@ fun ReviewScreen(
                     }
                 }
             },
-            modifier = Modifier.fillMaxSize(),
+            modifier = Modifier.weight(1f),
         ) {
             LazyColumn(
                 modifier = Modifier.fillMaxSize(),
@@ -193,40 +225,66 @@ fun ReviewScreen(
             ) {
                 if (list.isEmpty()) {
                     item {
-                        if (!isAdmin) EmptyHint(emptyText, "去提交", onAddBill) else EmptyHint(emptyText)
+                        // 成员一条都没提过：待审核那一页给出入口。有账目视图的两种都能提（两个按钮），
+                        // 只有报销视图的只能提报销（直接就是报销那一个按钮）
+                        if (!isAdmin && tab == 0 && mine.isEmpty()) {
+                            EmptyHint(
+                                emptyText,
+                                actionLabel = "报销审核",
+                                onAction = onAddExpense,
+                                secondaryLabel = if (hasBillView) "账目审核" else null,
+                                onSecondary = if (hasBillView) onAddBill else null,
+                            )
+                        } else {
+                            EmptyHint(emptyText)
+                        }
                     }
                 }
                 items(list, key = { it.id }) { record ->
                     if (!isAdmin) {
-                        // 成员的提交：带着审批状态（待审核 / 已审核 / 已驳回）
-                        RecordCard(record, onClick = { onOpenRecord(record.id) })
-                    } else if (adminTab == 0) {
+                        // 成员自己的单子：在哪个页签就说明是什么状态，不用再挂徽章；被驳回的挂红标
+                        RecordCard(record, showStatus = record.status == "REJECTED", onClick = { onOpenRecord(record.id) })
+                    } else if (tab == 0) {
                         RecordCard(
                             record = record,
                             // 这一页都是待审核，徽章就不重复了
                             showStatus = false,
+                            // 报销单上带上是谁提的
+                            showSubmitter = true,
                             trailing = {
-                                Column(horizontalAlignment = Alignment.End) {
-                                    TextButton(onClick = {
-                                        approveTarget = record
-                                        // 转账时间默认沿用提交人填写的值；还款日期由管理员填写
-                                        val now = DateUtil.nowDateTimeString()
-                                        approveDate = record.occurAt
-                                            ?.let { runCatching { LocalDate.parse(it.take(10)) }.getOrNull() }
-                                            ?: DateUtil.today()
-                                        approveHour = record.occurAt?.substring(11, 13)?.toIntOrNull() ?: now.substring(11, 13).toInt()
-                                        approveMinute = record.occurAt?.substring(14, 16)?.toIntOrNull() ?: now.substring(14, 16).toInt()
-                                        repayDate = null
-                                        repayRemindOn = false
-                                        repayRemindCustomized = false
-                                        approveAmount = formatMoney(record.amount)
-                                        approveChannel = record.channelId
-                                        approveSubmitted = false
-                                        approveRequestError = null
-                                    }) { Text("通过") }
-                                    TextButton(onClick = {
-                                        rejectTarget = record; rejectReason = ""; rejectError = false; rejectRequestError = null
-                                    }) {
+                                // 「通过 / 驳回」并排放在一行：竖着摞两个按钮会把整张卡片拉长一截。
+                                // 文字按钮两头留白本来就多，并排以后右边这一栏太宽、挤左边的内容，所以留白收窄一点
+                                Row(horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+                                    TextButton(
+                                        onClick = {
+                                            if (record.type == "EXPENSE") {
+                                                expenseApprove = record
+                                                return@TextButton
+                                            }
+                                            approveTarget = record
+                                            // 转账时间默认沿用提交人填写的值；还款日期由管理员填写
+                                            val now = DateUtil.nowDateTimeString()
+                                            approveDate = record.occurAt
+                                                ?.let { runCatching { LocalDate.parse(it.take(10)) }.getOrNull() }
+                                                ?: DateUtil.today()
+                                            approveHour = record.occurAt?.substring(11, 13)?.toIntOrNull() ?: now.substring(11, 13).toInt()
+                                            approveMinute = record.occurAt?.substring(14, 16)?.toIntOrNull() ?: now.substring(14, 16).toInt()
+                                            repayDate = null
+                                            repayRemindOn = false
+                                            repayRemindCustomized = false
+                                            approveAmount = formatMoney(record.amount)
+                                            approveChannel = record.channelId
+                                            approveSubmitted = false
+                                            approveRequestError = null
+                                        },
+                                        contentPadding = PaddingValues(horizontal = 10.dp),
+                                    ) { Text("通过") }
+                                    TextButton(
+                                        onClick = {
+                                            rejectTarget = record; rejectReason = ""; rejectError = false; rejectRequestError = null
+                                        },
+                                        contentPadding = PaddingValues(horizontal = 10.dp),
+                                    ) {
                                         Text("驳回", color = MaterialTheme.colorScheme.error)
                                     }
                                 }
@@ -240,6 +298,7 @@ fun ReviewScreen(
                         RecordCard(
                             record = record,
                             showStatus = !approved,
+                            showSubmitter = true,
                             onClick = { onOpenRecord(record.id) },
                             onToggle = if (approved) {
                                 { toggleSettled(record) }
@@ -249,6 +308,29 @@ fun ReviewScreen(
                 }
             }
         }
+    }
+
+    expenseApprove?.let { target ->
+        AlertDialog(
+            onDismissRequest = { expenseApprove = null },
+            title = { Text("通过报销单") },
+            text = { Text("「${target.title ?: target.personName}」¥${formatMoney(target.amount)}，通过后进入待结算。") },
+            confirmButton = {
+                TextButton(onClick = {
+                    val id = target.id
+                    expenseApprove = null
+                    scope.launch {
+                        safeCall(setBusy, showMessage, onSessionExpired) {
+                            repo.approveExpense(id)
+                            load()
+                            showMessage("已通过，待结算")
+                            onChanged()
+                        }
+                    }
+                }) { Text("通过") }
+            },
+            dismissButton = { TextButton(onClick = { expenseApprove = null }) { Text("取消") } },
+        )
     }
 
     approveTarget?.let { target ->
@@ -377,7 +459,8 @@ fun ReviewScreen(
     rejectTarget?.let { target ->
         AlertDialog(
             onDismissRequest = { rejectTarget = null },
-            title = { Text("驳回账单") },
+            // 报销单不是账单，标题跟着单子的种类走
+            title = { Text(if (target.isExpense) "驳回报销单" else "驳回账单") },
             text = {
                 Column {
                     OutlinedTextField(
