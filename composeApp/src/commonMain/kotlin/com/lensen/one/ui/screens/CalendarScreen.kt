@@ -269,7 +269,7 @@ private fun GridCell(fraction: () -> Float, height: Dp, content: @Composable () 
     }
 }
 
-/** 行高随行数加高：3 行以内 74，4 行 90 */
+/** 行高随行数加高：3 行以内 74，4 行 90（行数按两种视图合起来的那份算，见 [monthLayout]） */
 private fun rowHeightFor(lanes: Int): Dp =
     maxOf(ROW_HEIGHT, BAR_TOP + BAR_HEIGHT * lanes + BAR_GAP * (lanes - 1) + 4.dp)
 
@@ -281,12 +281,20 @@ private class MonthLayout(
     val placements: List<List<Pair<WeekEvent, Int>>>,
 )
 
-private fun monthLayout(month: LocalDate, records: List<RecordView>): MonthLayout {
+/**
+ * @param records 当前视图下显示的记录：只用来算每一条落在哪一行
+ * @param forHeight 这个月全部的记录（账单、报销单合在一起）。行高按它定，不跟着视图走：
+ *   账目视图里某一天挤了 4 条以上、报销视图里一条都没有时，切来切去月历的高度也不会变，
+ *   下面的「详情条目」不会跟着上下跳
+ */
+private fun monthLayout(month: LocalDate, records: List<RecordView>, forHeight: List<RecordView> = records): MonthLayout {
     val weeks = DateUtil.monthGrid(month).chunked(7)
     // 每周各事件落在哪一行；6 行的月份下方空间紧，最多排 3 行，其余月份 4 行，再多的折叠成 +N
     val maxLanes = if (weeks.size >= 6) 3 else 4
     val placements = weeks.map { layoutWeek(it, records, maxLanes) }
-    val lanesNeeded = (placements.maxOfOrNull { w -> w.maxOfOrNull { it.second } ?: -1 } ?: -1) + 1
+    fun lanesOf(list: List<RecordView>) =
+        (weeks.map { layoutWeek(it, list, maxLanes) }.maxOfOrNull { w -> w.maxOfOrNull { it.second } ?: -1 } ?: -1) + 1
+    val lanesNeeded = maxOf(lanesOf(records), lanesOf(forHeight))
     return MonthLayout(weeks, rowHeightFor(minOf(lanesNeeded, maxLanes)), maxLanes, placements)
 }
 
@@ -295,16 +303,19 @@ private fun monthLayout(month: LocalDate, records: List<RecordView>): MonthLayou
  * selected 是当前页上选中的那一天；相邻的月份不是当前页，传 null（不高亮）。
  * collapse 是外面的收起进度（排版阶段才读）：收起成一行时留的是 selected（没有就看这个月的「同一天」）所在的那一周，
  * 两边翻过来正好接上
+ *
+ * @param records 当前视图下显示的记录；[forHeight] 这个月全部的记录，行高按它定（见 [monthLayout]）
  */
 @Composable
 private fun MonthPage(
     month: LocalDate,
     records: List<RecordView>,
+    forHeight: List<RecordView>,
     selected: LocalDate?,
     collapse: () -> Float,
     onSelect: (LocalDate) -> Unit,
 ) {
-    val layout = remember(month, records) { monthLayout(month, records) }
+    val layout = remember(month, records, forHeight) { monthLayout(month, records, forHeight) }
     val keepIndex = layout.weeks.indexOfFirst { week -> week.any { it == (selected ?: month) } }.coerceAtLeast(0)
 
     // 分页里的一页是个盒子，几周要自己竖着摞起来
@@ -366,6 +377,7 @@ private suspend fun loadMonths(
  *   顶部「账目总览」（报销视图里是「报销总览」）按周期（上月 29 日 ~ 本月 28 日）看总的数和按人的统计
  * - 在两种视图之间来回切：顶上总览入口左边的一个切换符号，按一下直接换成另一种。只有能用账目视图的账号才有；
  *   只有报销视图的成员、还有假界面里没有
+ * - 月历摊开多高不跟着视图走：行高按账单、报销单合起来的条数定（见 monthLayout），切换视图时下面的「详情条目」不挪
  * - 翻月：月历是一个月一页的横向分页，日期格子跟着手指走，松手过了半页才翻过去（和别的日历软件一样）；
  *   两边各一个月的数据提前备好。顶上年月那一行、下面的列表上左右滑也能翻月（那种是整页滑过去）
  * - 其他手势（月历、顶上年月那一行、「详情条目」的标题、空着的那块和列表上都行，底部两个按钮除外）：
@@ -549,7 +561,11 @@ fun CalendarScreen(
         }
     }
 
-    val layout = remember(month, records) { monthLayout(month, records) }
+    // 月历摊开多高：行高按这个月全部的记录（账单、报销单合在一起）定，不跟着视图走——
+    // 切换视图时月历的高度不变，下面的「详情条目」不会上下跳（见 monthLayout）
+    val layout = remember(month, recordsByMonth) {
+        monthLayout(month, recordsByMonth[DateUtil.monthKey(month)] ?: emptyList())
+    }
     // 摊开 = 星期标题 + 整月的几周，收着 = 只留一行。5 行的月份和 6 行的月份高度不一样：换页的时候平滑地变
     val fullH by animateDpAsState(WEEKDAY_HEIGHT + layout.rowHeight * layout.weeks.size, label = "calFull")
     val collapsedH by animateDpAsState(layout.rowHeight, label = "calCollapsed")
@@ -651,14 +667,16 @@ fun CalendarScreen(
         // 上面：日历自己的内容，或者从顶上进去的总览。下面：两种情况共用的操作条（总览里没有数据时也只提示，按钮在这儿）
         Box(Modifier.fillMaxWidth().weight(1f)) {
             if (showOverview) {
-                // 日历停在当月就看当前这一期（上月 29 日 ~ 本月 28 日）；停在别的月份就看那个月的 28 日收尾的那一期
-                val initialPeriod = remember(month) {
+                // 账目：日历停在当月就看当前这一期（上月 29 日 ~ 本月 28 日）；停在别的月份就看那个月的 28 日收尾的那一期
+                val initialBillPeriod = remember(month) {
                     val today = DateUtil.today()
                     if (DateUtil.monthKey(month) == DateUtil.monthKey(today)) BillPeriod.containing(today) else BillPeriod.ending(month)
                 }
+                // 报销：一期就是一个自然月，日历停在哪个月就看哪个月。两套周期各算各的，互不影响
+                val initialExpensePeriod = remember(month) { ExpensePeriod.of(month) }
                 if (mode == CalendarMode.EXPENSES) {
                     ExpenseOverviewScreen(
-                        initialPeriod = initialPeriod,
+                        initialPeriod = initialExpensePeriod,
                         onClose = { showOverview = false },
                         repo = repo,
                         isAdmin = isAdmin,
@@ -671,7 +689,7 @@ fun CalendarScreen(
                     )
                 } else {
                     BillOverviewScreen(
-                        initialPeriod = initialPeriod,
+                        initialPeriod = initialBillPeriod,
                         showRepay = isAdmin,
                         // 成员在总览里只看自己名下的账
                         ownPersonId = ownPersonId,
@@ -780,10 +798,12 @@ fun CalendarScreen(
                             .axisDrag(onVertical, canStart, onStart, onDragEnd, {}, onGestureEnd, passHorizontal = true),
                     ) { p ->
                         val pageMonth = monthOf(p)
+                        // 相邻的月份也要按视图过滤：不然切了视图，格子里的条还是原来那几种
+                        val pageRecords = recordsByMonth[DateUtil.monthKey(pageMonth)] ?: emptyList()
                         MonthPage(
                             month = pageMonth,
-                            // 相邻的月份也要按视图过滤：不然切了视图，格子里的条还是原来那几种
-                            records = (recordsByMonth[DateUtil.monthKey(pageMonth)] ?: emptyList()).filter { it.shownIn(mode) },
+                            records = pageRecords.filter { it.shownIn(mode) },
+                            forHeight = pageRecords,
                             // 只有当前这一页有选中的日子；两边的是相邻月份，翻过去之前不高亮
                             selected = if (p == page) selected else null,
                             collapse = { collapse.floatValue },

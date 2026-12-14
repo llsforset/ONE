@@ -64,11 +64,41 @@ import com.lensen.one.ui.nameWithNote
 import com.lensen.one.ui.safeCall
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
+import kotlinx.datetime.DateTimeUnit
+import kotlinx.datetime.LocalDate
+import kotlinx.datetime.plus
 import kotlin.math.abs
 import kotlin.math.roundToLong
 
 /** 报销总览当前这一期所在的页号。页号没有上下限，往两边都能一直翻，所以放在一个很大的数的正中间 */
 private const val EXPENSE_HOME_PAGE = 1 shl 20
+
+/**
+ * 报销总览的统计周期：一个自然月，1 日到月末，和日历顶上的月份对得上。
+ * 账目总览另有一套周期（[BillPeriod]，上月 29 日 ~ 本月 28 日），两边各算各的，互不影响
+ */
+data class ExpensePeriod(val start: LocalDate, val end: LocalDate) {
+
+    /** 往前 / 往后数几期（一期就是一个月） */
+    fun shifted(months: Int): ExpensePeriod = of(DateUtil.addMonths(start, months))
+
+    /** 「2026 年 12 月」，和日历顶上的月份一个写法 */
+    val label: String
+        get() = "${start.year} 年 ${start.monthNumber} 月"
+
+    /** 从这一期到 [other] 隔了几期：往后是正数，往前是负数 */
+    fun monthsTo(other: ExpensePeriod): Int =
+        (other.end.year - end.year) * 12 + other.end.monthNumber - end.monthNumber
+
+    companion object {
+        /** date 所在的那个自然月（传哪一天都行，按它的年月算） */
+        fun of(date: LocalDate): ExpensePeriod {
+            val first = LocalDate(date.year, date.monthNumber, 1)
+            val last = DateUtil.addMonths(first, 1).plus(-1, DateTimeUnit.DAY)
+            return ExpensePeriod(first, last)
+        }
+    }
+}
 
 /** 一个数：几笔、多少钱（分） */
 private class ExpCell(val count: Int, val cents: Long)
@@ -104,7 +134,7 @@ private class ExpDrill(
     val title: String,
     val subtitle: String,
     val submitter: Long? = null,
-    val period: BillPeriod? = null,
+    val period: ExpensePeriod? = null,
     val state: SettleState = SettleState.ANY,
 ) {
     fun pick(list: List<RecordView>): List<RecordView> = list.filter {
@@ -118,8 +148,8 @@ private class ExpDrill(
     }
 }
 
-/** 报销日期（yyyy-MM-dd 开头）在不在这一期里；period 为空 = 总的（不分周期） */
-private fun String?.inScope(period: BillPeriod?): Boolean {
+/** 报销日期（yyyy-MM-dd 开头）在不在这一期（这个月）里；period 为空 = 总的（不分周期） */
+private fun String?.inScope(period: ExpensePeriod?): Boolean {
     val day = this?.take(10) ?: return false
     if (period == null) return true
     return day >= period.start.toString() && day <= period.end.toString()
@@ -131,12 +161,12 @@ private fun String?.inScope(period: BillPeriod?): Boolean {
  * - 当前待结算（不分周期）：谁的报销通过了还没结，一人一行，点进去是哪几笔，卡片上可以直接「标记已结」
  * - 按人：这一期（或总的）每个人报了几笔、已结算多少、待结算多少，点名字、点某一格都能点进去
  * 管理员看全团队；成员只看自己提交的，没有「当前待结算」和「按人」，直接是自己这一期的报销单。
- * 待审核、被驳回的不在这里，在「审核」页里。周期和账目总览一样（上月 29 日 ~ 本月 28 日），左右滑翻期
+ * 待审核、被驳回的不在这里，在「审核」页里。一期就是一个自然月（见 [ExpensePeriod]），左右滑翻期
  */
 @Composable
 fun ExpenseOverviewScreen(
-    /** 刚打开时看哪一期：日历停在当月就是当前这一期，停在别的月份就是那个月的 28 日收尾的那一期 */
-    initialPeriod: BillPeriod,
+    /** 刚打开时看哪一期：日历停在当月就是当前这个月，停在别的月份就是那个月 */
+    initialPeriod: ExpensePeriod,
     onClose: () -> Unit,
     repo: OneRepository,
     isAdmin: Boolean,
@@ -148,12 +178,12 @@ fun ExpenseOverviewScreen(
     /** 数据有变动（别人提交了、自己改了结算）时重新取 */
     refreshTick: Int = 0,
 ) {
-    val currentPeriod = remember { BillPeriod.containing(DateUtil.today()) }
+    val currentPeriod = remember { ExpensePeriod.of(DateUtil.today()) }
     // 左右滑动翻期（和日历翻月一样）：当前这一期在中间那一页，往两边都能一直翻
     val pager = rememberPagerState(initialPage = EXPENSE_HOME_PAGE + currentPeriod.monthsTo(initialPeriod)) { Int.MAX_VALUE }
     /** 翻到哪一页了：拖着的时候过了半页就算翻过去，顶上的周期和箭头跟着换 */
     var page by remember { mutableIntStateOf(pager.currentPage) }
-    fun periodOf(p: Int): BillPeriod = currentPeriod.shifted(p - EXPENSE_HOME_PAGE)
+    fun periodOf(p: Int): ExpensePeriod = currentPeriod.shifted(p - EXPENSE_HOME_PAGE)
     val period = periodOf(page)
     LaunchedEffect(pager) {
         snapshotFlow { pager.settledPage }.collect { page = it }
@@ -551,7 +581,7 @@ private fun PersonTableHead() {
 
 /** 「按人」的一行：名字和箭头看这个人的全部，各格只看那一列（onDrill 收到的是哪一种状态） */
 @Composable
-private fun PersonRow(s: SubmitterStats, allScope: Boolean, period: BillPeriod, onDrill: (SettleState) -> Unit) {
+private fun PersonRow(s: SubmitterStats, allScope: Boolean, period: ExpensePeriod, onDrill: (SettleState) -> Unit) {
     Row(Modifier.fillMaxWidth().padding(vertical = 8.dp)) {
         Text(
             nameWithNote(s.name, s.realName),

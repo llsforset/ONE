@@ -38,7 +38,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.lensen.one.data.MemberInfo
@@ -58,7 +57,6 @@ import com.lensen.one.ui.dialogCall
 import com.lensen.one.ui.formatMoney
 import com.lensen.one.ui.loadOr
 import com.lensen.one.ui.safeCall
-import com.lensen.one.ui.OnePalette
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 import kotlinx.datetime.LocalDate
@@ -104,10 +102,14 @@ fun ReviewScreen(
      */
     pendingSeenId: Long = 0L,
     /**
-     * 管理员正看着待审核这一页（取完数）：把这一页上的待审核交出去，外面记下「看到这儿了」，红点清掉。
-     * 看的是已审核那一页时不调——那时新来的还没看到
+     * 管理员正看着待审核这一页（取完数）：把这一页上的待审核交出去，外面决定算不算「看到这儿了」（见 [onTabShown]）
      */
     onPendingShown: (List<RecordView>) -> Unit = {},
+    /**
+     * 审核页现在开着哪一页（0 = 待审核，1 = 已审核），换页时也调。外面靠它知道「待审核」这会儿是不是正亮在屏幕上
+     * （见 App.kt 的 reviewHold）
+     */
+    onTabShown: (Int) -> Unit = {},
 ) {
     val isAdmin = member.role == "ADMIN"
     /** 能不能用账目视图：管理员都能；成员要管理员给 TA 打开过。决定底部操作条里有没有「记一笔」 */
@@ -153,12 +155,13 @@ fun ReviewScreen(
             pending = repo.recordsPending()
             reviewed = repo.recordsReviewed()
             if (tab == 0) channels = repo.channels()
-            // 底栏的红点只数没看过的待审核：正看着待审核这一页，这一页上的都算看过了，交给外面记下来、红点清掉；
-            // 看的是已审核那一页时，新来的还没看到，照常数
+            // 底栏的红点只数没看过的待审核。正看着待审核这一页时把这一页上的交出去，算不算「看过」由外面定：
+            // App 在前台、他也在正常用，才算看过；App 在后台时刷出来的、刚回到前台他还没动过的不算，红点照出（见 App.kt 的 reviewHold）。
+            // 看的是已审核那一页时新来的还没看到，照常数
             if (tab == 0) onPendingShown(pending) else onBadge(pending.count { it.id > pendingSeenId })
         } else {
             mine = repo.recordsMine()
-            // 成员没有要审的东西：红点只提示被驳回的（要改了重提）。在审的和待结算的数写在页签标题上
+            // 成员没有要审的东西：红点只提示被驳回的（要改了重提）。在审的有几条写在「待审核」的页签标题上
             onBadge(mine.count { it.status == "REJECTED" })
         }
     }
@@ -166,6 +169,7 @@ fun ReviewScreen(
     LaunchedEffect(tab, refreshTick) {
         loadOr(onSessionExpired, showMessage, "review") { load() }
     }
+    LaunchedEffect(tab) { onTabShown(tab) }
 
     /** 已审核的账单：卡片上直接切换结算状态（转账日条目），还款状态不受影响 */
     fun toggleSettled(record: RecordView) {
@@ -185,9 +189,6 @@ fun ReviewScreen(
     val minePending = mine.filter { it.status == "PENDING" }
     val mineReviewed = mine.filter { it.status == "APPROVED" || it.status == "REJECTED" }
     val pendingCount = if (isAdmin) pending.size else minePending.size
-    // 「已审核」页签上的数字：通过了、还没结算的报销单
-    val unsettledExpenseCount = (if (isAdmin) reviewed else mineReviewed)
-        .count { it.type == "EXPENSE" && it.status == "APPROVED" && it.settlement != "SETTLED" }
     Column(Modifier.fillMaxSize()) {
         Text(
             "审核",
@@ -199,13 +200,14 @@ fun ReviewScreen(
             Tab(
                 selected = tab == 0,
                 onClick = { tab = 0 },
-                // 数量和标题的字不是一个颜色：待审核有几条是红字；已审核上没结算的报销单是一个紫色的圈
-                text = { TabTitleCount("待审核", count = pendingCount.takeIf { it > 0 }) },
+                // 待审核有几条：标题后面一个红色的圈，都处理完了就不画
+                text = { TabTitleCount("待审核", pendingCount) },
             )
             Tab(
                 selected = tab == 1,
                 onClick = { tab = 1 },
-                text = { TabTitleCount("已审核", circle = unsettledExpenseCount) },
+                // 不挂数量：没结算的报销单在自己的卡片上看状态就行
+                text = { Text("已审核") },
             )
         }
 
@@ -516,35 +518,28 @@ fun ReviewScreen(
 }
 
 /**
- * 页签标题和它后面的数量。数量和标题的字不是一个颜色：
- * - [count]：待审核有几条，红字；没有就不写
- * - [circle]：已审核里还没结算的报销单有几条，一个紫色的圈（未结算在各处用的都是这个紫）；没有就不画
+ * 页签标题「待审核」和它后面的数量圈：待审核还有几条没处理，红色的圈（主题的红色）、白字；
+ * 都处理完了就不画。底栏「审核」上的红点只提示没看过的，和这个数不是一回事（见 App.kt 的 reviewSeenId）
  */
 @Composable
-private fun TabTitleCount(title: String, count: Int? = null, circle: Int = 0) {
+private fun TabTitleCount(title: String, count: Int) {
     Row(verticalAlignment = Alignment.CenterVertically) {
         Text(title)
-        if (count != null) {
+        if (count > 0) {
             Spacer(Modifier.width(6.dp))
-            Text("$count", color = MaterialTheme.colorScheme.error, fontWeight = FontWeight.SemiBold)
-        }
-        if (circle > 0) {
-            Spacer(Modifier.width(6.dp))
-            val purple = OnePalette.colors.billUnsettled
             Box(
                 Modifier
                     .sizeIn(minWidth = 20.dp)
                     .height(20.dp)
-                    .background(purple, CircleShape)
+                    .background(MaterialTheme.colorScheme.error, CircleShape)
                     .padding(horizontal = 5.dp),
                 contentAlignment = Alignment.Center,
             ) {
                 Text(
-                    if (circle > 99) "99+" else "$circle",
+                    if (count > 99) "99+" else "$count",
                     style = MaterialTheme.typography.labelSmall,
                     fontWeight = FontWeight.Bold,
-                    // 这个紫浅色下深、深色下浅（见 Theme.kt 的 billUnsettled）：底子亮了就得配深色的字才看得清
-                    color = if (purple.luminance() > 0.22f) Color(0xFF1C1B1F) else Color.White,
+                    color = Color.White,
                 )
             }
         }

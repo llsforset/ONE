@@ -152,8 +152,8 @@ android {
         applicationId = (findProperty("one.applicationId") as String?)?.takeIf { it.isNotBlank() } ?: "com.albatross.one"
         minSdk = libs.versions.androidMinSdk.get().toInt()
         targetSdk = libs.versions.androidTargetSdk.get().toInt()
-        versionCode = 13
-        versionName = "1.1.9"
+        versionCode = 14
+        versionName = "1.1.10"
 
         // 厂商通道的参数编进 BuildConfig（App 启动时按它注册，见 push/VendorPush.kt）；
         // 华为、荣耀、vivo 的 SDK 是从清单的 meta-data 里读参数的，也从这里填进清单（没配是空的）

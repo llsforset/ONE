@@ -19,6 +19,8 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.ChatBubble
 import androidx.compose.material.icons.outlined.CheckCircle
@@ -54,6 +56,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.unit.dp
 import com.lensen.one.data.ApiClient
 import com.lensen.one.data.ApkInstaller
@@ -66,6 +70,7 @@ import com.lensen.one.data.MemberInfo
 import com.lensen.one.data.OneRepository
 import com.lensen.one.data.PushEvents
 import com.lensen.one.data.PushManager
+import com.lensen.one.data.RecordView
 import com.lensen.one.data.PushPath
 import com.lensen.one.data.SavedAccount
 import com.lensen.one.data.SessionExpiredException
@@ -623,8 +628,8 @@ private fun MainScreen(
     // 没看过的使用反馈（管理员才有红点：「我」页签上、使用反馈那一行上）。有人提了意见长连接会推信号，下面重新数
     var feedbackUnread by remember { mutableIntStateOf(0) }
 
-    // 「审核」页签上的红点：管理员 = 没看过的待审核有几条（见 reviewSeenId，看过一眼就消）；成员 = 自己被驳回的有几条。
-    // 都只数账单、报销单（不跟日历的视图走）；待审核的总数、待结算的报销单数写在审核页自己的页签标题上，不挂在这儿
+    // 「审核」页签上的红点：管理员 = 没看过的待审核有几条（见 reviewSeenId、reviewHold：在「待审核」页上看过、动一下才消）；成员 = 自己被驳回的有几条。
+    // 都只数账单、报销单（不跟日历的视图走）；待审核一共有几条写在审核页自己的页签标题上（红圈，处理完才消），不挂在这儿
     var unreadTotal by remember { mutableIntStateOf(0) }
     var reviewBadge by remember { mutableIntStateOf(0) }
 
@@ -634,6 +639,31 @@ private fun MainScreen(
      */
     var reviewSeenId by remember(member.id) {
         mutableLongStateOf(lockStore.currentAccountKey()?.let { lockStore.readReviewSeenId(it) } ?: 0L)
+    }
+
+    /**
+     * 刚回到前台、还没在屏幕上动过的那一段。App 在后台的时候别人提了单子、「待审核」页又本来就开着，
+     * 回到前台这一页自己刷新出来的那几条先不算看过——不然红点一回来就被清掉，他没机会看见。
+     * 在这一页上动一下（点哪儿都算）才算看过；不在这一页上的时候照旧，打开它才算看过
+     */
+    var reviewHold by remember(member.id) { mutableStateOf(false) }
+    /** 「待审核」页最近一次取到的待审核：动一下的时候拿它记「看到哪儿了」 */
+    var pendingShown by remember(member.id) { mutableStateOf<List<RecordView>>(emptyList()) }
+    /** 审核页开着的是哪一页（0 = 待审核，见 ReviewScreen 的 onTabShown） */
+    var reviewSubTab by remember { mutableIntStateOf(0) }
+
+    /** 到 newest 为止的待审核都算看过了：记到本机，红点清掉。假界面里不记（那是真账号的红点） */
+    fun markPendingSeen(newest: Long) {
+        if (newest > reviewSeenId) {
+            reviewSeenId = newest
+            if (!decoy) lockStore.currentAccountKey()?.let { lockStore.writeReviewSeenId(it, newest) }
+        }
+        reviewBadge = 0
+    }
+
+    // 回到前台：进入「还没动过」的那一段（见 reviewHold）
+    LaunchedEffect(member.id) {
+        PushEvents.inForeground.collect { if (it) reviewHold = true }
     }
 
     /**
@@ -761,6 +791,19 @@ private fun MainScreen(
     }
 
     Scaffold(
+        // 只看不去抢的手势：Initial 阶段就拿到「按下」，不消费，底下的控件照常收到。
+        // 用来结束 reviewHold——在「待审核」页上动一下，这一页上的就算看过了
+        modifier = Modifier.pointerInput(member.id) {
+            awaitEachGesture {
+                awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+                if (reviewHold) {
+                    reviewHold = false
+                    if (tab == MainTab.REVIEW && reviewSubTab == 0) {
+                        markPendingSeen(pendingShown.maxOfOrNull { it.id } ?: 0L)
+                    }
+                }
+            }
+        },
         // 打开覆盖页时底栏一并收起：表单和详情是整屏的事，底栏既占高度，误触页签还会把填了一半的内容丢掉
         bottomBar = {
             // 账目详情在缩小收回的时候底栏就出来：底下的列表是完整的，详情像收回到列表里
@@ -850,15 +893,17 @@ private fun MainScreen(
                     onAddBill = { overlay = Overlay.AddBill() },
                     onBadge = { reviewBadge = it },
                     pendingSeenId = reviewSeenId,
-                    // 管理员正看着待审核这一页：这一页上的都算看过了，记到本机，红点清掉。假界面里不记（那是真账号的红点）
+                    // 管理员正看着待审核这一页：这一页上的交过来
                     onPendingShown = { pending ->
-                        val newest = pending.maxOfOrNull { it.id } ?: 0L
-                        if (newest > reviewSeenId) {
-                            reviewSeenId = newest
-                            if (!decoy) lockStore.currentAccountKey()?.let { lockStore.writeReviewSeenId(it, newest) }
+                        pendingShown = pending
+                        // App 在后台时刷出来的、刚回到前台还没动过的，不算看过：红点照出没看过的条数
+                        if (!PushEvents.inForeground.value || reviewHold) {
+                            reviewBadge = pending.count { it.id > reviewSeenId }
+                        } else {
+                            markPendingSeen(pending.maxOfOrNull { it.id } ?: 0L)
                         }
-                        reviewBadge = 0
                     },
+                    onTabShown = { reviewSubTab = it },
                     // 底部操作条的「费用报销」
                     onAddExpense = { overlay = Overlay.AddExpense() },
                 )
