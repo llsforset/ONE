@@ -40,7 +40,7 @@ fun DisplaySettingsScreen(
     onThemeChanged: (String) -> Unit,
     onFontScaleChanged: (Float) -> Unit,
     onChatFontScaleChanged: (Float?) -> Unit,
-    /** 报销视图：预览里不出现账目（日历那一条换成待办的样子） */
+    /** 报销视图：预览里不出现账目（日历那一张换成报销单的样子） */
     simpleView: Boolean = false,
 ) {
     SettingPage("外观与字体", onClose) {
@@ -97,7 +97,7 @@ fun DisplaySettingsScreen(
     }
 }
 
-/** 字体大小的预览：日历里一条账目的样子（报销视图里是一条待办的样子） */
+/** 字体大小的预览：日历「详情条目」里一张卡片的样子（报销视图里是报销单，账目视图里是账单） */
 @Composable
 private fun FontPreview(simpleView: Boolean) {
     Column(
@@ -107,10 +107,11 @@ private fun FontPreview(simpleView: Boolean) {
             .background(OnePalette.colors.settingCard)
             .padding(12.dp),
     ) {
-        Text("年度盘点周", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+        // 报销单的卡：报销事由 + 日期 + 金额；账单的卡：关联人 + 转账日期 + 金额
+        Text(if (simpleView) "差旅住宿" else "张三", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
         Spacer(Modifier.height(4.dp))
         Text(
-            if (simpleView) "2026-12-07 09:00" else "2026-12-07 09:00 · 转账 ¥1,200.00",
+            if (simpleView) "2026-12-07 · ¥1,280.00" else "2026-12-07 · 转账 ¥1,200.00",
             style = MaterialTheme.typography.bodyMedium,
         )
     }

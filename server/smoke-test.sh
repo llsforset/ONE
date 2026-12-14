@@ -1,11 +1,11 @@
 #!/usr/bin/env bash
 # ONE server 冒烟测试
 # 只测「挂了就得马上修」的：主流程走得通、权限和租户边界、成员的可见范围、几个容易回归的业务规则
-# （旧版 App 兼容、必须显式置空的字段、结算和还款互不影响、保留期判定、重复待办）。
+# （旧版 App 兼容、必须显式置空的字段、结算和还款互不影响、保留期判定、待办已下线）。
 # 不进冒烟的：同一个响应里逐字段回显、同一个校验在不同接口各测一遍、已经下线的功能。
 # 相关联的几项合成一项比元组，失败时照样看得出是哪个字段不对。
-# 覆盖：认证/租户隔离/权限/账单提交→审批/驳回/直接添加/账目详情修改/审核分配/成员只看自己的账单/待办隐私/
-#       待办编辑·完成·重复/聊天与已读/长连接推送与数据实时同步/改关联人一起改/当前未还/保留期/角色管理/两种视图（默认报销、管理员打开账目）/收款方名单/用户 ID 保护名单/一笔账多张材料/使用反馈（含红点）/备注名称/删除账号
+# 覆盖：认证/租户隔离/权限/账单提交→审批/驳回/直接添加/账目详情修改/审核分配/成员只看自己的账单/待办已下线/
+#       聊天与已读/长连接推送与数据实时同步/改关联人一起改/当前未还/保留期/角色管理/两种视图（默认报销、管理员打开账目）/收款方名单/用户 ID 保护名单/一笔账多张材料/使用反馈（含红点）/备注名称/删除账号
 set -u
 BASE=${SERVER_URL:-http://127.0.0.1:8090}
 SUF=$$
@@ -95,12 +95,9 @@ SB3ID=$(echo "$SB3" | jget "d['data']['id']")
 check "驳回" "$(api POST "/api/records/$SB3ID/reject" "$TOKEN_A" "{\"reason\":\"金额对不上\"}" | jget "d['code']")" 0
 check "成员看到驳回原因" "$(api GET "/api/records?mine=true" "$TOKEN_S" "" | python3 -c "import json,sys; d=json.load(sys.stdin); print(any(x['status']=='REJECTED' and x['rejectReason']=='金额对不上' for x in d['data']))")" "True"
 
-echo "=== 6. 待办隐私（只有自己可见） ==="
-TD=$(api POST /api/records "$TOKEN_S" "{\"type\":\"TODO\",\"title\":\"催张三结账\",\"occurAt\":\"2027-02-10 09:00:00\",\"remark\":\"花呗 1200 元\"}")
-TDID=$(echo "$TD" | jget "d['data']['id']")
-check "成员建待办" "$(echo "$TD" | jget "d['code']")" 0
-check "自己的未来列表含待办" "$(api GET "/api/records?future=true" "$TOKEN_S" "" | python3 -c "import json,sys; d=json.load(sys.stdin); print(sum(1 for x in d['data'] if x['type']=='TODO'))")" "1"
-check "管理员看不到他人待办" "$(api GET "/api/records?future=true" "$TOKEN_A" "" | python3 -c "import json,sys; d=json.load(sys.stdin); print(sum(1 for x in d['data'] if x['type']=='TODO'))")" "0"
+echo "=== 6. 待办已下线（老版 App 还会调这些） ==="
+# 2026-12-14 待办功能下线：接口删了、type 里没有 TODO 了。老版 App 提交待办要被拒，不能悄悄建出一条别的记录
+check "建待办=400；改待办、标记完成的接口=404" "$(api POST /api/records "$TOKEN_S" '{"type":"TODO","title":"老版本还在记待办","occurAt":"2027-02-10 09:00:00"}' | jget "d['code']"):$(api PUT "/api/records/$SBID/todo" "$TOKEN_S" '{"title":"x"}' | jget "d['code']"):$(api PUT "/api/records/$SBID/done" "$TOKEN_S" '{"date":"2027-02-10","done":true}' | jget "d['code']")" "40000:40400:40400"
 
 echo "=== 7. 管理员直接添加（关联人+转账/还款时间，无需审核直接生效） ==="
 IMG_A=$(up "$TOKEN_A" "$TMP.png" image/png | jget "d['data']['path']")
@@ -111,6 +108,9 @@ for i in 1 2 3 4 5 6; do [ -s "$TMP.sse2" ] && break; sleep 0.5; done
 AB=$(api POST /api/records "$TOKEN_A" "{\"type\":\"BILL\",\"relatedMemberId\":$STAFF_ID,\"channelId\":$HUA,\"amount\":\"30000.00\",\"occurAt\":\"2026-12-01 09:00:00\",\"repayAt\":\"2026-12-21 09:00:00\",\"imagePath\":\"$IMG_A\"}")
 ABID=$(echo "$AB" | jget "d['data']['id']")
 check "直接添加：已生效、默认未结算未还款、人物=关联账号" "$(echo "$AB" | jget "(d['data']['status'], d['data']['settlement'], d['data']['repayment'], d['data']['personName'])")" "('APPROVED', 'UNSETTLED', 'UNPAID', '小张')"
+# 直接添加的没走过审核，不进已审核列表；提交后审过（通过、驳回）的都还在
+RV_IDS=$(api GET "/api/records?reviewed=true" "$TOKEN_A" "" | jget "','.join(str(x['id']) for x in d['data'])")
+check "已审核列表：不含直接添加的账单，提交后审过的都在" "$(RV_IDS="$RV_IDS" ABID="$ABID" WANT="$SBID,$SB2ID,$SB3ID" python3 -c "import os; ids=set(os.environ['RV_IDS'].split(',')); print('%s:%s' % (os.environ['ABID'] in ids, set(os.environ['WANT'].split(',')) <= ids))")" "False:True"
 sleep 1
 check "账单变动实时通知到另一个管理员的长连接" "$(grep -c "\"type\":\"records\"" "$TMP.sse2"):$(grep -c "\"content\":\"\"" "$TMP.sse2")" "1:1"
 kill $SSE2_PID 2>/dev/null; wait $SSE2_PID 2>/dev/null
@@ -145,8 +145,6 @@ check "挂在自己账号下的账单(管理员直接添加)成员能看" "$(api
 
 echo "=== 9. 少量必留的校验 ==="
 check "非法金额(3位小数/0/负数)都被拒" "$(for a in 123.456 0.00 -5.00; do api POST /api/records "$TOKEN_S" "{\"type\":\"BILL\",\"channelId\":$HUA,\"amount\":\"$a\"}" | jget "d['code']"; done | tr '\n' ' ' | sed 's/ $//')" "40000 40000 40000"
-# 早期 App 记待办时会带 amount=0，不能被金额下限拦住
-check "待办带amount=0可保存" "$(api POST /api/records "$TOKEN_S" '{"type":"TODO","title":"旧版App待办","amount":"0","occurAt":"2027-03-01 09:00:00"}' | jget "d['code']")" 0
 check "成员查待审核=403" "$(api GET "/api/records?pending=true" "$TOKEN_S" "" | jget "d['code']")" 40301
 
 echo "=== 10. 角色管理 + 最后管理员保护 ==="
@@ -218,7 +216,7 @@ check "关掉内置推送" "$(api PUT /api/auth/push-sse "$TOKEN_A" '{"sse":fals
 check "管理员拉到消息，内容正确" "$(api GET "/api/chat/messages?conversationId=$CONV&sinceId=0" "$TOKEN_A" "" | jget "d['data'][0]['content']")" "这周转你5000，查收"
 check "非参与者查看=404" "$(api GET "/api/chat/messages?conversationId=$CONV&sinceId=0" "$TOKEN_A2" "" | jget "d['code']")" 40400
 
-echo "=== 14. 会话已读 / 待办编辑·完成·重复 / 当前未还 / 保留期预估 ==="
+echo "=== 14. 会话已读 / 当前未还 / 保留期预估 ==="
 # --- 会话已读：未读数 = 对方发来、在我已读位置之后的消息 ---
 conv_unread() { api GET /api/chat/conversations "$1" "" | python3 -c "import json,sys; d=json.load(sys.stdin)['data']; print([x['unread'] for x in d if x['id']==$CONV])"; }
 LAST_ID=$(api GET "/api/chat/messages?conversationId=$CONV&sinceId=0" "$TOKEN_A" "" | jget "d['data'][-1]['id']")
@@ -246,25 +244,6 @@ check "语音时长不对=400" "$(api POST /api/chat/messages "$TOKEN_S" "{\"con
 voice_code() { curl -s -o /dev/null -w '%{http_code}' -H "Authorization: Bearer $1" "$BASE/api/chat/messages/$VMSG_ID/audio"; }
 check "语音：会话方能取 200，非参与者 404" "$(voice_code "$TOKEN_A"):$(voice_code "$TOKEN_A2")" "200:404"
 check "会话列表最后一条的预览是「[语音]」" "$(api GET /api/chat/conversations "$TOKEN_A" "" | python3 -c "import json,sys; d=json.load(sys.stdin)['data']; print([x['lastMessage'] for x in d if x['id']==$CONV])")" "['[语音]']"
-
-# --- 待办：编辑 / 完成 / 重复 ---
-check "别人不能改待办(管理员也不行)=403" "$(api PUT "/api/records/$TDID/todo" "$TOKEN_A" '{"title":"x"}' | jget "d['code']")" 40301
-check "改待办名称" "$(api PUT "/api/records/$TDID/todo" "$TOKEN_S" '{"title":"催张三结账(改)"}' | jget "d['data']['title']")" "催张三结账(改)"
-check "标记完成" "$(api PUT "/api/records/$TDID/done" "$TOKEN_S" '{"date":"2027-02-10","done":true}' | jget "d['data']['doneDates']")" "['2027-02-10']"
-check "取消完成" "$(api PUT "/api/records/$TDID/done" "$TOKEN_S" '{"date":"2027-02-10","done":false}' | jget "d['data']['doneDates']")" "[]"
-# 重复待办：1 月开始、每月重复 → 3 月的月视图也要返回它；不重复的待办不会跨月
-RT=$(api POST /api/records "$TOKEN_S" '{"type":"TODO","title":"交房租","occurAt":"2027-01-15 09:00:00","repeat":"MONTHLY"}')
-RTID=$(echo "$RT" | jget "d['data']['id']")
-check "建重复待办(重复规则已存)" "$(echo "$RT" | jget "(d['code'], d['data']['repeat'])")" "(0, 'MONTHLY')"
-check "重复待办跨月返回(3月)" "$(api GET "/api/records?month=2027-03" "$TOKEN_S" "" | python3 -c "import json,sys; print(any(x['id']==$RTID for x in json.load(sys.stdin)['data']))")" "True"
-check "不重复的待办不跨月(3月)" "$(api GET "/api/records?month=2027-03" "$TOKEN_S" "" | python3 -c "import json,sys; print(not any(x['id']==$TDID for x in json.load(sys.stdin)['data']))")" "True"
-# 从过去开始、每天重复：提醒指针落到下一个还没到的时刻，且仍在未来列表里
-PT=$(api POST /api/records "$TOKEN_S" '{"type":"TODO","title":"每天记账","occurAt":"2026-11-01 09:00:00","repeat":"DAILY"}')
-PTID=$(echo "$PT" | jget "d['data']['id']")
-check "过去开始的重复待办：提醒指针在未来" "$(echo "$PT" | jget "d['data']['remindAt'] > __import__('datetime').datetime.now().strftime('%Y-%m-%d %H:%M:%S')")" "True"
-check "过去开始的重复待办仍在未来列表" "$(api GET "/api/records?future=true" "$TOKEN_S" "" | python3 -c "import json,sys; print(any(x['id']==$PTID for x in json.load(sys.stdin)['data']))")" "True"
-check "重复待办按次完成" "$(api PUT "/api/records/$RTID/done" "$TOKEN_S" '{"date":"2027-01-15","done":true}' | jget "d['data']['doneDates']")" "['2027-01-15']"
-check "改成不重复" "$(api PUT "/api/records/$RTID/todo" "$TOKEN_S" '{"repeat":"NONE"}' | jget "d['data']['repeat']")" "NONE"
 
 # --- 当前未还：已审核 + 未还款，不分月份；成员只看自己名下的 ---
 OWN_BEFORE=$(api GET /api/records/outstanding "$TOKEN_S" "")
@@ -311,8 +290,6 @@ RP=$(api POST /api/auth/register "" "{\"username\":\"plain$SUF\",\"password\":\"
 TOKEN_P=$(echo "$RP" | jget "d['data']['accessToken']")
 PLAIN_ID=$(echo "$RP" | jget "d['data']['member']['id']")
 HUA2=$(api GET /api/channels "$SOLO_TOK" "" | python3 -c "import json,sys; print(json.load(sys.stdin)['data'][0]['id'])")
-SVTD=$(api POST /api/records "$TOKEN_P" '{"type":"TODO","title":"报销视图里的待办","occurAt":"2026-12-01 09:00:00"}')
-SVTD_ID=$(echo "$SVTD" | jget "d['data']['id']")
 SVE=$(api POST /api/records "$TOKEN_P" '{"type":"EXPENSE","title":"打车","amount":"88.50","occurAt":"2026-12-10 09:00:00"}')
 SVE_ID=$(echo "$SVE" | jget "d['data']['id']")
 CODES="$(api POST /api/records "$TOKEN_P" "{\"type\":\"BILL\",\"channelId\":$HUA2,\"amount\":\"1.00\"}" | jget "d['code']")"
@@ -321,17 +298,16 @@ CODES="$CODES $(api GET /api/records/outstanding "$TOKEN_P" "" | jget "d['code']
 CODES="$CODES $(api GET "/api/records?all=true" "$TOKEN_P" "" | jget "d['code']")"
 CODES="$CODES $(api GET /api/channels "$TOKEN_P" "" | jget "d['code']")"
 CODES="$CODES $(echo "$SVE" | jget "d['code']")"
-CODES="$CODES $(echo "$SVTD" | jget "d['code']")"
 CODES="$CODES $(api GET "/api/records?expenses=true" "$TOKEN_P" "" | jget "d['code']")"
-check "新成员默认是报销视图：记账 / 未还 / 账目总览 / 渠道拒绝；我的提交、报销、待办、报销总览照常" "$(echo "$RP" | jget "d['data']['member']['simpleView']"):$CODES" "True:40301 0 40301 40301 40301 0 0 0"
-check "报销单提交后待审核、不进日历；日历里看不到账单，只有待办" "$(echo "$SVE" | jget "(d['data']['type'], d['data']['status'])"):$(api GET "/api/records?month=2026-12" "$TOKEN_P" "" | python3 -c "import json,sys; d=json.load(sys.stdin)['data']; print((sum(1 for x in d if x['type']!='TODO'), any(x['id']==$SVTD_ID for x in d)))")" "('EXPENSE', 'PENDING'):(0, True)"
+check "新成员默认是报销视图：记账 / 未还 / 账目总览 / 渠道拒绝；我的提交、报销、报销总览照常" "$(echo "$RP" | jget "d['data']['member']['simpleView']"):$CODES" "True:40301 0 40301 40301 40301 0 0"
+check "报销单提交后待审核、不进日历；报销视图的日历里看不到账单" "$(echo "$SVE" | jget "(d['data']['type'], d['data']['status'])"):$(api GET "/api/records?month=2026-12" "$TOKEN_P" "" | jlen)" "('EXPENSE', 'PENDING'):0"
 # 管理员给 TA 打开账目视图：能提交账单了，已通过的账单进自己的日历
 SVON=$(api PUT "/api/members/$PLAIN_ID/simple-view" "$SOLO_TOK" '{"simpleView":false}')
 PBID=$(api POST /api/records "$TOKEN_P" "{\"type\":\"BILL\",\"channelId\":$HUA2,\"amount\":\"66.00\",\"occurAt\":\"2026-12-05 10:00:00\"}" | jget "d['data']['id']")
 api POST "/api/records/$PBID/approve" "$SOLO_TOK" "{\"repayAt\":\"2026-12-25 10:00:00\",\"channelId\":$HUA2}" >/dev/null
 PB2ID=$(api POST /api/records "$TOKEN_P" "{\"type\":\"BILL\",\"channelId\":$HUA2,\"amount\":\"77.00\",\"occurAt\":\"2026-12-06 10:00:00\"}" | jget "d['data']['id']")
 OPENED="$(echo "$SVON" | jget "(d['code'], d['data']['simpleView'])"):$(api GET /api/auth/me "$TOKEN_P" "" | jget "d['data']['simpleView']"):$(api GET "/api/records?month=2026-12" "$TOKEN_P" "" | python3 -c "import json,sys; d=json.load(sys.stdin)['data']; print(sorted(x['type'] for x in d))")"
-check "管理员给成员打开账目视图：能提交账单了，已通过的账单进自己的日历" "$OPENED" "(0, False):False:['BILL', 'TODO']"
+check "管理员给成员打开账目视图：能提交账单了，已通过的账单进自己的日历" "$OPENED" "(0, False):False:['BILL']"
 # 新建的管理员带着「报销视图」这个标记（新账号的默认值），照样两种视图都有：账单能看能审；给管理员设置视图会被拒
 CA2=$(api POST /api/members "$SOLO_TOK" "{\"username\":\"svadmin$SUF\",\"password\":\"ONEpw12345678\",\"displayName\":\"报销管理员\",\"role\":\"ADMIN\"}")
 SVADMIN_ID=$(echo "$CA2" | jget "d['data']['id']")
@@ -343,7 +319,7 @@ check "通过报销单：不用渠道和还款日，通过后待结算" "$(echo 
 check "通过后进本人日历和报销总览（报销总览里没有待审核的）" "$(api GET "/api/records?month=2026-12" "$TOKEN_P" "" | jget "[x['id'] for x in d['data'] if x['type']=='EXPENSE']"):$(api GET "/api/records?expenses=true" "$TOKEN_P" "" | jget "[x['id'] for x in d['data']]")" "[$SVE_ID]:[$SVE_ID]"
 check "报销单结算：成员改不了，管理员能标记已结" "$(api PUT "/api/records/$SVE_ID" "$TOKEN_P" '{"settlement":"SETTLED"}' | jget "d['code']"):$(api PUT "/api/records/$SVE_ID" "$SOLO_TOK" '{"settlement":"SETTLED"}' | jget "(d['code'], d['data']['settlement'], d['data']['repayment'])")" "40301:(0, 'SETTLED', None)"
 check "成员改不了别人的视图" "$(api PUT "/api/members/$PLAIN_ID/simple-view" "$TOKEN_P" '{"simpleView":true}' | jget "d['code']")" 40301
-# 再关掉：回到报销视图，刚才能看到的那笔账单看不到了，报销和待办还在。
+# 再关掉：回到报销视图，刚才能看到的那笔账单看不到了，报销还在。
 # 关掉的同时对方的长连接上要收到「我是谁变了」的信号（TA 的 App 马上换视图）；登录态不动，不用重新登录
 curl -s -N -m 6 -H "Authorization: Bearer $TOKEN_P" "$BASE/api/push/stream" > "$TMP.ssep" 2>/dev/null &
 for i in 1 2 3 4 5 6; do [ -s "$TMP.ssep" ] && break; sleep 0.5; done
@@ -351,7 +327,7 @@ api PUT "/api/members/$PLAIN_ID/simple-view" "$SOLO_TOK" '{"simpleView":true}' >
 sleep 1
 check "改了视图：对方的长连接马上收到「我是谁变了」的信号" "$(grep -c "\"me\":true" "$TMP.ssep")" 1
 OFF="$(api POST /api/records "$TOKEN_P" "{\"type\":\"BILL\",\"channelId\":$HUA2,\"amount\":\"2.00\"}" | jget "d['code']"):$(api GET "/api/records?month=2026-12" "$TOKEN_P" "" | jget "[x['type'] for x in d['data']]"):$(api GET "/api/records?expenses=true" "$TOKEN_P" "" | jlen):$(api GET /api/auth/me "$TOKEN_P" "" | jget "d['code']")"
-check "管理员关掉账目视图：提交账单=403，日历里账单没了，报销和待办还在，登录态还在" "$OFF" "40301:['TODO', 'EXPENSE']:1:0"
+check "管理员关掉账目视图：提交账单=403，日历里账单没了，报销还在，登录态还在" "$OFF" "40301:['EXPENSE']:1:0"
 
 echo "=== 17. 收款方：记在账单上、名单最近用过的在前、删名单不动账单；关联人名单可删 ==="
 # 都在 A 租户里，用前面已经建好的手写人物和一个账号人物

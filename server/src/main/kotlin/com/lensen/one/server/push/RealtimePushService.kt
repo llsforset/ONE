@@ -13,7 +13,7 @@ import java.util.concurrent.atomic.AtomicBoolean
 
 /**
  * 长连接推送：每个登录着的 App 和 GET /api/push/stream 之间有一条 SSE 长连接，
- * 有新消息 / 审核提醒 / 还款提醒时顺着它推下去；账单、待办有变动时也靠它让大家的 App 马上重新拉数据。
+ * 有新消息 / 审核提醒 / 还款提醒时顺着它推下去；账单、报销单有变动时也靠它让大家的 App 马上重新拉数据。
  * 不依赖任何第三方推送服务。
  *
  * 这个人一条连接都没有（App 没开着）时 sendToMember 返回 false：聊天、审核提醒的调用方不看返回值；
@@ -50,7 +50,7 @@ class RealtimePushService(private val objectMapper: ObjectMapper) : PushService 
     }
 
     /**
-     * 账单 / 待办有变动（实时同步）：让相关的人的 App 马上重新拉数据。
+     * 账单 / 报销单有变动（实时同步）：让相关的人的 App 马上重新拉数据。
      * 发给同租户在线的管理员（includeAdmins 时），加上 memberIds 里的账号（这笔账名下的成员、提交它的人）。
      * 通知里不带任何内容，只是「数据变了，来拉」的信号，所以不会把别人账目的内容漏给不该看的人。
      */

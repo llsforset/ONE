@@ -86,4 +86,11 @@ expect class TokenStore() {
     /** 打开 App 时「有新版本」的提醒，点过「不再弹出」的那个版本号（versionCode）；换了一个新版本会再弹。null = 没忽略过 */
     fun readIgnoredUpdateVersion(): Int?
     fun writeIgnoredUpdateVersion(versionCode: Int?)
+
+    /**
+     * 管理员在「审核」页的红点记到哪儿了：上一次打开「审核」页的待审核时，里面最大的一条的 id。
+     * 比它新的待审核才算没看过、才出红点，看过一眼就消。按账号各记各的（[accountKey]）；null = 这个账号还没打开过
+     */
+    fun readReviewSeenId(accountKey: String): Long?
+    fun writeReviewSeenId(accountKey: String, id: Long)
 }

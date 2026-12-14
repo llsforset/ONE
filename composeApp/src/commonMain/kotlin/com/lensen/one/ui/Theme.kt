@@ -33,7 +33,7 @@ private val DarkColors = darkColorScheme(
     surfaceVariant = Color(0xFF3E3E44),
 )
 
-/** 业务语义色（账目/待办标记等），深浅色各自配比 */
+/** 业务语义色（账单 / 报销的标记、底部操作条等），深浅色各自配比 */
 data class OneColors(
     // 未结算的转账日条、它的徽章，以及总览里的「未结算」（紫）
     val billUnsettled: Color,
@@ -43,14 +43,12 @@ data class OneColors(
     val billSettled: Color,
     // 「账单」标签、总览里的转账数字；成员端拿不到状态，转账日条也是这个中性灰蓝
     val billTransfer: Color,
-    // 待办（紫）
-    val todo: Color,
     // 事件条文字（同底色上保证对比度）
     val eventText: Color,
-    // 记代办 FAB（紫容器 / 紫文字）
-    val todoFabContainer: Color,
-    val todoFabContent: Color,
-    // 记账 FAB（绿容器 / 绿文字）
+    // 底部操作条的「费用报销」（紫容器 / 紫文字）
+    val expenseFabContainer: Color,
+    val expenseFabContent: Color,
+    // 底部操作条的「记一笔」（绿容器 / 绿文字）
     val billFabContainer: Color,
     val billFabContent: Color,
     // 日历事件条透明度：深色底上可以更透；浅色底要保证白字可读
@@ -66,10 +64,9 @@ private val LightOneColors = OneColors(
     billUnpaid = Color(0xFFE53935),
     billSettled = Color(0xFF43A047),
     billTransfer = Color(0xFF546E7A),
-    todo = Color(0xFF8E24AA),
     eventText = Color(0xFF1C1B1F),
-    todoFabContainer = Color(0xFFEFE4F7),
-    todoFabContent = Color(0xFF8E24AA),
+    expenseFabContainer = Color(0xFFEFE4F7),
+    expenseFabContent = Color(0xFF8E24AA),
     billFabContainer = Color(0xFFD9F2E8),
     billFabContent = Color(0xFF1B7A5E),
     eventBarAlpha = 0.84f,
@@ -82,10 +79,9 @@ private val DarkOneColors = OneColors(
     billUnpaid = Color(0xFFEF5350),
     billSettled = Color(0xFF66BB6A),
     billTransfer = Color(0xFF90A4AE),
-    todo = Color(0xFFCE93D8),
     eventText = Color(0xFFE3E2E6),
-    todoFabContainer = Color(0xFF3C2A46),
-    todoFabContent = Color(0xFFCE93D8),
+    expenseFabContainer = Color(0xFF3C2A46),
+    expenseFabContent = Color(0xFFCE93D8),
     billFabContainer = Color(0xFF1F3D33),
     billFabContent = Color(0xFF7ADBC8),
     eventBarAlpha = 0.62f,

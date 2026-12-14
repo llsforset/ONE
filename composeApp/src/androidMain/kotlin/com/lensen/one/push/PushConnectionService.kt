@@ -258,7 +258,7 @@ class PushConnectionService : Service() {
      * 这时有未读消息就提示一下。哪几条是断线期间来的分不清，按未读总数提示，点开进最近有未读的那个会话
      */
     private suspend fun catchUp() {
-        // 断线这段时间里账单 / 待办可能有变动，那些信号没收到：让界面整体重新拉一次
+        // 断线这段时间里账单 / 报销单可能有变动，那些信号没收到：让界面整体重新拉一次
         PushEvents.notices.tryEmit(PushNotice(title = "", content = "", type = PushNotice.TYPE_RECORDS))
         try {
             val session = tokenStore.read() ?: return

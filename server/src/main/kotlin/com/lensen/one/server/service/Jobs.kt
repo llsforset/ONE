@@ -3,7 +3,6 @@ package com.lensen.one.server.service
 import com.baomidou.mybatisplus.core.conditions.query.QueryWrapper
 import com.lensen.one.server.entity.Record
 import com.lensen.one.server.entity.RecordType
-import com.lensen.one.server.entity.Repeat
 import com.lensen.one.server.entity.Repayment
 import com.lensen.one.server.entity.materials
 import com.lensen.one.server.mapper.ChannelMapper
@@ -37,8 +36,8 @@ class Jobs(
 ) {
     private val log = LoggerFactory.getLogger(Jobs::class.java)
 
-    /** 每分钟扫描三类提醒：① remind_at 提醒时间到点；② 计划时间 occur_at 到点；③ 账单还款提醒到点（各推一次，互不影响）。
-     *  只提醒已生效的记录：待审核/被驳回的账单虽然带转账时间，但不提醒。
+    /** 每分钟扫描三类提醒：① remind_at 提醒时间到点；② 转账时间 occur_at 到点；③ 账单还款提醒到点（各推一次，互不影响）。
+     *  只提醒已生效的账单：待审核/被驳回的虽然带转账时间，但不提醒。报销单建的时候两个标记就都置上了，不会进到这里。
      *  ③ 到还款时间提醒一次；单独设了还款提醒时间（repay_remind_at）的，到那个时间另外再提醒一次。 */
     @Scheduled(fixedDelay = 60_000, initialDelay = 30_000)
     fun scanDueRecords() {
@@ -49,22 +48,22 @@ class Jobs(
                 .eq("reminded", false)
                 .isNotNull("remind_at")
                 .le("remind_at", now)
-                .and { w -> w.eq("type", "TODO").or().eq("status", "APPROVED") }
+                .eq("status", "APPROVED")
         )
-        // ② 计划时间到点（账单/待办都提醒一次）
+        // ② 转账时间到点（提醒一次）
         val dueOccur = recordMapper.selectList(
             QueryWrapper<Record>()
                 .eq("reminded_at_occur", false)
                 .isNotNull("occur_at")
                 .le("occur_at", now)
-                .and { w -> w.eq("type", "TODO").or().eq("status", "APPROVED") }
+                .eq("status", "APPROVED")
         )
         // ③ 账单还款提醒到点：到还款时间的、单独设了提醒时间的，分开查、各记各的
         val dueRepay = recordMapper.selectList(repayDueRecords("reminded_repay", "repay_at", now))
         val dueRepayCustom = recordMapper.selectList(repayDueRecords("reminded_repay_custom", "repay_remind_at", now))
         if (dueRemind.isEmpty() && dueOccur.isEmpty() && dueRepay.isEmpty() && dueRepayCustom.isEmpty()) return
         log.info(
-            "扫描到提醒：提醒时间 {} 条 / 计划时间 {} 条 / 还款时间 {} 条 / 单独设的还款提醒 {} 条",
+            "扫描到提醒：提醒时间 {} 条 / 转账时间 {} 条 / 还款时间 {} 条 / 单独设的还款提醒 {} 条",
             dueRemind.size, dueOccur.size, dueRepay.size, dueRepayCustom.size,
         )
 
@@ -77,7 +76,6 @@ class Jobs(
         val channelIds = all.values.map { it.channelId }.filterNotNull().filter { it > 0 }.distinct()
         val channelNames = if (channelIds.isEmpty()) emptyMap()
             else channelMapper.selectBatchIds(channelIds).associate { it.id!! to it.name }
-        val fmt = DateTimeFormatter.ofPattern("MM-dd HH:mm")
 
         for (record in dueRemind) {
             val r = all[record.id!!] ?: record
@@ -92,37 +90,24 @@ class Jobs(
                 recordMapper.updateById(r)
                 continue
             }
-            // 两条提醒挨得很近时只推一次。计划时间那条已经送出过，这条就只记账、不再推
-            if (singleShotReminder(r) && r.remindedAtOccur && !r.occurAt!!.isAfter(now)) {
+            // 两条提醒挨得很近时只推一次。转账时间那条已经送出过，这条就只记账、不再推
+            if (remindersNearlySimultaneous(r.remindAt, r.occurAt) && r.remindedAtOccur && !r.occurAt!!.isAfter(now)) {
                 r.reminded = true
                 recordMapper.updateById(r)
                 continue
             }
             val title = "ONE 提醒"
-            val content = describe(r, personNames, channelNames, fmt) + " · 到提醒时间了"
+            val content = describe(r, personNames, channelNames) + " · 到提醒时间了"
             if (pushService.sendToMember(member, title, content)) {
-                if (r.type == RecordType.TODO && r.repeatRule != "NONE") {
-                    // 重复待办：指针挪到下一次还在未来的提醒，保持「未提醒」等下一次到点；整串都过去了才算提醒完
-                    val next = nextRepeatRemind(r, now)
-                    r.remindAt = next
-                    r.reminded = next == null
-                } else {
-                    r.reminded = true
-                    // 计划时间也已经到了、又和这条挨得很近：算一起送过，避免下一轮再推「已到计划时间」
-                    if (singleShotReminder(r) && !r.occurAt!!.isAfter(now)) r.remindedAtOccur = true
-                }
+                r.reminded = true
+                // 转账时间那条也已经到了、又和这条挨得很近：算一起送过，避免下一轮再推「已到计划时间」
+                if (!r.occurAt!!.isAfter(now)) r.remindedAtOccur = true
                 recordMapper.updateById(r)
             }
         }
 
         for (record in dueOccur) {
             val r = all[record.id!!] ?: record
-            // 重复待办只走上面的提醒指针，这里不再按「已到计划时间」重复提醒
-            if (r.type == RecordType.TODO && r.repeatRule != "NONE") {
-                r.remindedAtOccur = true
-                recordMapper.updateById(r)
-                continue
-            }
             // 提醒时间那条已经送出、两个时间点又挨得很近：这一条不再推。没送出去的不能在这里标掉，否则人上线后补不回来
             if (r.reminded && remindersNearlySimultaneous(r.remindAt, r.occurAt)) {
                 r.remindedAtOccur = true
@@ -141,7 +126,7 @@ class Jobs(
                 continue
             }
             val title = "ONE 到期"
-            val content = describe(r, personNames, channelNames, fmt) + " · 已到计划时间"
+            val content = describe(r, personNames, channelNames) + " · 已到计划时间"
             if (pushService.sendToMember(member, title, content)) {
                 r.remindedAtOccur = true
                 recordMapper.updateById(r)
@@ -161,7 +146,7 @@ class Jobs(
                 r.repayAt?.isAfter(now) == true -> " · 快到还款时间了"
                 else -> " · 已过还款时间，还没还款"
             }
-            val content = describe(r, personNames, channelNames, fmt) + tail
+            val content = describe(r, personNames, channelNames) + tail
             val notifiees = repaymentNotifiees(r)
             // 每位管理员都送。有人收到就记上：一个人都不在线时留到下一轮再试。
             // 不能用 any：它在第一个成功之后就停，后面的人这次没送到，标记一写上也补不回来
@@ -183,20 +168,6 @@ class Jobs(
         .le(timeColumn, now)
         .and { w -> w.isNull("repayment").or().ne("repayment", Repayment.REPAID.name) }
 
-    /** 重复待办下一次还在未来的提醒时刻（每次 = 该次开始 + 固定偏移）；没有就返回 null */
-    private fun nextRepeatRemind(r: Record, now: LocalDateTime): LocalDateTime? {
-        val occur = r.occurAt ?: return null
-        val current = r.remindAt ?: return null
-        val offset = Duration.between(occur, current)
-        var k = 1
-        while (k < 100_000) {
-            val at = Repeat.add(occur, r.repeatRule, k).plus(offset)
-            if (at.isAfter(now)) return at
-            k++
-        }
-        return null
-    }
-
     /** 还款提醒只发给管理员（还款时间是管理员填的，成员端不展示）：优先审批人，没有则发给本租户全部管理员（管理员两种视图都有） */
     private fun repaymentNotifiees(record: Record): List<com.lensen.one.server.entity.Member> {
         val tenantId = record.tenantId ?: return emptyList()
@@ -217,17 +188,11 @@ class Jobs(
         record: Record,
         personNames: Map<Long, String>,
         channelNames: Map<Long, String>,
-        fmt: DateTimeFormatter,
     ): String {
         val person = record.personId?.let { personNames[it] } ?: "-"
         val channel = record.channelId?.let { channelNames[it] } ?: "-"
-        val isTodo = record.type.name == "TODO"
-        val what = if (isTodo) "待办「${record.title ?: record.remark ?: ""}」" else "账单"
-        val whenLabel = if (isTodo) "计划" else "转账"
-        // 账目只到天：转账、还款不带几点几分（待办有具体的时刻，照常带）
-        val whenFmt = if (isTodo) fmt else DAY_FMT
-        val repay = record.repayAt?.let { "，还款 ${it.format(whenFmt)}" } ?: ""
-        return "$what（$person · $channel · ¥${record.amount.toPlainString()}）$whenLabel ${record.occurAt?.format(whenFmt)}$repay"
+        val repay = record.repayAt?.let { "，还款 ${it.format(DAY_FMT)}" } ?: ""
+        return "账单（$person · $channel · ¥${record.amount.toPlainString()}）转账 ${record.occurAt?.format(DAY_FMT)}$repay"
     }
 
     private companion object {
@@ -235,7 +200,7 @@ class Jobs(
         val DAY_FMT: DateTimeFormatter = DateTimeFormatter.ofPattern("MM-dd")
     }
 
-    /** 每小时清理：按各租户保留期硬删除过期「账单」（待办 TODO 永久保存，不清理）。
+    /** 每小时清理：按各租户保留期硬删除过期「账单」。
      *  哪些算过期见 [expiredBefore]（与设置页预估共用）：未结算的账单不清理，截图文件随账单一起物理删除。 */
     @Scheduled(fixedDelay = 3_600_000, initialDelay = 120_000)
     fun cleanupExpiredRecords() {
@@ -291,16 +256,11 @@ internal data class RepayRemindersDue(
     val custom: Boolean,
 )
 
-/** 提醒时间和计划时间挨得足够近，两条合成一次推送。超过 1 分钟就各推各的 */
+/** 提醒时间和转账时间挨得足够近，两条合成一次推送。超过 1 分钟就各推各的 */
 internal fun remindersNearlySimultaneous(remindAt: LocalDateTime?, occurAt: LocalDateTime?): Boolean {
     if (remindAt == null || occurAt == null) return false
     return Duration.between(remindAt, occurAt).abs() <= Duration.ofMinutes(1)
 }
-
-/** 非重复待办、以及账单：两条时间点挨得很近时只推一次。重复待办只走提醒指针，不走这条 */
-private fun singleShotReminder(record: Record): Boolean =
-    (record.type != RecordType.TODO || record.repeatRule == "NONE") &&
-        remindersNearlySimultaneous(record.remindAt, record.occurAt)
 
 /** 还款提醒两个时间点各提醒一次、各记各的：到还款时间（remindedRepay）、单独设的提醒时间（remindedRepayCustom）。
  *  两个都到点了（服务停过一阵，或两个时间设得一样）只发「已到还款时间」这一条，免得连发两条。 */

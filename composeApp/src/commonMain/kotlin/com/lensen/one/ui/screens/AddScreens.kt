@@ -27,7 +27,6 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -45,8 +44,6 @@ import com.lensen.one.data.MemberInfo
 import com.lensen.one.data.OneRepository
 import com.lensen.one.data.PersonSuggestion
 import com.lensen.one.data.PresetView
-import com.lensen.one.data.RecordView
-import com.lensen.one.data.UpdateTodoBody
 import com.lensen.one.data.rememberMultiImagePicker
 import com.lensen.one.ui.AmountKeyboard
 import com.lensen.one.ui.BackHandler
@@ -65,7 +62,6 @@ import com.lensen.one.ui.quietCall
 
 import com.lensen.one.ui.safeCall
 import kotlinx.coroutines.launch
-import kotlinx.datetime.DateTimeUnit
 import kotlinx.datetime.LocalDate
 import kotlinx.datetime.plus
 
@@ -88,38 +84,6 @@ fun FieldLabel(text: String, optional: Boolean = false) {
         if (optional) {
             Text("选填", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
-    }
-}
-
-/** 日期快捷项（相对今天），点选后写入日期 */
-@Composable
-private fun DateQuickChips(
-    options: List<Pair<String, Int>> = listOf("今天" to 0, "明天" to 1, "后天" to 2, "一周后" to 7),
-    onPick: (LocalDate) -> Unit,
-) {
-    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-        options.forEach { (label, offset) ->
-            FilterChip(
-                selected = false,
-                onClick = { onPick(DateUtil.today().plus(offset, DateTimeUnit.DAY)) },
-                label = { Text(label) },
-            )
-        }
-    }
-}
-
-/** 日期 + 时间两个选择框并排 */
-@Composable
-fun DateTimeRow(
-    date: LocalDate?,
-    hour: Int,
-    minute: Int,
-    onDate: (LocalDate) -> Unit,
-    onTime: (Int, Int) -> Unit,
-) {
-    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        DateField("日期", date, onDate, Modifier.weight(1f))
-        TimeField(label = "时间", hour = hour, minute = minute, onChange = onTime, modifier = Modifier.weight(1f))
     }
 }
 
@@ -199,10 +163,6 @@ internal fun repayAtOf(date: LocalDate, occurAt: String): String {
     val noon = DateUtil.at(date, REPAY_HOUR, 0)
     return if (noon < occurAt) occurAt else noon
 }
-
-/** 待办这次保存后的提醒时间：关着就是不提醒；开着取选的时间，但已经过去的时间点不再提醒 */
-private fun remindAtFor(picked: String?): String? =
-    picked?.takeIf { it > DateUtil.nowDateTimeString() }
 
 /** 还款时间里的时和分（提醒的默认值跟着它走）：和 repayAtOf 同一套规则 */
 internal fun repayTimeOf(date: LocalDate, occurAt: String): Pair<Int, Int> {
@@ -502,261 +462,6 @@ fun AddBillScreen(
     }
 
     DiscardConfirmDialog(show = showDiscard, onStay = { showDiscard = false }, onDiscard = onClose, what = "这笔账")
-}
-
-private val RepeatOptions = listOf("NONE" to "不重复", "DAILY" to "每天", "WEEKLY" to "每周", "MONTHLY" to "每月", "YEARLY" to "每年")
-
-/**
- * 记待办 / 编辑待办（existing 非空 = 编辑）。仅自己可见，永久保存。
- * 默认只露出最常用的：名称、描述、开始时间、重复；结束时间 / 提醒 / 备注收在「更多选项」里（编辑时这些有值才默认展开）。
- * 先在日历上点了格子再进来，开始日期默认就是那一天。
- */
-@Composable
-fun AddTodoScreen(
-    repo: OneRepository,
-    onClose: () -> Unit,
-    onDone: (String) -> Unit,
-    setBusy: (Boolean) -> Unit,
-    showMessage: (String) -> Unit,
-    onSessionExpired: () -> Unit,
-    existing: RecordView? = null,
-    /** 新建时开始日期的默认值：先在日历上点了格子再进来，就是那一天的；没传就是今天 */
-    initialDate: LocalDate? = null,
-) {
-    val initHour = remember { currentHour() }
-    val initMinute = remember { currentMinute() }
-    var title by remember { mutableStateOf(existing?.title ?: "") }
-    var description by remember { mutableStateOf(existing?.remark ?: "") }
-    // 开始时间默认当前时刻（写死 09:00 的话过了早上九点就存不了）；在日历上先点了格子就是那一天的这个时刻。
-    // 默认值记下来，关表单时拿它比「改没改过」（不能临时再取一次今天，跨过零点就不一样了）
-    val defaultStart = remember { initialDate ?: DateUtil.today() }
-    var startDate by remember {
-        mutableStateOf(existing?.occurAt?.let { DateUtil.dateOf(it) } ?: defaultStart)
-    }
-    var startHour by remember { mutableIntStateOf(existing?.occurAt?.substring(11, 13)?.toIntOrNull() ?: initHour) }
-    var startMinute by remember { mutableIntStateOf(existing?.occurAt?.substring(14, 16)?.toIntOrNull() ?: initMinute) }
-    var endDate by remember { mutableStateOf(existing?.endAt?.let { DateUtil.dateOf(it) }) }
-    var endHour by remember { mutableIntStateOf(existing?.endAt?.substring(11, 13)?.toIntOrNull() ?: 18) }
-    var endMinute by remember { mutableIntStateOf(existing?.endAt?.substring(14, 16)?.toIntOrNull() ?: 0) }
-    var note by remember { mutableStateOf(existing?.note ?: "") }
-    // 提醒：默认跟着开始时间，单独改过之后才固定
-    var remindOn by remember { mutableStateOf(existing?.remindAt != null) }
-    var remindDate by remember { mutableStateOf(existing?.remindAt?.let { DateUtil.dateOf(it) } ?: startDate) }
-    var remindHour by remember { mutableIntStateOf(existing?.remindAt?.substring(11, 13)?.toIntOrNull() ?: startHour) }
-    var remindMinute by remember { mutableIntStateOf(existing?.remindAt?.substring(14, 16)?.toIntOrNull() ?: startMinute) }
-    var remindCustomized by remember { mutableStateOf(false) }
-    var repeat by remember { mutableStateOf(if (existing?.repeat.isNullOrEmpty()) "NONE" else existing.repeat) }
-    // 已经设过结束时间 / 提醒 / 备注的，编辑时直接展开，不然看不到自己设过的值
-    var moreOpen by remember {
-        mutableStateOf(existing != null && (existing.endAt != null || existing.remindAt != null || !existing.note.isNullOrEmpty()))
-    }
-    var submitted by remember { mutableStateOf(false) }
-    var showDiscard by remember { mutableStateOf(false) }
-    val scope = rememberCoroutineScope()
-
-    val editing = existing != null
-    val isRepeating = repeat != "NONE"
-
-    fun setStart(date: LocalDate = startDate, hour: Int = startHour, minute: Int = startMinute) {
-        startDate = date
-        startHour = hour
-        startMinute = minute
-        if (!remindCustomized) {
-            remindDate = date
-            remindHour = hour
-            remindMinute = minute
-        }
-    }
-
-    val occurAt = DateUtil.at(startDate, startHour, startMinute)
-    val endAt = endDate?.let { DateUtil.at(it, endHour, endMinute) }
-    val remindPicked = if (remindOn) DateUtil.at(remindDate, remindHour, remindMinute) else null
-    val now = DateUtil.nowDateTimeString()
-
-    val titleError = if (title.isBlank()) "请填写待办名称" else null
-    val endError = when {
-        endAt == null -> null
-        endAt <= occurAt -> "结束时间需晚于开始时间"
-        else -> null
-    }
-    // 提醒时间必须在未来：整件待办都已经过去就不再提醒，否则提示改时间
-    val remindError = if (remindPicked != null && remindPicked <= now && occurAt > now) "提醒时间需晚于当前时间" else null
-    val errors = listOfNotNull(titleError, endError, remindError)
-
-    // 有没有没保存的改动：新建看是不是碰过任何一项，编辑看和原来比有没有变
-    val dirty = if (existing == null) {
-        title.isNotEmpty() || description.isNotEmpty() || repeat != "NONE" ||
-            startDate != defaultStart || startHour != initHour || startMinute != initMinute ||
-            endDate != null || note.isNotEmpty() || remindOn
-    } else {
-        title.trim() != (existing.title ?: "") || description.trim() != (existing.remark ?: "") || repeat != existing.repeat ||
-            occurAt != existing.occurAt || endAt != existing.endAt || note.trim() != (existing.note ?: "") ||
-            // 直接比选中的时间。提醒时间已经过去的待办，不能拿「过滤掉过去时间之后的结果」来比，
-            // 不然没改也会被当成改过，一关就问「放弃这次修改？」
-            remindPicked != existing.remindAt
-    }
-
-    fun requestClose() {
-        if (dirty) showDiscard = true else onClose()
-    }
-    BackHandler { requestClose() }
-
-    fun submit() {
-        submitted = true
-        if (errors.isNotEmpty()) {
-            if (errors.any { it == endError || it == remindError }) moreOpen = true
-            showMessage(errors.first())
-            return
-        }
-        val remindAt = remindAtFor(remindPicked)
-        scope.launch {
-            safeCall(setBusy, showMessage, onSessionExpired) {
-                if (existing == null) {
-                    repo.createTodo(title.trim(), description.trim().takeIf { it.isNotBlank() }, occurAt, endAt, remindAt, note.trim().takeIf { it.isNotBlank() }, repeat)
-                    onDone("待办已保存")
-                } else {
-                    val finalRemindAt = remindAtFor(remindPicked)
-                    val body = UpdateTodoBody(
-                        title = title.trim(),
-                        remark = description.trim(),
-                        note = note.trim(),
-                        repeat = repeat,
-                        occurAt = occurAt.takeIf { it != existing.occurAt },
-                        endAt = endAt?.takeIf { it != existing.endAt },
-                        clearEnd = (endAt == null && existing.endAt != null),
-                        remindAt = finalRemindAt?.takeIf { it != existing.remindAt },
-                        clearRemind = (finalRemindAt == null && existing.remindAt != null),
-                    )
-                    val unchanged = body.title == existing.title &&
-                        body.remark == (existing.remark ?: "") && body.note == (existing.note ?: "") && body.repeat == existing.repeat &&
-                        body.occurAt == null && body.endAt == null && body.clearEnd != true && body.remindAt == null && body.clearRemind != true
-                    if (unchanged) {
-                        showMessage("没有改动")
-                        return@safeCall
-                    }
-                    repo.updateTodo(existing.id, body)
-                    onDone("待办已更新")
-                }
-            }
-        }
-    }
-
-    Surface(modifier = Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
-        Column(Modifier.fillMaxSize()) {
-            FormHeader(if (editing) "编辑待办" else "记待办", onClose = { requestClose() })
-            FormBody {
-                OutlinedTextField(
-                    value = title,
-                    onValueChange = { title = it },
-                    label = { Text("待办名称") },
-                    modifier = Modifier.fillMaxWidth(),
-                    singleLine = true,
-                    isError = submitted && titleError != null,
-                    supportingText = { if (submitted && titleError != null) Text(titleError) },
-                )
-                OutlinedTextField(
-                    value = description,
-                    onValueChange = { description = it },
-                    label = { Text("待办描述（选填）") },
-                    modifier = Modifier.fillMaxWidth(),
-                )
-
-                Text("开始时间", style = MaterialTheme.typography.labelLarge)
-                DateQuickChips { setStart(date = it) }
-                DateTimeRow(
-                    date = startDate,
-                    hour = startHour,
-                    minute = startMinute,
-                    onDate = { setStart(date = it) },
-                    onTime = { hour, minute -> setStart(hour = hour, minute = minute) },
-                )
-
-                // 周期性的事（交房租、盘点、对账）设一次就行，日历上每一次都会出现，完成状态按次记
-                Text("重复", style = MaterialTheme.typography.labelLarge)
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    RepeatOptions.forEach { (rule, label) ->
-                        FilterChip(selected = repeat == rule, onClick = { repeat = rule }, label = { Text(label) })
-                    }
-                }
-
-                TextButton(
-                    onClick = { moreOpen = !moreOpen },
-                    contentPadding = androidx.compose.foundation.layout.PaddingValues(0.dp),
-                ) {
-                    Text(if (moreOpen) "收起更多选项" else "更多选项：结束时间 · 提醒 · 备注")
-                }
-                if (moreOpen) {
-                    FieldLabel("结束时间", optional = true)
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        listOf("次日" to 1, "三天后" to 3, "一周后" to 7).forEach { (label, offset) ->
-                            FilterChip(
-                                selected = false,
-                                onClick = { endDate = startDate.plus(offset, DateTimeUnit.DAY) },
-                                label = { Text(label) },
-                            )
-                        }
-                        if (endDate != null) {
-                            FilterChip(selected = true, onClick = { endDate = null }, label = { Text("清除") })
-                        }
-                    }
-                    DateTimeRow(
-                        date = endDate,
-                        hour = endHour,
-                        minute = endMinute,
-                        onDate = { endDate = it },
-                        onTime = { hour, minute ->
-                            endHour = hour
-                            endMinute = minute
-                        },
-                    )
-                    FieldError(endError)
-
-                    FilterChip(
-                        selected = remindOn,
-                        onClick = {
-                            remindOn = !remindOn
-                            // 重新打开时回到跟随开始时间
-                            remindCustomized = false
-                            remindDate = startDate
-                            remindHour = startHour
-                            remindMinute = startMinute
-                        },
-                        label = { Text("到点提醒") },
-                    )
-                    if (remindOn) {
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            DateField("提醒日期", remindDate, { remindDate = it; remindCustomized = true }, Modifier.weight(1f))
-                            TimeField(
-                                label = "提醒时间",
-                                hour = remindHour,
-                                minute = remindMinute,
-                                onChange = { hour, minute ->
-                                    remindHour = hour
-                                    remindMinute = minute
-                                    remindCustomized = true
-                                },
-                                modifier = Modifier.weight(1f),
-                            )
-                        }
-                        FieldError(remindError)
-                    }
-                    OutlinedTextField(
-                        value = note,
-                        onValueChange = { note = it.take(255) },
-                        label = { Text("备注（选填）") },
-                        modifier = Modifier.fillMaxWidth(),
-                    )
-                }
-
-                Button(onClick = { submit() }, modifier = Modifier.fillMaxWidth().height(48.dp)) {
-                    Text("保存待办")
-                }
-                Spacer(Modifier.height(24.dp))
-            }
-        }
-    }
-
-    DiscardConfirmDialog(show = showDiscard, onStay = { showDiscard = false }, onDiscard = onClose, what = "这个待办")
 }
 
 /** 报销单：报销事由、金额、日期，材料可以多张。提交后等管理员审核，通过后待结算 */

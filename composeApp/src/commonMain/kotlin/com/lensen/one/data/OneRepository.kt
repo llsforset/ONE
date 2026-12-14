@@ -130,35 +130,6 @@ class OneRepository(private val api: ApiClient) {
             body.copy(imagePath = body.imagePaths?.firstOrNull()),
         ).data ?: throw ApiException(50000, "创建结果为空")
 
-    /** 记待办：名称 + 描述 + 开始/结束日期 + 提醒时间 + 备注，仅自己可见 */
-    suspend fun createTodo(
-        title: String,
-        remark: String?,
-        occurAt: String,
-        endAt: String?,
-        remindAt: String?,
-        note: String?,
-        repeat: String = "NONE",
-    ): RecordView =
-        api.post<RecordView, CreateRecordBody>(
-            "/api/records",
-            CreateRecordBody(
-                type = "TODO", title = title,
-                occurAt = occurAt, endAt = endAt, remindAt = remindAt, remark = remark,
-                note = note?.trim()?.takeIf { it.isNotEmpty() },
-                repeat = repeat,
-            ),
-        ).data ?: throw ApiException(50000, "创建结果为空")
-
-    /** 修改待办（仅创建者）：只传改动的字段 */
-    suspend fun updateTodo(id: Long, body: UpdateTodoBody): RecordView =
-        api.put<RecordView, UpdateTodoBody>("/api/records/$id/todo", body).data ?: throw ApiException(50000, "保存结果为空")
-
-    /** 待办某一次完成 / 取消完成：date = 这一次的起始日期 */
-    suspend fun setTodoDone(id: Long, date: String, done: Boolean): RecordView =
-        api.put<RecordView, DoneBody>("/api/records/$id/done", DoneBody(date, done)).data
-            ?: throw ApiException(50000, "保存结果为空")
-
     /** 每个人当前还没结清的账（已审核 + 未结算，不分月份） */
     suspend fun outstanding(): List<OutstandingView> =
         api.get<List<OutstandingView>>("/api/records/outstanding").data.orEmpty()
@@ -209,7 +180,7 @@ class OneRepository(private val api: ApiClient) {
 
     suspend fun deleteRecord(id: Long) = api.delete<Unit>("/api/records/$id")
 
-    /** 条目详情（账目 / 待办） */
+    /** 条目详情（账单 / 报销单） */
     suspend fun record(id: Long): RecordView =
         api.get<RecordView>("/api/records/$id").data ?: throw ApiException(50000, "记录不存在")
 

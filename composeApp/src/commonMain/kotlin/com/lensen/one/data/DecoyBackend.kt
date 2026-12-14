@@ -20,10 +20,10 @@ import kotlin.time.Clock
  * 在解锁页输入保护密码之后进来的，是一套看起来一模一样的界面，但数据全在这里生成，
  * 增删改都只改内存里的这份，**一个请求都不发给真服务器**（ApiClient 在 [active] 的时候把所有接口转到这里）。
  *
- * 假界面照的是「报销视图」的样子（待办 + 报销；和只有报销视图的成员一样，没有切换视图的按钮），
- * 而且除了聊天，别的地方都是空的：没有待办、没有报销单、没有反馈，总览和审核页也都是空的。
+ * 假界面照的是「报销视图」的样子（只有报销；和只有报销视图的成员一样，没有切换视图的按钮，
+ * 底下只有「费用报销」一个按钮），而且除了聊天，别的地方都是空的：没有报销单、没有反馈，总览和审核页也都是空的。
  * 聊天还是原来那几段假对话（周洁 / 吴强 / 郑楠，按存在本机的种子生成，每次进来看到的都是同一批）。
- * 在假界面里记的待办、提的报销单、提的反馈只进内存，退出去就没了。
+ * 在假界面里提的报销单、提的反馈只进内存，退出去就没了。
  * 账单相关的接口（记一笔、提交账单、渠道、关联人、保留期）一律拒绝，看不出这是个记账的工具。
  *
  * 没锁屏的时候假界面里照样收真通知（长连接不断）。配戏的是周洁那个会话：最后一条永远是她「刚刚」发来的
@@ -111,7 +111,7 @@ private class DecoyWorld(val seed: Long, identity: MemberInfo?) {
         MEMBER_ZHENG to randomCode(Random(seed xor 13)),
     )
 
-    /** 待办和报销单：进来的时候是空的，假界面里自己记的才进来 */
+    /** 报销单：进来的时候是空的，假界面里自己提的才进来 */
     private val records = mutableListOf<RecordView>()
     private var nextId = 910_000_000L
 
@@ -381,7 +381,7 @@ private class DecoyWorld(val seed: Long, identity: MemberInfo?) {
     }
 
     /**
-     * 假界面里的待办和报销单：日历、未来列表、我的提交、待审核 / 已审核、报销总览都从内存里这一份按条件给；
+     * 假界面里的报销单：日历、未来列表、我的提交、待审核 / 已审核、报销总览都从内存里这一份按条件给；
      * 账单相关的（全部账单、当前未还）和账单的审批、改账单一律拒绝
      */
     private fun records(method: HttpMethod, seg: List<String>, q: Map<String, String>, body: String?): JsonElement {
@@ -404,26 +404,7 @@ private class DecoyWorld(val seed: Long, identity: MemberInfo?) {
                 else -> create(decode(body))
             }
             HttpMethod.Put -> when (seg.getOrNull(3)) {
-                "todo" -> {
-                    val i = indexOf(id)
-                    val r = records[i]
-                    val b = decode<UpdateTodoBody>(body)
-                    records[i] = r.copy(
-                        title = b.title ?: r.title, remark = b.remark ?: r.remark, occurAt = b.occurAt ?: r.occurAt,
-                        endAt = if (b.clearEnd == true) null else b.endAt ?: r.endAt,
-                        remindAt = if (b.clearRemind == true) null else b.remindAt ?: r.remindAt,
-                        note = b.note ?: r.note, repeat = b.repeat ?: r.repeat,
-                    )
-                    ok(records[i])
-                }
-                "done" -> {
-                    val i = indexOf(id)
-                    val b = decode<DoneBody>(body)
-                    val r = records[i]
-                    records[i] = r.copy(doneDates = if (b.done) (r.doneDates + b.date).distinct().sorted() else r.doneDates - b.date)
-                    ok(records[i])
-                }
-                // 改结算状态（新版 App 走这个）：假界面里只有报销单能改
+                // 改结算状态：假界面里只有报销单能改
                 null -> {
                     val i = indexOf(id)
                     if (records[i].type != "EXPENSE") requireBillAccess()
@@ -474,20 +455,12 @@ private class DecoyWorld(val seed: Long, identity: MemberInfo?) {
             records += created
             return ok(created)
         }
-        if (!b.type.equals("TODO", ignoreCase = true)) requireBillAccess()
-        val created = RecordView(
-            id = newId(), type = "TODO", title = b.title, personName = "-", amount = 0.0, channelName = "-",
-            occurAt = b.occurAt, endAt = b.endAt, remindAt = b.remindAt, remark = b.remark, note = b.note,
-            repeat = b.repeat ?: "NONE",
-            submittedByMemberId = ME_ID, submittedByName = me.displayName, createdAt = now(),
-        )
-        records += created
-        return ok(created)
+        requireBillAccess()
     }
 
     // ---------- 小工具 ----------
 
-    /** 假界面里的待办和报销单，按时间排 */
+    /** 假界面里的报销单，按时间排 */
     private fun all(): List<RecordView> = records.sortedWith(compareBy({ it.occurAt ?: "" }))
 
     private fun find(id: Long?): RecordView = records.firstOrNull { it.id == id } ?: throw ApiException(40401, "记录不存在")

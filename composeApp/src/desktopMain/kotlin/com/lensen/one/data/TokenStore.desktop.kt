@@ -104,6 +104,14 @@ actual class TokenStore actual constructor() {
         lastVersion = code
     }
 
+    private val reviewSeen = mutableMapOf<String, Long>()
+
+    actual fun readReviewSeenId(accountKey: String): Long? = reviewSeen[accountKey]
+
+    actual fun writeReviewSeenId(accountKey: String, id: Long) {
+        reviewSeen[accountKey] = id
+    }
+
     companion object {
         /** 登录过的账号 + 当前是哪一个（JSON） */
         private var accountsRaw: String? = null

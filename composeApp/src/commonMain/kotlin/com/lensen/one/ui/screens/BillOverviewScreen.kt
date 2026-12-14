@@ -365,7 +365,6 @@ fun BillOverviewScreen(
     onSessionExpired: () -> Unit,
     onChanged: () -> Unit = {},
     onOpenRecord: (Long) -> Unit,
-    onAddBill: () -> Unit = {},
     /** 数据有变动（别人改了账、自己改了关联人）时重新取 */
     refreshTick: Int = 0,
 ) {
@@ -693,13 +692,12 @@ fun BillOverviewScreen(
                             contentPadding = PaddingValues(start = 16.dp, end = 16.dp, bottom = 24.dp),
                             verticalArrangement = Arrangement.spacedBy(10.dp),
                         ) {
+                            // 一笔账都没有：只提示一句，不给「记一笔」的入口（页面底下就是操作条，有这个按钮）
                             if (noBillsAtAll) {
                                 item {
                                     EmptyHint(
                                         if (isAdmin) "还没有账目。记一笔之后，这里会按人汇总转账、应还款和还款情况"
                                         else "还没有与你相关的账目。提交账单并通过审核后，会显示在这里",
-                                        if (isAdmin) "记一笔" else "提交账单",
-                                        onAddBill,
                                     )
                                 }
                             }

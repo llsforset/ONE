@@ -4,14 +4,12 @@ import com.lensen.one.server.common.ApiException
 import com.lensen.one.server.common.ApiResponse
 import com.lensen.one.server.common.ErrorCode
 import com.lensen.one.server.dto.ApproveRequest
-import com.lensen.one.server.dto.DoneBody
 import com.lensen.one.server.dto.OutstandingView
 import com.lensen.one.server.dto.RecordRequest
 import com.lensen.one.server.dto.RecordUpdateRequest
 import com.lensen.one.server.dto.RecordView
 import com.lensen.one.server.dto.SettlementBody
 import com.lensen.one.server.dto.RejectRequest
-import com.lensen.one.server.dto.TodoUpdateRequest
 import com.lensen.one.server.service.FileStorageService
 import com.lensen.one.server.service.RecordService
 import com.lensen.one.server.entity.materials
@@ -37,9 +35,9 @@ class RecordController(
 
     /**
      * 查询账目：
-     * - month=yyyy-MM → 日历月视图（已通过账单：管理员全租户、成员只有自己名下的 + 已通过的报销单 + 自己的待办）
-     * - future=true   → 未来账单/待办列表（账单同样只有自己名下的，管理员除外）
-     * - pending=true  → 待审核列表（仅管理员，按审核分配过滤；账单、报销单都在，显不显示哪种由 App 按当前视图定）
+     * - month=yyyy-MM → 日历月视图（已通过账单：管理员全租户、成员只有自己名下的 + 已通过的报销单）
+     * - future=true   → 未来账单列表（成员只有自己名下的，管理员除外）
+     * - pending=true  → 待审核列表（仅管理员，按审核分配过滤；账单、报销单都在）
      * - reviewed=true → 已审核列表（仅管理员，全部可见）
      * - mine=true     → 我的提交（含审批状态与驳回原因）
      * - all=true      → 全部已审核账单（不分月份；管理员全租户、成员只有自己名下的）：账目总览从这一份算各种统计
@@ -106,16 +104,6 @@ class RecordController(
     @PutMapping("/{id}")
     fun update(@PathVariable id: Long, @Valid @RequestBody req: RecordUpdateRequest): ApiResponse<RecordView> =
         ApiResponse.ok(recordService.update(id, req))
-
-    /** 修改待办（仅创建者）：名称、描述、时间、提醒、备注、重复规则，不传的保持不变 */
-    @PutMapping("/{id}/todo")
-    fun updateTodo(@PathVariable id: Long, @Valid @RequestBody req: TodoUpdateRequest): ApiResponse<RecordView> =
-        ApiResponse.ok(recordService.updateTodo(id, req))
-
-    /** 待办某一次完成 / 取消完成（按起始日期记，重复待办勾掉一次不影响其他次） */
-    @PutMapping("/{id}/done")
-    fun setDone(@PathVariable id: Long, @Valid @RequestBody req: DoneBody): ApiResponse<RecordView> =
-        ApiResponse.ok(recordService.setDone(id, req.date, req.done))
 
     /** 审批通过（管理员）：补日期并可修正内容 */
     @PostMapping("/{id}/approve")

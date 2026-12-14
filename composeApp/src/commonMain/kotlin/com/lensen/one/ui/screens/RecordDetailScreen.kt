@@ -28,7 +28,6 @@ import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -44,9 +43,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
@@ -67,7 +64,6 @@ import com.lensen.one.ui.DateUtil
 import com.lensen.one.ui.DiscardConfirmDialog
 import com.lensen.one.ui.DropdownField
 import com.lensen.one.ui.FieldError
-import com.lensen.one.ui.OnePalette
 import com.lensen.one.ui.PayeeCombo
 import com.lensen.one.ui.PersonCombo
 import com.lensen.one.ui.RepaymentBadge
@@ -78,8 +74,6 @@ import com.lensen.one.ui.TypeBadge
 import com.lensen.one.ui.formatMoney
 import com.lensen.one.ui.loadOr
 import com.lensen.one.ui.nameWithNote
-import com.lensen.one.ui.occurrenceOf
-import com.lensen.one.ui.repeatLabel
 import com.lensen.one.data.PayeeView
 
 import com.lensen.one.ui.quietCall
@@ -97,7 +91,7 @@ import kotlin.math.roundToLong
  * 两个条目各带一个互相独立的状态
  */
 enum class BillEntry {
-    /** 转账日条目：渠道、金额、转账时间、材料 + 结算状态（未结算 / 已结算） */
+    /** 转账日条目：渠道、金额、转账日期、材料 + 结算状态（未结算 / 已结算） */
     TRANSFER,
 
     /** 还款日条目：还款日期、还款提醒 + 还款状态（未还款 / 已还款） */
@@ -107,11 +101,11 @@ enum class BillEntry {
 /**
  * 条目详情：日历「详情条目」、审核页里的卡片点开进来。
  * - 账单：成员、以及还没生效（待审核/已驳回）的账单只读；管理员打开已审核的账单可以直接改。
- *   转账日条目和还款日条目相互独立：转账条目管渠道、金额、转账时间、材料和结算状态，
- *   还款条目管还款日期、还款提醒和还款状态；页面底部可以互相跳到另一个条目
- * - 报销单：类目、金额、日期、提交人、材料和结算状态（见 ExpenseDetail）
- * - 待办：可以标记这一次完成 / 取消完成、编辑、删除
- * - 删除：创建者本人和管理员可以删（账单、报销单和待办），删之前确认
+ *   转账日条目和还款日条目相互独立：转账条目管渠道、金额、转账日期、材料和结算状态，
+ *   还款条目管还款日期、还款提醒和还款状态；页面底部可以互相跳到另一个条目。
+ *   两个条目上都把转账日期、还款日期写全：看另一个日期不用专门跳过去（改它才要跳）
+ * - 报销单：报销事由、金额、日期、提交人、材料和结算状态（见 ExpenseDetail）
+ * - 删除：创建者本人和管理员可以删（账单、报销单），删之前确认
  */
 @Composable
 fun RecordDetailScreen(
@@ -119,60 +113,38 @@ fun RecordDetailScreen(
     member: MemberInfo,
     recordId: Long,
     entry: BillEntry = BillEntry.TRANSFER,
-    /** 待办「哪一天的那一次」：重复待办从日历点进来时是某一次，不是整串的第一天 */
-    occurrenceDate: String? = null,
     onClose: () -> Unit,
     onChanged: () -> Unit,
     setBusy: (Boolean) -> Unit,
     showMessage: (String) -> Unit,
     onSessionExpired: () -> Unit,
-    onEditTodo: (RecordView) -> Unit = {},
     /** 去同一笔账的另一个条目（转账日 ⇄ 还款日） */
     onSwitchEntry: (BillEntry) -> Unit = {},
 ) {
-    /** 服务端返回的原记录 */
-    var base by remember { mutableStateOf<RecordView?>(null) }
-    /** 实际展示的那一次（非重复待办 = base） */
+    /** 服务端返回的记录；改完之后换成服务端返回的新值 */
     var record by remember { mutableStateOf<RecordView?>(null) }
     var loadFailed by remember { mutableStateOf(false) }
     var loadTick by remember { mutableIntStateOf(0) }
     var showDelete by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
 
-    fun applyBase(loaded: RecordView?) {
-        base = loaded
-        record = loaded?.let { r ->
-            val date = occurrenceDate?.let { DateUtil.dateOf(it) }
-            if (date != null) occurrenceOf(r, date) ?: r else r
-        }
-    }
-
     LaunchedEffect(recordId, loadTick) {
         loadFailed = false
-        val loaded = loadOr(onSessionExpired, showMessage, "record-detail") { repo.record(recordId) }
-        applyBase(loaded)
-        loadFailed = loaded == null
+        record = loadOr(onSessionExpired, showMessage, "record-detail") { repo.record(recordId) }
+        loadFailed = record == null
     }
 
     val r = record
-    val b = base
     val isAdmin = member.role == "ADMIN"
     // 创建者本人和管理员可以删
-    val canDelete = b != null && (isAdmin || b.submittedByMemberId == member.id)
-    val isRepeatingTodo = b?.type == "TODO" && b.repeat != "NONE"
+    val canDelete = r != null && (isAdmin || r.submittedByMemberId == member.id)
 
     fun delete() {
-        val target = b ?: return
+        val target = r ?: return
         scope.launch {
             safeCall(setBusy, showMessage, onSessionExpired) {
                 repo.deleteRecord(target.id)
-                showMessage(
-                    when {
-                        target.type == "TODO" -> "待办已删除"
-                        target.isExpense -> "报销单已删除"
-                        else -> "账单已删除"
-                    },
-                )
+                showMessage(if (target.isExpense) "报销单已删除" else "账单已删除")
                 showDelete = false
                 onChanged()
                 onClose()
@@ -183,11 +155,7 @@ fun RecordDetailScreen(
     Surface(modifier = Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
         Column(Modifier.fillMaxSize()) {
             FormHeader(
-                when {
-                    r?.type == "TODO" -> "待办详情"
-                    r?.isExpense == true -> "报销详情"
-                    else -> "账目详情"
-                },
+                if (r?.isExpense == true) "报销详情" else "账目详情",
                 onClose = onClose,
                 trailing = if (canDelete) {
                     {
@@ -208,36 +176,17 @@ fun RecordDetailScreen(
                         CircularProgressIndicator()
                     }
                 }
-                r.type == "TODO" -> TodoDetail(
-                    record = r,
-                    onToggleDone = {
-                        val target = b ?: return@TodoDetail
-                        val date = r.occurAt?.take(10) ?: return@TodoDetail
-                        val done = !r.doneDates.contains(date)
-                        scope.launch {
-                            safeCall(setBusy, showMessage, onSessionExpired) {
-                                val updated = repo.setTodoDone(target.id, date, done)
-                                applyBase(target.copy(doneDates = updated.doneDates))
-                                showMessage(if (done) "已完成" else "已改回未完成")
-                                onChanged()
-                            }
-                        }
-                    },
-                    onEdit = { b?.let(onEditTodo) },
-                )
                 r.isExpense -> ExpenseDetail(
                     repo = repo,
                     record = r,
                     // 管理员打开已通过的报销单可以直接切换结算；改完和账单一样收回到列表
                     canSettle = isAdmin && r.status == "APPROVED",
                     onToggleSettle = {
-                        val target = b ?: return@ExpenseDetail
-                        val settled = target.settlement == "SETTLED"
+                        val settled = r.settlement == "SETTLED"
                         scope.launch {
                             safeCall(setBusy, showMessage, onSessionExpired) {
-                                val updated = repo.setSettled(target, !settled)
+                                val updated = repo.setSettled(r, !settled)
                                 showMessage(if (settled) "已改回待结算" else "已标记结清")
-                                base = updated
                                 record = updated
                                 onChanged()
                                 onClose()
@@ -253,7 +202,6 @@ fun RecordDetailScreen(
                     onClose = onClose,
                     // 保存成功就收回去，回到点开它的那个列表（保存成功的提示在外层照样看得见）
                     onSaved = { updated ->
-                        base = updated
                         record = updated
                         onChanged()
                         onClose()
@@ -270,15 +218,11 @@ fun RecordDetailScreen(
     if (showDelete) {
         AlertDialog(
             onDismissRequest = { showDelete = false },
-            title = { Text(if (isRepeatingTodo) "删除这个待办？" else "删除这条记录？") },
+            title = { Text("删除这条记录？") },
             text = {
                 Text(
-                    when {
-                        isRepeatingTodo -> "这是重复待办，删除后以后每一次也会一起消失，无法恢复。"
-                        b?.type == "TODO" -> "删除后无法恢复。"
-                        b?.isExpense == true -> "报销单和它的材料会一并删除，无法恢复。"
-                        else -> "账单和它的材料截图会一并删除，无法恢复。"
-                    },
+                    if (r?.isExpense == true) "报销单和它的材料会一并删除，无法恢复。"
+                    else "账单和它的材料截图会一并删除，无法恢复。",
                 )
             },
             confirmButton = {
@@ -317,48 +261,11 @@ private fun DetailRow(label: String, value: String) {
     }
 }
 
-// ------------------------------ 待办 ------------------------------
-
-@Composable
-private fun TodoDetail(record: RecordView, onToggleDone: () -> Unit, onEdit: () -> Unit) {
-    val done = record.doneDates.contains(record.occurAt?.take(10))
-    DetailColumn {
-        Surface(shape = RoundedCornerShape(12.dp), tonalElevation = 1.dp, modifier = Modifier.fillMaxWidth()) {
-            Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    TypeBadge(record.type)
-                    if (record.repeat != "NONE") TagText("重复 · ${repeatLabel(record.repeat)}", OnePalette.colors.todo)
-                    if (done) TagText("已完成", OnePalette.colors.billSettled) else if (record.isFuture) TagText("未开始", OnePalette.colors.todo)
-                }
-                Text(
-                    record.title ?: "待办",
-                    style = MaterialTheme.typography.titleMedium,
-                    fontWeight = FontWeight.Bold,
-                    textDecoration = if (done) TextDecoration.LineThrough else null,
-                )
-                record.remark?.let { Text(it, style = MaterialTheme.typography.bodyMedium) }
-            }
-        }
-        DetailRow("开始时间", record.occurAt?.let(DateUtil::dateTime) ?: "")
-        record.endAt?.let { DetailRow("结束时间", DateUtil.dateTime(it)) }
-        record.remindAt?.let { DetailRow("提醒时间", DateUtil.dateTime(it)) }
-        if (record.repeat != "NONE") DetailRow("重复", repeatLabel(record.repeat))
-        record.note?.let { DetailRow("备注", it) }
-
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            Button(onClick = onToggleDone, modifier = Modifier.weight(1f).height(48.dp)) {
-                Text(if (done) "取消完成" else "标记完成")
-            }
-            OutlinedButton(onClick = onEdit, modifier = Modifier.weight(1f).height(48.dp)) { Text("编辑") }
-        }
-    }
-}
-
 // ------------------------------ 账单 ------------------------------
 
 /**
  * 账单详情按条目分两个视图，各管各的：
- * - 转账日条目：渠道、金额、收款方、转账时间、材料 + 结算状态（未结算 / 已结算）
+ * - 转账日条目：渠道、金额、收款方、转账日期、材料 + 结算状态（未结算 / 已结算）
  * - 还款日条目：还款日期、还款提醒 + 还款状态（未还款 / 已还款）
  * 材料截图两个条目都能看（换材料在转账日条目），全屏看的时候可以存到相册。
  * 成员、以及还没生效（待审核/已驳回）的账单只能看；管理员打开已审核的账单可以直接改。
@@ -504,6 +411,8 @@ private fun TransferReadOnly(
     DetailColumn {
         BillHead(record, showSettlement = true)
         DetailRow("转账日期", record.occurAt?.let(DateUtil::day) ?: "待审核确定")
+        // 两个日期都写在这个条目上，看还款日期不用跳到还款日条目（成员端拿不到还款时间，就没有这一行）
+        record.repayAt?.let { DetailRow("还款日期", DateUtil.day(it)) }
         DetailRow("收款方", record.payee ?: "无")
         DetailRow("提交人", record.submittedByName)
         record.createdAt?.let { DetailRow("提交时间", DateUtil.dateTime(it)) }
@@ -575,7 +484,8 @@ private class TransferForm(record: RecordView) {
 
 /**
  * 转账日条目（管理员）：直接就是修改表单——关联人、渠道、金额、收款方、转账日期、材料、结算状态，改完点「保存」。
- * 还款日期、还款提醒、还款状态属于还款日条目，不在这里。校验是行内的；材料是选了就上传。
+ * 还款日期、还款提醒、还款状态属于还款日条目，不在这里改；还款日期在这儿带着写出来，只是给人看的。
+ * 校验是行内的；材料是选了就上传。
  * 改关联人改的是「这个人物名下的所有账单」（同一个人的账一起走），名下不止一笔时先弹窗说清楚。
  */
 @Composable
@@ -763,6 +673,8 @@ private fun TransferEditForm(
 
         // 账目只到日期：不选几点几分
         DateField("转账日期", form.occurDate, { form.occurDate = it }, Modifier.fillMaxWidth())
+        // 两个日期都写在这个条目上：还款日期在这儿只是给人看的，要改它去下面的还款日条目
+        DetailRow("还款日期", record.repayAt?.let(DateUtil::day) ?: "待定")
 
         // 收款方：手输，选填。名单是输入过的，最近用过的在前；行尾的 × 把它从名单里删掉
         PayeeCombo(
@@ -853,7 +765,7 @@ private class RepayForm(record: RecordView) {
 
 /**
  * 还款日条目（管理员）：还款日期、还款提醒、还款状态，改完点「保存」。
- * 渠道、金额、转账时间、材料、结算状态属于转账日条目，不在这里。
+ * 渠道、金额、转账日期、材料、结算状态属于转账日条目，不在这里改；转账日期在这儿带着写出来，只是给人看的。
  */
 @Composable
 private fun RepayEditForm(
@@ -939,6 +851,9 @@ private fun RepayEditForm(
             showRepayment = true,
             repayment = if (form.repaid) "REPAID" else "UNPAID",
         )
+
+        // 两个日期都写在这个条目上：转账日期在这儿只是给人看的，要改它去下面的转账日条目
+        DetailRow("转账日期", record.occurAt?.let(DateUtil::day) ?: "待定")
 
         DateField(
             "还款日期", form.repayDate,

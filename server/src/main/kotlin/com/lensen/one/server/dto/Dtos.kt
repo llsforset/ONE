@@ -42,7 +42,7 @@ data class RefreshRequest(
 
 /**
  * 顺着长连接推给 App 的一条通知；conversationId 非空时点通知直接进到那个会话。
- * type=records 是「账单 / 待办有变动」的信号：App 只重新拉数据，不弹系统通知。
+ * type=records 是「账单 / 报销单有变动」的信号：App 只重新拉数据，不弹系统通知。
  * 为空的字段不发（Jackson 默认会写成 "me":null）：App 那边的 me 是个布尔，带 null 过去它解析不了、整条通知就丢了
  */
 @JsonInclude(JsonInclude.Include.NON_NULL)
@@ -83,7 +83,7 @@ data class MemberInfo(
     /** 账号对应的账目人物（账目总览按它认出自己的账）；没有账过的账号为空 */
     val personId: Long? = null,
     /**
-     * 报销视图（字段名沿用刚上线时的「简洁视图」）：true = 这个账号只有待办 + 报销。
+     * 报销视图（字段名沿用刚上线时的「简洁视图」）：true = 这个账号只有报销。
      * 新账号默认是 true；成员要管理员在用户管理里给 TA 打开账目视图才是 false。对管理员不起作用（两种视图都有）
      */
     val simpleView: Boolean = true,
@@ -115,11 +115,11 @@ data class UploadView(val path: String, val mime: String)
 data class RecordRequest(
     /**
      * BILL=账单（渠道+金额+转账时间，截图选填，提交审核，人物自动取提交人账号；管理员带关联人+转账/还款时间可直接添加）
-     * TODO=名称+描述+日期（仅自己可见）
      * EXPENSE=报销单（报销事由 title + 金额 + 日期 occurAt，材料选填，提交审核，通过后待结算；人物不适用）
+     * 待办 2026-12-14 下线：再传 TODO 会被拒
      */
     val type: String = "BILL",
-    /** TODO 名称 / 报销单的报销事由 */
+    /** 报销单的报销事由 */
     @field:Size(max = 120) val title: String? = null,
     val channelId: Long? = null,
     /** 管理员直接添加时关联的账号 */
@@ -128,20 +128,17 @@ data class RecordRequest(
     @field:Size(max = 64) val personName: String? = null,
     /** 收款方（手输，选填）：记在账单上，并记进这个团队的收款方名单 */
     @field:Size(max = 64) val payee: String? = null,
-    /** 账单必填且必须大于 0（在 RecordService 里按类型校验，待办不传金额）；待办可不填（按 0 存档） */
+    /** 必填，而且必须大于 0（在 RecordService 里校验） */
     @field:Digits(integer = 10, fraction = 2, message = "金额最多 10 位整数、2 位小数")
     @field:DecimalMax(value = "99999999.99", message = "金额超出范围")
     val amount: BigDecimal? = null,
-    /** 转账/发生/计划时间：提交审核的账单不填默认当前时刻；管理员直接添加与 TODO 必填 */
+    /** 转账/发生时间：提交审核的账单不填默认当前时刻；管理员直接添加与报销单必填 */
     val occurAt: LocalDateTime? = null,
     /** 账单还款时间：管理员直接添加时必填；提交审核时忽略，由管理员审批时填写 */
     val repayAt: LocalDateTime? = null,
     /** 单独设置的还款提醒时间（直接添加时选填）：到还款时间本来就会提醒一次，填了就在这个时间另外再提醒一次 */
     @field:Future(message = "提醒时间必须是未来时间")
     val repayRemindAt: LocalDateTime? = null,
-    /** TODO 跨天结束时间（选填，与计划日期连成一片） */
-    @field:Future(message = "结束时间必须是未来时间")
-    val endAt: LocalDateTime? = null,
     /** 未来账的提醒时间；不填则默认为发生时间 */
     @field:Future(message = "提醒时间必须是未来时间")
     val remindAt: LocalDateTime? = null,
@@ -149,12 +146,8 @@ data class RecordRequest(
     val imagePath: String? = null,
     /** 全部材料（选填）：新版 App 传这一份，传了就以它为准；最多 9 张 */
     val imagePaths: List<String>? = null,
-    /** TODO 的事项内容（账单不再使用备注） */
+    /** 早期版本的备注。现在的账单、报销单都不填，收着只为老版 App 的请求能过校验 */
     @field:Size(max = 255) val remark: String? = null,
-    /** 备注（选填） */
-    @field:Size(max = 255) val note: String? = null,
-    /** 待办重复规则（仅待办）：NONE / DAILY / WEEKLY / MONTHLY / YEARLY，不填 = 不重复 */
-    val repeat: String? = null,
 )
 
 data class ApproveRequest(
@@ -229,14 +222,13 @@ data class RecordView(
     val channelName: String,
     val amount: BigDecimal,
     val occurAt: LocalDateTime?,
-    val endAt: LocalDateTime? = null,
-    val repayAt: LocalDateTime? = null,
+    val repayAt: LocalDateTime?,
     /** 单独设置的还款提醒时间（到还款时间另有一次提醒）；成员端不返回 */
     val repayRemindAt: LocalDateTime? = null,
     val remindAt: LocalDateTime?,
     val isFuture: Boolean,
+    /** 早期版本的备注；现在的账单、报销单都是空的 */
     val remark: String?,
-    val note: String? = null,
     /** 收款方（手输）；没填为 null */
     val payee: String? = null,
     val rejectReason: String?,
@@ -254,31 +246,6 @@ data class RecordView(
     /** 审批人的真名备注。只有管理员的响应里有值 */
     val approvedByRealName: String? = null,
     val createdAt: LocalDateTime,
-    /** 待办重复规则：NONE / DAILY / WEEKLY / MONTHLY / YEARLY（账单恒为 NONE） */
-    val repeat: String = "NONE",
-    /** 待办里已完成的那些次（occurrence 起始日期 yyyy-MM-dd）；不重复的待办最多一个 */
-    val doneDates: List<String> = emptyList(),
-)
-
-/** 待办完成 / 取消完成（PUT /api/records/{id}/done）：date = 这一次的起始日期（不重复的待办就是它的计划日期） */
-data class DoneBody(val date: String, val done: Boolean)
-
-/** 修改待办（PUT /api/records/{id}/todo）：仅创建者；不传的字段保持不变 */
-data class TodoUpdateRequest(
-    @field:Size(max = 120) val title: String? = null,
-    @field:Size(max = 255) val remark: String? = null,
-    val occurAt: LocalDateTime? = null,
-    /** 传 null 且 clearEnd=true 表示清掉结束时间 */
-    @field:Future(message = "结束时间必须是未来时间")
-    val endAt: LocalDateTime? = null,
-    val clearEnd: Boolean = false,
-    /** 传 null 且 clearRemind=true 表示不再提醒 */
-    @field:Future(message = "提醒时间必须是未来时间")
-    val remindAt: LocalDateTime? = null,
-    val clearRemind: Boolean = false,
-    @field:Size(max = 255) val note: String? = null,
-    /** NONE / DAILY / WEEKLY / MONTHLY / YEARLY */
-    val repeat: String? = null,
 )
 
 /** 某个人当前还没还的账：已审核 + 未还款，不分月份（和结算状态无关） */

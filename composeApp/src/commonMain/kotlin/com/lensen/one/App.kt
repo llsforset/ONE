@@ -67,12 +67,10 @@ import com.lensen.one.data.OneRepository
 import com.lensen.one.data.PushEvents
 import com.lensen.one.data.PushManager
 import com.lensen.one.data.PushPath
-import com.lensen.one.data.RecordView
 import com.lensen.one.data.SavedAccount
 import com.lensen.one.data.SessionExpiredException
 import com.lensen.one.data.ReleaseNotes
 import com.lensen.one.data.TokenStore
-import com.lensen.one.data.isExpense
 import com.lensen.one.ui.AppLock
 import com.lensen.one.ui.AppLockSettings
 import com.lensen.one.ui.BackHandler
@@ -91,7 +89,6 @@ import com.lensen.one.ui.applySystemBarsTheme
 import com.lensen.one.ui.screens.AddBillScreen
 import com.lensen.one.ui.screens.AddExpenseScreen
 import com.lensen.one.ui.screens.AccountsScreen
-import com.lensen.one.ui.screens.AddTodoScreen
 import com.lensen.one.ui.screens.AssignmentsScreen
 import com.lensen.one.ui.screens.BillEntry
 import com.lensen.one.ui.screens.CalendarMode
@@ -515,14 +512,12 @@ private sealed interface Overlay {
     data class Chat(val conversation: ConversationView) : Overlay
     /** date = 日历上选中的那一天：先点格子再记，表单的日期默认就是它 */
     data class AddBill(val date: LocalDate? = null) : Overlay
-    /** 报销费用（报销视图里日历页的第二个按钮）；date 同上 */
+    /** 费用报销（日历、审核两页底部操作条上的按钮，见 SubmitBar）；date 同上 */
     data class AddExpense(val date: LocalDate? = null) : Overlay
-    /** existing 非空 = 编辑已有待办；date 只在新建时用（日历上选中的那一天） */
-    data class AddTodo(val existing: RecordView? = null, val date: LocalDate? = null) : Overlay
     /** 「我」页上点进去的小页面（见 MePage） */
     data class Me(val page: MePage) : Overlay
-    /** date = 待办「哪一天的那一次」（重复待办点开的是某一次）；账单为 null。默认看转账日条目 */
-    data class RecordDetail(val recordId: Long, val entry: BillEntry = BillEntry.TRANSFER, val date: String? = null) : Overlay
+    /** 一笔账单 / 报销单的详情。默认看转账日条目 */
+    data class RecordDetail(val recordId: Long, val entry: BillEntry = BillEntry.TRANSFER) : Overlay
 }
 
 /** 「再按一次返回退出」的时间窗口 */
@@ -592,12 +587,12 @@ private fun MainScreen(
         badgeTick++
     }
 
-    /** 点开一条账目 / 待办的详情 */
-    val openRecord: (Long, BillEntry, String?) -> Unit = { id, entry, date ->
+    /** 点开一笔账单 / 报销单的详情 */
+    val openRecord: (Long, BillEntry) -> Unit = { id, entry ->
         // 上一条可能还在收回动画里：这一条是重新打开，不让它跟着关
         detailClosing = false
         recordOpenTick++
-        overlay = Overlay.RecordDetail(id, entry, date)
+        overlay = Overlay.RecordDetail(id, entry)
     }
     var refreshTick by remember { mutableIntStateOf(0) }
     var busy by remember { mutableStateOf(false) }
@@ -608,9 +603,9 @@ private fun MainScreen(
 
     /**
      * 两种视图（见 CalendarMode）只管两件事：日历上显示什么、总览看什么。
-     * - 账目视图：日历上是账单 + 待办（管理员的操作条是记待办 / 记一笔），账目总览
-     * - 报销视图：日历上是报销单 + 待办（记待办 / 报销费用），报销总览
-     * 审核页和成员的提交入口不跟着视图走：账单、报销单放在一起，有账目视图的人两种都看得到、都提得了。
+     * - 账目视图：日历上是账单，账目总览
+     * - 报销视图：日历上是报销单，报销总览
+     * 底部操作条（费用报销 / 记一笔）和审核页不跟着视图走：有账目视图的人两种都提得了，审核页里账单、报销单放在一起。
      * 谁能用账目视图：管理员都可以；成员默认只有报销视图，要管理员在用户管理里给 TA 打开过账目视图
      * （member.simpleView，字段名沿用「简洁视图」；管理员改完服务端会推个信号，这里重新取「我是谁」，马上生效）。
      * 有账目视图的人能在两种视图之间来回切，停在哪一种记在这台设备上，下次打开还是它；
@@ -628,9 +623,18 @@ private fun MainScreen(
     // 没看过的使用反馈（管理员才有红点：「我」页签上、使用反馈那一行上）。有人提了意见长连接会推信号，下面重新数
     var feedbackUnread by remember { mutableIntStateOf(0) }
 
-    // 「有事待处理」的角标：消息未读数；「审核」上管理员 = 待审核 + 待结算的报销单，成员再加上被驳回的（都只数当前视图里的那几种，见下面的轮询）
+    // 「审核」页签上的红点：管理员 = 没看过的待审核有几条（见 reviewSeenId，看过一眼就消）；成员 = 自己被驳回的有几条。
+    // 都只数账单、报销单（不跟日历的视图走）；待审核的总数、待结算的报销单数写在审核页自己的页签标题上，不挂在这儿
     var unreadTotal by remember { mutableIntStateOf(0) }
     var reviewBadge by remember { mutableIntStateOf(0) }
+
+    /**
+     * 管理员上一次打开「审核」页的待审核时，里面最大的一条的 id：比它新的待审核才是没看过的、才出红点。
+     * 记在这台设备上，按账号各记各的（换了账号重新读）；还没打开过时是 0，现有的待审核都算没看过
+     */
+    var reviewSeenId by remember(member.id) {
+        mutableLongStateOf(lockStore.currentAccountKey()?.let { lockStore.readReviewSeenId(it) } ?: 0L)
+    }
 
     /**
      * 底下的提示条。millis > 0 是指定停留多久（毫秒）：系统自带的只有「短 / 长 / 不消失」三档，要别的时长得自己到点收
@@ -715,16 +719,9 @@ private fun MainScreen(
             if (tab != MainTab.REVIEW) {
                 quiet {
                     if (isAdmin) {
-                        val pending = repo.recordsPending()
-                        val waiting = repo.recordsReviewed().count {
-                            it.isExpense && it.status == "APPROVED" && it.settlement != "SETTLED"
-                        }
-                        pending.size + waiting
+                        repo.recordsPending().count { it.id > reviewSeenId }
                     } else {
-                        repo.recordsMine().count {
-                            it.status == "REJECTED" || it.status == "PENDING" ||
-                                (it.isExpense && it.status == "APPROVED" && it.settlement != "SETTLED")
-                        }
+                        repo.recordsMine().count { it.status == "REJECTED" }
                     }
                 }?.let { reviewBadge = it }
             }
@@ -821,14 +818,13 @@ private fun MainScreen(
                     showMessage = { showMessage(it) },
                     onSessionExpired = onLogout,
                     onAddBill = { overlay = Overlay.AddBill(it) },
-                    onAddTodo = { overlay = Overlay.AddTodo(date = it) },
                     isAdmin = isAdmin,
                     ownPersonId = member.personId,
                     mode = calendarMode,
-                    // 成员的提交入口按它决定是「提一笔」还是直接就是报销
+                    // 没有账目视图的，操作条里只有「费用报销」
                     hasBillView = hasBillView,
                     onAddExpense = { overlay = Overlay.AddExpense(it) },
-                    // 日历页右边的悬浮按钮：切到另一种视图，记在本机
+                    // 顶上总览入口左边的切换符号：切到另一种视图，记在本机
                     onToggleView = if (canSwitchView) {
                         {
                             val toExpense = !expenseView
@@ -837,7 +833,7 @@ private fun MainScreen(
                             showMessage(if (toExpense) "已切到报销视图" else "已切到账目视图", millis = 2_000L)
                         }
                     } else null,
-                    onOpenRecord = { id, entry, date -> openRecord(id, entry, date) },
+                    onOpenRecord = { id, entry -> openRecord(id, entry) },
                     onChanged = { refreshTick++ },
                 )
                 MainTab.REVIEW -> ReviewScreen(
@@ -849,10 +845,21 @@ private fun MainScreen(
                     onSessionExpired = onLogout,
                     onChanged = { refreshTick++ },
                     // 审核页的卡片不是日历条目：默认看转账日条目
-                    onOpenRecord = { openRecord(it, BillEntry.TRANSFER, null) },
+                    onOpenRecord = { openRecord(it, BillEntry.TRANSFER) },
+                    // 底部操作条的「记一笔」（有账目视图的才有这个按钮）
                     onAddBill = { overlay = Overlay.AddBill() },
                     onBadge = { reviewBadge = it },
-                    // 成员页空状态的「报销」
+                    pendingSeenId = reviewSeenId,
+                    // 管理员正看着待审核这一页：这一页上的都算看过了，记到本机，红点清掉。假界面里不记（那是真账号的红点）
+                    onPendingShown = { pending ->
+                        val newest = pending.maxOfOrNull { it.id } ?: 0L
+                        if (newest > reviewSeenId) {
+                            reviewSeenId = newest
+                            if (!decoy) lockStore.currentAccountKey()?.let { lockStore.writeReviewSeenId(it, newest) }
+                        }
+                        reviewBadge = 0
+                    },
+                    // 底部操作条的「费用报销」
                     onAddExpense = { overlay = Overlay.AddExpense() },
                 )
                 MainTab.ME -> MeScreen(
@@ -923,20 +930,6 @@ private fun MainScreen(
                 is Overlay.AddBill -> AddBillScreen(
                     repo = repo,
                     member = member,
-                    initialDate = o.date,
-                    onClose = { overlay = null },
-                    onDone = { msg ->
-                        overlay = null
-                        refreshTick++
-                        showMessage(msg)
-                    },
-                    setBusy = { busy = it },
-                    showMessage = { showMessage(it) },
-                    onSessionExpired = onLogout,
-                )
-                is Overlay.AddTodo -> AddTodoScreen(
-                    repo = repo,
-                    existing = o.existing,
                     initialDate = o.date,
                     onClose = { overlay = null },
                     onDone = { msg ->
@@ -1066,14 +1059,12 @@ private fun MainScreen(
                             member = member,
                             recordId = o.recordId,
                             entry = o.entry,
-                            occurrenceDate = o.date,
                             onClose = { detailClosing = true },
                             onChanged = { refreshTick++ },
                             setBusy = { busy = it },
                             showMessage = { showMessage(it) },
                             onSessionExpired = onLogout,
-                            onEditTodo = { overlay = Overlay.AddTodo(existing = it) },
-                            onSwitchEntry = { overlay = Overlay.RecordDetail(o.recordId, it, o.date) },
+                            onSwitchEntry = { overlay = Overlay.RecordDetail(o.recordId, it) },
                         )
                     }
                 }

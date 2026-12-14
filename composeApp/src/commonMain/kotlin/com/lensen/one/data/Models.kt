@@ -22,9 +22,9 @@ data class MemberInfo(
     /** 账号对应的账目人物；账目总览按它认出自己的账，没有账过的账号为空 */
     val personId: Long? = null,
     /**
-     * 报销视图（字段名沿用刚上线时的「简洁视图」）：true = 这个账号只有待办和报销。
+     * 报销视图（字段名沿用刚上线时的「简洁视图」）：true = 这个账号只有报销。
      * 新账号默认是 true；成员要管理员在用户管理里给 TA 打开账目视图才是 false（改完服务端会推个信号，App 马上换过去）。
-     * 对管理员不起作用：管理员两种视图都有，在日历页的悬浮按钮上来回切（记在本机，见 TokenStore.readExpenseView）
+     * 对管理员不起作用：管理员两种视图都有，在日历页顶上「账目总览」左边的切换符号上来回切（记在本机，见 TokenStore.readExpenseView）
      */
     val simpleView: Boolean = false,
     /**
@@ -87,17 +87,12 @@ data class RecordView(
     val channelId: Long? = null,
     val channelName: String,
     val amount: Double,
+    /** 转账 / 报销日期 */
     val occurAt: String? = null,
-    val endAt: String? = null,
     /** 账单还款时间：管理员审批或直接添加时填写；日历上这一天也显示事件 */
     val repayAt: String? = null,
     /** 单独设置的还款提醒时间：到还款时间本来就会提醒一次，设了就在这个时间另外再提醒一次。成员端为 null */
     val repayRemindAt: String? = null,
-    val remindAt: String? = null,
-    val isFuture: Boolean = false,
-    val remark: String? = null,
-    /** 备注（待办的补充说明） */
-    val note: String? = null,
     /** 收款方（手输，选填）；没填为 null，界面上显示「无」 */
     val payee: String? = null,
     val rejectReason: String? = null,
@@ -113,10 +108,6 @@ data class RecordView(
     /** 审批人的名称备注。只有管理员能看到 */
     val approvedByRealName: String? = null,
     val createdAt: String? = null,
-    /** 待办重复规则：NONE / DAILY / WEEKLY / MONTHLY / YEARLY */
-    val repeat: String = "NONE",
-    /** 待办里已完成的那些次（起始日期 yyyy-MM-dd） */
-    val doneDates: List<String> = emptyList(),
 )
 
 /** 报销单：类目（title）+ 金额 + 日期，提交后审核，通过后待结算。没有关联人、渠道、还款这些 */
@@ -218,25 +209,18 @@ data class CreateRecordBody(
     val personName: String? = null,
     val channelId: Long? = null,
     val amount: String? = null,
-    /** 转账/计划时间：提交审核不填=当前时刻；直接添加与待办必填 */
+    /** 转账 / 报销日期：提交审核不填 = 当前时刻；直接添加必填 */
     val occurAt: String? = null,
     /** 账单还款时间：直接添加必填；提交审核时由管理员审批填写 */
     val repayAt: String? = null,
     /** 单独设置的还款提醒时间（管理员直接添加时选填）：到还款时间本来就会提醒一次，填了就在这个时间另外再提醒一次 */
     val repayRemindAt: String? = null,
-    val endAt: String? = null,
-    val remindAt: String? = null,
     /** 第一张材料（上传后的路径）：旧服务端只认这一张 */
     val imagePath: String? = null,
     /** 全部材料（上传后的路径，按顺序）；没有材料不带 */
     val imagePaths: List<String>? = null,
-    val remark: String? = null,
-    /** 备注（待办选填） */
-    val note: String? = null,
     /** 收款方（手输，选填） */
     val payee: String? = null,
-    /** 待办重复规则：NONE / DAILY / WEEKLY / MONTHLY / YEARLY */
-    val repeat: String? = null,
 )
 
 @Serializable
@@ -280,24 +264,6 @@ data class UpdateBillBody(
     /** 收款方：不传不动；传空串 = 清掉；传名字 = 改成它 */
     val payee: String? = null,
 )
-
-/** 修改待办：只传改动的字段，不传的保持不变 */
-@Serializable
-data class UpdateTodoBody(
-    val title: String? = null,
-    val remark: String? = null,
-    val occurAt: String? = null,
-    val endAt: String? = null,
-    val clearEnd: Boolean? = null,
-    val remindAt: String? = null,
-    val clearRemind: Boolean? = null,
-    val note: String? = null,
-    val repeat: String? = null,
-)
-
-/** 待办某一次完成 / 取消完成：date = 这一次的起始日期 */
-@Serializable
-data class DoneBody(val date: String, val done: Boolean)
 
 /** 会话标记已读 */
 @Serializable

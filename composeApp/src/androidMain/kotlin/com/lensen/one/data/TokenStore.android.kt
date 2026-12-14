@@ -99,6 +99,12 @@ actual class TokenStore actual constructor() {
 
     actual fun writeLastVersionCode(code: Int) = prefs.edit().putInt(KEY_LAST_VERSION, code).apply()
 
+    actual fun readReviewSeenId(accountKey: String): Long? =
+        if (prefs.contains(KEY_REVIEW_SEEN + accountKey)) prefs.getLong(KEY_REVIEW_SEEN + accountKey, 0L) else null
+
+    actual fun writeReviewSeenId(accountKey: String, id: Long) =
+        prefs.edit().putLong(KEY_REVIEW_SEEN + accountKey, id).apply()
+
     companion object {
         private const val KEY_ACCESS = "access"
         private const val KEY_REFRESH = "refresh"
@@ -115,6 +121,7 @@ actual class TokenStore actual constructor() {
         private const val KEY_DECOY_SEED = "decoySeed"
         private const val KEY_LAST_VERSION = "lastVersion"
         private const val KEY_IGNORED_UPDATE = "ignoredUpdate"
+        private const val KEY_REVIEW_SEEN = "reviewSeen." // 后面接账号的 key
 
         /** Android Application 上下文，由 MainActivity 注入 */
         @Volatile

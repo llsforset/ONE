@@ -91,7 +91,7 @@ class EmasPushService(
         return messageId != null
     }
 
-    /** 账单 / 待办有变动（见 [PushService.recordsChanged]）：给相关的账号发一条「数据变了」的透传消息 */
+    /** 账单 / 报销单有变动（见 [PushService.recordsChanged]）：给相关的账号发一条「数据变了」的透传消息 */
     override fun recordsChanged(tenantId: Long, memberIds: Collection<Long>, includeAdmins: Boolean) =
         dataChanged(tenantId, memberIds, includeAdmins, me = false)
 

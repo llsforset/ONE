@@ -83,30 +83,9 @@ object DateUtil {
 
     fun dayRange(from: LocalDate, to: LocalDate): String = "$from 至 $to"
 
-    // ---------- 待办重复 ----------
-
     /** 服务端格式字符串的日期部分；解析不了返回 null */
     fun dateOf(dateTime: String): LocalDate? =
         runCatching { LocalDate.parse(dateTime.take(10)) }.getOrNull()
-
-    /**
-     * 重复待办：锚点（第一次）之后第 k 次的起始时刻，时刻部分保持不变。
-     * 按锚点算而不是逐次累加：31 号的每月重复落在 2 月是 28/29 号，3 月还是 31 号。
-     */
-    fun repeatAt(anchor: String, rule: String, k: Int): String {
-        val date = dateOf(anchor) ?: return anchor
-        if (k == 0) return anchor
-        val hour = anchor.substring(11, 13).toInt()
-        val minute = anchor.substring(14, 16).toInt()
-        val unit = when (rule) {
-            "DAILY" -> DateTimeUnit.DAY
-            "WEEKLY" -> DateTimeUnit.WEEK
-            "MONTHLY" -> DateTimeUnit.MONTH
-            "YEARLY" -> DateTimeUnit.YEAR
-            else -> return anchor
-        }
-        return format(date.plus(k, unit), hour, minute, 0)
-    }
 
     // ---------- 聊天里的时间显示 ----------
 

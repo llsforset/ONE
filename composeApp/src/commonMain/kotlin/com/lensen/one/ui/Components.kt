@@ -18,22 +18,24 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.selection.toggleable
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.Check
 import androidx.compose.material.icons.outlined.ChevronLeft
 import androidx.compose.material.icons.outlined.ChevronRight
 import androidx.compose.material.icons.outlined.DateRange
+import androidx.compose.material.icons.outlined.ReceiptLong
 import androidx.compose.material.icons.outlined.Schedule
 import androidx.compose.material.icons.outlined.Visibility
 import androidx.compose.material.icons.outlined.VisibilityOff
-import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.rememberScrollState
@@ -48,7 +50,6 @@ import androidx.compose.material3.ExposedDropdownMenuDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -65,7 +66,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardCapitalization
@@ -74,7 +74,7 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.text.style.TextDecoration
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.ui.unit.dp
 import com.lensen.one.data.ApiException
 import com.lensen.one.data.AppLog
@@ -487,7 +487,6 @@ fun nameWithNote(name: String, realName: String?): String =
 fun TypeBadge(type: String) {
     val one = OnePalette.colors
     val (text, color) = when (type) {
-        "TODO" -> "待办" to one.todo
         "EXPENSE" -> "报销" to one.billUnsettled
         else -> "账单" to one.billTransfer
     }
@@ -717,10 +716,12 @@ fun MergedBillCard(
                         style = MaterialTheme.typography.bodySmall,
                         color = muted,
                     )
-                    // 转账卡上的还款日期只是信息；合并的几笔还款日不一样时说一声
+                    // 转账卡上的还款日期只是信息；合并的几笔还款日不一样时都列出来，不用点开一笔一笔看。
+                    // 总览里按人合并的有几十笔，最多列 3 个，再说一共几个
                     if (!repayment && repayDates.isNotEmpty()) {
+                        val listed = if (repayDates.size <= 3) repayDates.joinToString("、") else repayDates.take(3).joinToString("、") + " 等 ${repayDates.size} 个"
                         Text(
-                            text = if (repayDates.size == 1) "还款 ${repayDates[0]}" else "还款日期不一",
+                            text = "还款 $listed",
                             style = MaterialTheme.typography.bodySmall,
                             color = muted,
                         )
@@ -781,15 +782,16 @@ fun MergedBillCard(
                             .padding(horizontal = 4.dp, vertical = 6.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        // 地方紧时渠道名、日期折行，不截断
+                        // 地方紧时渠道名、日期折行，不截断。两个日期都写全：这一笔的转账、还款各在，看另一个不用再点开它
                         Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                             Text(r.channelName, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium, maxLines = 2)
-                            val when_ = (if (repayment) r.repayAt else r.occurAt)?.let(DateUtil::day) ?: ""
+                            val bothDates = "转账 ${r.occurAt?.let(DateUtil::day) ?: ""}" +
+                                (r.repayAt?.let { " · 还款 ${DateUtil.day(it)}" } ?: "")
                             Text(
-                                text = "${if (repayment) "还款" else "转账"} $when_" + if (r.hasMaterial) " · 有材料" else "",
+                                text = bothDates + if (r.hasMaterial) " · 有材料" else "",
                                 style = MaterialTheme.typography.labelSmall,
                                 color = muted,
-                                maxLines = 2,
+                                maxLines = 3,
                             )
                         }
                         // 这一笔自己的按钮：管它自己，不影响同一张卡里的其他几笔
@@ -1009,92 +1011,6 @@ private fun personOptions(accounts: List<MemberBrief>, persons: List<PersonSugge
     return matched.sortedBy { !it.name.startsWith(keyword, ignoreCase = true) }
 }
 
-/** 待办的完成框，在卡片右下角（18dp）：点一下把这一次标成完成 / 取消完成 */
-@Composable
-private fun DoneBox(done: Boolean, onClick: () -> Unit) {
-    val primary = MaterialTheme.colorScheme.primary
-    Box(
-        modifier = Modifier
-            .size(18.dp)
-            .clip(RoundedCornerShape(4.dp))
-            .background(if (done) primary else Color.Transparent)
-            .border(2.dp, if (done) primary else MaterialTheme.colorScheme.onSurfaceVariant, RoundedCornerShape(4.dp))
-            .toggleable(value = done, onValueChange = { onClick() }, role = Role.Checkbox),
-        contentAlignment = Alignment.Center,
-    ) {
-        if (done) {
-            Icon(Icons.Rounded.Check, contentDescription = null, tint = MaterialTheme.colorScheme.onPrimary, modifier = Modifier.size(12.dp))
-        }
-    }
-}
-
-/** 待办卡片（独立模板）：名称 + 描述 + 日期，无金额与审批状态。
- *  onToggleDone 非空时右下角带一个勾选框（和账单的状态按钮同一个位置），直接把这一次标成完成 / 取消完成。 */
-@Composable
-fun TodoCard(
-    record: RecordView,
-    trailing: (@Composable () -> Unit)? = null,
-    onClick: (() -> Unit)? = null,
-    done: Boolean = false,
-    onToggleDone: (() -> Unit)? = null,
-) {
-    val muted = MaterialTheme.colorScheme.onSurfaceVariant
-    Surface(
-        shape = RoundedCornerShape(12.dp),
-        tonalElevation = 1.dp,
-        modifier = Modifier.fillMaxWidth().clickableIf(onClick),
-    ) {
-        Row(modifier = Modifier.padding(12.dp).height(IntrinsicSize.Min), verticalAlignment = Alignment.Top) {
-            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    TypeBadge(record.type)
-                    if (record.repeat != "NONE") TagText(repeatLabel(record.repeat), OnePalette.colors.todo)
-                    if (record.isFuture) TagText("进行中/未来", OnePalette.colors.todo)
-                    if (done) TagText("已完成", OnePalette.colors.billSettled)
-                }
-                Text(
-                    text = record.title ?: "待办",
-                    style = MaterialTheme.typography.bodyLarge,
-                    fontWeight = FontWeight.Medium,
-                    textDecoration = if (done) TextDecoration.LineThrough else null,
-                    color = if (done) MaterialTheme.colorScheme.onSurfaceVariant else Color.Unspecified,
-                )
-                record.remark?.let {
-                    Text(it, style = MaterialTheme.typography.bodySmall, color = muted)
-                }
-                record.note?.let {
-                    Text("备注：$it", style = MaterialTheme.typography.bodySmall, color = muted)
-                }
-                Text(text = record.occurAt?.let(DateUtil::dateTime) ?: "", style = MaterialTheme.typography.bodySmall, color = muted)
-            }
-            // 右边一栏撑满卡片高度，勾选框才能贴在右下角
-            Column(
-                modifier = Modifier.fillMaxHeight(),
-                horizontalAlignment = Alignment.End,
-                verticalArrangement = Arrangement.spacedBy(4.dp),
-            ) {
-                if (record.remindAt != null) {
-                    Text("已设提醒", style = MaterialTheme.typography.labelSmall, color = OnePalette.colors.todo)
-                }
-                trailing?.invoke()
-                if (onToggleDone != null) {
-                    Spacer(Modifier.weight(1f))
-                    DoneBox(done, onToggleDone)
-                }
-            }
-        }
-    }
-}
-
-/** 重复规则的中文叫法 */
-fun repeatLabel(rule: String): String = when (rule) {
-    "DAILY" -> "每天"
-    "WEEKLY" -> "每周"
-    "MONTHLY" -> "每月"
-    "YEARLY" -> "每年"
-    else -> "不重复"
-}
-
 /** 结算徽章：挂在转账日条目上 */
 @Composable
 fun SettlementBadge(settlement: String?, unsettledLabel: String = "未结算") {
@@ -1132,16 +1048,14 @@ fun RepaymentBadge(repayment: String?, unpaidLabel: String = "未还款") {
 }
 
 /**
- * 空状态：一句说明，可选一个「下一步」按钮（空页面要告诉用户接下来去哪）。
- * 还可以再并排放一个次要的（描边的）按钮：下一步有两个去处的时候用
+ * 空状态：一句说明，可选一个「下一步」按钮。
+ * 日历、审核这种底下已经有操作条的页面只给文字，不在这儿再放按钮
  */
 @Composable
 fun EmptyHint(
     text: String,
     actionLabel: String? = null,
     onAction: (() -> Unit)? = null,
-    secondaryLabel: String? = null,
-    onSecondary: (() -> Unit)? = null,
 ) {
     Column(
         modifier = Modifier.fillMaxWidth().padding(vertical = 32.dp, horizontal = 24.dp),
@@ -1154,11 +1068,65 @@ fun EmptyHint(
             textAlign = TextAlign.Center,
         )
         if (actionLabel != null && onAction != null) {
-            Row(Modifier.padding(top = 12.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                if (secondaryLabel != null && onSecondary != null) {
-                    OutlinedButton(onClick = onSecondary) { Text(secondaryLabel) }
+            Button(onClick = onAction, modifier = Modifier.padding(top = 12.dp)) { Text(actionLabel) }
+        }
+    }
+}
+
+/**
+ * 日历（含从顶上进去的账目 / 报销总览）、审核两页底部的操作条：固定在底栏上方、不随列表滚动，所以不会压住卡片
+ * （之前是悬浮在右下角的按钮，会挡住月历下面第二张卡的右下角）。页面里的空状态因此只放文字提示，按钮在这儿。
+ * - 「费用报销」：谁都有。提一张报销单，等管理员审核
+ * - 「记一笔」：能用账目视图的才有。管理员直接记账；成员是提交账单，进了表单按角色分开（见 AddBillScreen）。
+ *   只有报销视图的成员没有这个按钮，「费用报销」一个占满一行
+ * 不跟着日历的视图走：账目视图、报销视图下都是这两个按钮。切换视图只管日历上显示什么、总览看什么
+ *
+ * @param onExpense 点「费用报销」
+ * @param onBill 点「记一笔」；[hasBillView] 为 false 时不给按钮，传什么都行
+ */
+@Composable
+fun SubmitBar(
+    hasBillView: Boolean,
+    onExpense: () -> Unit,
+    onBill: () -> Unit,
+) {
+    Column(Modifier.fillMaxWidth()) {
+        HorizontalDivider(thickness = 0.5.dp, color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
+        Row(
+            // 左右的留白和页面上别的卡片对齐（这一条不在页面的留白里面）
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp),
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            // 报销是带单子的，用票据图标
+            Button(
+                onClick = onExpense,
+                modifier = (if (hasBillView) Modifier.weight(1f) else Modifier.fillMaxWidth()).height(48.dp),
+                shape = RoundedCornerShape(24.dp),
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = OnePalette.colors.expenseFabContainer,
+                    contentColor = OnePalette.colors.expenseFabContent,
+                ),
+                contentPadding = PaddingValues(horizontal = 12.dp),
+            ) {
+                Icon(Icons.Outlined.ReceiptLong, contentDescription = null, modifier = Modifier.size(18.dp))
+                Spacer(Modifier.width(6.dp))
+                Text("费用报销")
+            }
+            if (hasBillView) {
+                Button(
+                    onClick = onBill,
+                    modifier = Modifier.weight(1f).height(48.dp),
+                    shape = RoundedCornerShape(24.dp),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = OnePalette.colors.billFabContainer,
+                        contentColor = OnePalette.colors.billFabContent,
+                    ),
+                    contentPadding = PaddingValues(horizontal = 12.dp),
+                ) {
+                    Icon(Icons.Outlined.Add, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text("记一笔")
                 }
-                Button(onClick = onAction) { Text(actionLabel) }
             }
         }
     }
