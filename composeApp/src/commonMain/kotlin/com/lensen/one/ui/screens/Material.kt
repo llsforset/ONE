@@ -1,9 +1,14 @@
 package com.lensen.one.ui.screens
 
+import androidx.compose.animation.core.animate
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
@@ -16,6 +21,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -31,11 +37,14 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -45,10 +54,22 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.PointerInputChange
+import androidx.compose.ui.input.pointer.PointerInputScope
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.pointer.positionChanged
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.compose.ui.util.fastForEach
+import androidx.compose.ui.util.lerp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import com.lensen.one.data.MediaSaver
@@ -56,13 +77,17 @@ import com.lensen.one.data.OneRepository
 import com.lensen.one.data.PickedImage
 import com.lensen.one.data.decodeImageScaled
 import com.lensen.one.data.imageExtensionOf
+import com.lensen.one.ui.BackHandler
 import com.lensen.one.ui.safeCall
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlin.math.abs
+import kotlin.math.roundToInt
 import kotlin.time.Clock
 import kotlinx.datetime.TimeZone
 import kotlinx.datetime.toLocalDateTime
@@ -471,7 +496,10 @@ private fun ImageSlot(bitmap: ImageBitmap?, failed: Boolean, bytes: ByteArray?, 
 }
 
 /**
- * 全屏看图：点哪里都关掉。bytes 非空时底部有「保存到相册」（存到系统相册的 Pictures/ONE）。
+ * 全屏看图（账目的材料、聊天里的图片共用）。点一下关掉；长按弹出一个菜单，里面是「保存图片」
+ * （bytes 非空时底部也有「保存到相册」按钮）。
+ * 双指缩放，松开以后保持着缩放，下面出现「恢复比例」的小按钮，点一下回到原样；
+ * 双击某处，把那一处放大 50% 并挪到屏幕中间；放大之后一根手指拖着可以挪图（见 [ImageZoom]）。
  * 存的结果就写在按钮上面：这一页盖着整个界面，别处的提示条压在底下看不见
  */
 @Composable
@@ -479,6 +507,15 @@ fun FullScreenImage(bitmap: ImageBitmap, bytes: ByteArray?, fileName: String, on
     val scope = rememberCoroutineScope()
     var saving by remember { mutableStateOf(false) }
     var result by remember { mutableStateOf<String?>(null) }
+    val zoom = remember { ImageZoom(bitmap.width, bitmap.height) }
+    // 「恢复比例」的按钮：缩放着才出（放大过程中 scale 一直在变，只在「有没有放大」变了的时候重画这一块）
+    val zoomed by remember { derivedStateOf { zoom.zoomed } }
+    /** 双击放大、点「恢复比例」时那段动画；手指一碰就停 */
+    var gliding by remember { mutableStateOf<Job?>(null) }
+    /** 手指正按着（缩放 / 拖动中）：这时不出「恢复比例」，完全松开才出 */
+    var touching by remember { mutableStateOf(false) }
+    /** 长按弹出的菜单开在哪儿（手指按着的地方）；null = 没开着 */
+    var menuAt by remember { mutableStateOf<Offset?>(null) }
     // 结果显示一会儿就收起
     LaunchedEffect(result) {
         if (result != null) {
@@ -486,22 +523,97 @@ fun FullScreenImage(bitmap: ImageBitmap, bytes: ByteArray?, fileName: String, on
             result = null
         }
     }
+
+    fun save() {
+        val data = bytes ?: return
+        saving = true
+        scope.launch {
+            // 存相册要读写系统媒体库，放到后台线程
+            val problem = withContext(Dispatchers.Default) { MediaSaver.saveImage(data, fileName) }
+            saving = false
+            result = problem ?: SAVED_TEXT
+        }
+    }
+
+    fun glide(toScale: Float, toOffset: Offset) {
+        gliding?.cancel()
+        val fromScale = zoom.scale
+        val fromOffset = zoom.offset
+        gliding = scope.launch {
+            animate(0f, 1f, animationSpec = tween(GLIDE_MILLIS)) { t, _ ->
+                zoom.scale = lerp(fromScale, toScale, t)
+                zoom.offset = Offset(lerp(fromOffset.x, toOffset.x, t), lerp(fromOffset.y, toOffset.y, t))
+            }
+        }
+    }
+
     Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
         Box(
-            modifier = Modifier.fillMaxSize().background(Color.Black).clickable(onClick = onDismiss),
+            modifier = Modifier.fillMaxSize().background(Color.Black),
             contentAlignment = Alignment.Center,
         ) {
-            Image(
-                bitmap = bitmap,
-                contentDescription = null,
-                contentScale = ContentScale.Fit,
-                modifier = Modifier.fillMaxSize(),
-            )
-            if (bytes != null) {
-                Column(
-                    modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 32.dp),
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                ) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .onSizeChanged { zoom.area = it }
+                    .pointerInput(zoom) {
+                        detectTapGestures(
+                            // 菜单开着的时候点图上任何地方都只是收起菜单
+                            onTap = { if (menuAt != null) menuAt = null else onDismiss() },
+                            onLongPress = { if (bytes != null) menuAt = it },
+                            onDoubleTap = { tap ->
+                                if (menuAt != null) {
+                                    menuAt = null
+                                } else {
+                                    zoom.doubleTapTarget(tap)?.let { (s, o) -> glide(s, o) }
+                                }
+                            },
+                        )
+                    }
+                    // 认出缩放 / 拖动就把事件收走，上面那个就不会再当成点按或长按（见 detectZoomPan）
+                    .pointerInput(zoom) {
+                        detectZoomPan(
+                            onStart = {
+                                gliding?.cancel()
+                                touching = true
+                            },
+                            onEnd = { touching = false },
+                        ) { centroid, pan, change -> zoom.gesture(centroid, pan, change) }
+                    },
+            ) {
+                Image(
+                    bitmap = bitmap,
+                    contentDescription = null,
+                    contentScale = ContentScale.Fit,
+                    modifier = Modifier.fillMaxSize().graphicsLayer {
+                        scaleX = zoom.scale
+                        scaleY = zoom.scale
+                        translationX = zoom.offset.x
+                        translationY = zoom.offset.y
+                    },
+                )
+            }
+            Column(
+                modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 32.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+            ) {
+                if (zoomed && !touching) {
+                    Text(
+                        "恢复比例",
+                        style = MaterialTheme.typography.labelLarge,
+                        color = Color.White,
+                        modifier = Modifier
+                            .clip(CircleShape)
+                            .background(Color.White.copy(alpha = 0.2f))
+                            .clickable {
+                                menuAt = null
+                                glide(1f, Offset.Zero)
+                            }
+                            .padding(horizontal = 16.dp, vertical = 8.dp),
+                    )
+                    Spacer(Modifier.height(12.dp))
+                }
+                if (bytes != null) {
                     result?.let {
                         Text(
                             it,
@@ -512,13 +624,8 @@ fun FullScreenImage(bitmap: ImageBitmap, bytes: ByteArray?, fileName: String, on
                     }
                     TextButton(
                         onClick = {
-                            saving = true
-                            scope.launch {
-                                // 存相册要读写系统媒体库，放到后台线程
-                                val problem = withContext(Dispatchers.Default) { MediaSaver.saveImage(bytes, fileName) }
-                                saving = false
-                                result = problem ?: SAVED_TEXT
-                            }
+                            menuAt = null
+                            save()
                         },
                         enabled = !saving,
                     ) {
@@ -529,8 +636,169 @@ fun FullScreenImage(bitmap: ImageBitmap, bytes: ByteArray?, fileName: String, on
                     }
                 }
             }
+            // 长按弹出的菜单：左下角对准手指按着的地方，再往上抬一点（手指还按着时也看得到）；贴边时挪进来。
+            // 直接画在看图自己这一层，不用 Popup：Popup 是单独一个窗口，点菜单外面那一下会穿到看图上，把看图也关了
+            menuAt?.let { at ->
+                var menuSize by remember { mutableStateOf(IntSize.Zero) }
+                // 菜单开着时按返回只收起菜单
+                BackHandler(enabled = true, onBack = { menuAt = null })
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = MaterialTheme.colorScheme.surfaceContainer,
+                    shadowElevation = 6.dp,
+                    modifier = Modifier
+                        .align(Alignment.TopStart)
+                        .onSizeChanged { menuSize = it }
+                        .offset {
+                            val lift = 12.dp.roundToPx()
+                            IntOffset(
+                                (at.x - lift).roundToInt().coerceIn(0, (zoom.area.width - menuSize.width).coerceAtLeast(0)),
+                                (at.y - lift - menuSize.height).roundToInt().coerceIn(0, (zoom.area.height - menuSize.height).coerceAtLeast(0)),
+                            )
+                        },
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .clickable {
+                                menuAt = null
+                                save()
+                            }
+                            .padding(horizontal = 16.dp, vertical = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Icon(Icons.Outlined.Download, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Text("保存图片", style = MaterialTheme.typography.bodyLarge)
+                    }
+                }
+            }
         }
     }
 }
 
+/** 双击放大、恢复比例那段动画多长 */
+private const val GLIDE_MILLIS = 220
+
+/** 最多放大到几倍（材料大图长边最多 2400 像素，再放大只是糊） */
+private const val MAX_ZOOM = 5f
+
+/** 双击一次放大多少 */
+private const val DOUBLE_TAP_ZOOM = 1.5f
+
+/**
+ * 看大图时的缩放。scale = 相对「适应屏幕」的倍数；offset = 缩放之后整张图又挪了多少（像素）。
+ * 图是绕屏幕中心缩放的：适应屏幕时画在 p 的那一点，现在画在「中点 + (p − 中点) × scale + offset」
+ */
+private class ImageZoom(private val imageWidth: Int, private val imageHeight: Int) {
+    var scale by mutableFloatStateOf(1f)
+    var offset by mutableStateOf(Offset.Zero)
+
+    /** 看图的区域有多大（像素），排版量出来才知道 */
+    var area: IntSize = IntSize.Zero
+
+    val zoomed: Boolean get() = scale > 1f
+
+    /**
+     * 手指动了一拍：centroid = 现在手指的中点，pan = 这一拍手指挪了多少，change = 这一拍两指间距变成原来的几倍。
+     * 手指下面图上的那一点要一直在手指下面。倍数限制在 1 ~ [MAX_ZOOM]
+     */
+    fun gesture(centroid: Offset, pan: Offset, change: Float) {
+        if (!ready() || !change.isFinite() || change <= 0f) return
+        val center = Offset(area.width / 2f, area.height / 2f)
+        val target = (scale * change).coerceIn(1f, MAX_ZOOM)
+        val real = target / scale
+        offset = centroid - center - (centroid - pan - offset - center) * real
+        scale = target
+        offset = bounded(offset, target)
+    }
+
+    /**
+     * 双击 tap 那一处之后应该变成的样子：放大 [DOUBLE_TAP_ZOOM] 倍，并把那一处挪到屏幕中间。
+     * 图片的边缘不许越过屏幕边缘，所以靠边上双击挪不到正中
+     */
+    fun doubleTapTarget(tap: Offset): Pair<Float, Offset>? {
+        if (!ready()) return null
+        val center = Offset(area.width / 2f, area.height / 2f)
+        val target = (scale * DOUBLE_TAP_ZOOM).coerceAtMost(MAX_ZOOM)
+        // 手指点的是图上（适应屏幕时）的哪一点
+        val focus = center + (tap - offset - center) / scale
+        return target to bounded(-(focus - center) * target, target)
+    }
+
+    private fun ready() = area.width > 0 && area.height > 0 && imageWidth > 0 && imageHeight > 0
+
+    /**
+     * 挪动之后的范围：图片（按 ContentScale.Fit 画出来，宽高比和屏幕不一样的短边留黑边）的边缘不许越过屏幕边缘；
+     * 这一边图片本来就比屏幕窄（放大之后也是），那就居中，不许挪
+     */
+    private fun bounded(offset: Offset, at: Float): Offset {
+        val wide = imageWidth.toLong() * area.height > imageHeight.toLong() * area.width
+        val shownWidth = if (wide) area.width.toFloat() else area.height * imageWidth.toFloat() / imageHeight
+        val shownHeight = if (wide) area.width * imageHeight.toFloat() / imageWidth else area.height.toFloat()
+        val maxX = (shownWidth * at - area.width) / 2f
+        val maxY = (shownHeight * at - area.height) / 2f
+        return Offset(
+            if (maxX > 0f) offset.x.coerceIn(-maxX, maxX) else 0f,
+            if (maxY > 0f) offset.y.coerceIn(-maxY, maxY) else 0f,
+        )
+    }
+}
+
+/**
+ * 看大图时的双指缩放、一根手指拖动。认出是缩放 / 拖动了，就把之后的事件收走，
+ * 同一个地方认「点一下 / 双击 / 长按」的 detectTapGestures 收不到完整的一次点按，就不会再关页面或存图。
+ * 抬起的那一下不收（别处还指着它判断松手）
+ */
+private suspend fun PointerInputScope.detectZoomPan(
+    onStart: () -> Unit,
+    onEnd: () -> Unit,
+    onGesture: (centroid: Offset, pan: Offset, change: Float) -> Unit,
+) {
+    awaitEachGesture {
+        val first = awaitFirstDown(requireUnconsumed = false)
+        val slop = viewConfiguration.touchSlop
+        /** 这次触摸用过两根以上的手指 */
+        var pinched = false
+        /** 一根手指从按下的地方挪过了拖动的阈值 */
+        var dragged = false
+        var taken = false
+        do {
+            val event = awaitPointerEvent()
+            val pressed = event.changes.filter { it.pressed }
+            if (pressed.size >= 2 && !pinched) {
+                // 第二根手指一按下来就算缩放：这一拍整个收走，哪怕手指先不动也不会再触发长按
+                pinched = true
+                event.changes.fastForEach { it.consume() }
+            }
+            // 上一拍也按着的手指：刚按下、刚抬起的那一根会带来一个跳变，这一拍先不算它
+            val steady = event.changes.filter { it.pressed && it.previousPressed }
+            if (!pinched && !dragged && steady.size == 1) {
+                val moved = steady[0].position - first.position
+                dragged = abs(moved.x) > slop || abs(moved.y) > slop
+            }
+            if (pinched || dragged) {
+                if (!taken) {
+                    taken = true
+                    onStart()
+                }
+                event.changes.fastForEach { if (it.positionChanged()) it.consume() }
+                val now = steady.map { it.position }
+                val before = steady.map { it.previousPosition }
+                val wasSpread = before.spread(before.center())
+                // 两指才算缩放；拖动（或者一直是两指在动）才算挪
+                val change = if (steady.size >= 2 && wasSpread > 0f) now.spread(now.center()) / wasSpread else 1f
+                val pan = if (steady.size >= 2 || dragged) now.center() - before.center() else Offset.Zero
+                if (steady.isNotEmpty()) onGesture(now.center(), pan, change)
+            }
+        } while (event.changes.any { it.pressed })
+        if (taken) onEnd()
+    }
+}
+
+private fun List<Offset>.center(): Offset =
+    if (isEmpty()) Offset.Zero else Offset(map { it.x }.average().toFloat(), map { it.y }.average().toFloat())
+
+/** 几个点到它们中点的平均距离（两指时就是两指间距的一半） */
+private fun List<Offset>.spread(center: Offset): Float =
+    if (size < 2) 0f else map { (it - center).getDistance() }.average().toFloat()
 private const val SAVED_TEXT = "已保存到相册"

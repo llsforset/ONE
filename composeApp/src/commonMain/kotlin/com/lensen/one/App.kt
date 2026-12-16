@@ -224,7 +224,8 @@ fun App() {
                 if (decoy) {
                     // 假界面照着真实账号的样子显示（昵称、角色、聊天 ID），数据另生成
                     DecoyBackend.enter(tokenStore, member)
-                    repo = OneRepository(api)
+                    // 假聊天每次进来都是重新生成的一份（id 也一样）：上一次在里面删掉的聊天记录 / 消息不带进来
+                    repo = OneRepository(api, decoy = true).also { it.forgetChatDeletions() }
                     member = DecoyBackend.me()
                     offline = false
                 } else {
@@ -688,11 +689,15 @@ private fun MainScreen(
     NotificationPermissionRequest()
 
     // 长连接推来通知（新消息、审核提醒、还款提醒、数据变动）：角标不用等下一个 30 秒。
-    // 假界面里：通知一来，那条「刚刚」发来的消息重新算没看过，列表上多一个没看的角标
+    // 假界面里：通知一来，那条「刚刚」发来的消息重新算没看过，列表上多一个没看的角标；
+    // 他在假界面里删掉过那条会话的话也放回来（那条消息的 id 没变，不放回来的话点通知进去是空的）
     LaunchedEffect(member.id, decoy) {
         PushEvents.notices.collect {
             badgeTick++
-            if (decoy) DecoyBackend.onNotice()
+            if (decoy) {
+                DecoyBackend.onNotice()
+                repo.forgetChatDeletions()
+            }
         }
     }
 
@@ -956,6 +961,8 @@ private fun MainScreen(
                             setBusy = { busy = it },
                             showMessage = { showMessage(it) },
                             onSessionExpired = onLogout,
+                            // 删过消息：底下的会话列表重新取一遍（最后一条的预览可能变了）
+                            onChanged = { refreshTick++ },
                         )
                     }
                 }

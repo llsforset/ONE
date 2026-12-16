@@ -46,6 +46,8 @@ data class MemberBrief(
     val simpleView: Boolean = false,
     /** 管理员备注的名称。成员的接口不会带回 */
     val realName: String? = null,
+    /** 用户 ID：管理员在用户管理里直接看得到、能复制（服务端 12-15 起才带回，老服务端是空） */
+    val chatId: String? = null,
 )
 
 @Serializable
@@ -275,16 +277,6 @@ data class RetentionBody(val months: Int)
 /** affected 的键是各档月数（"1" / "3" / "6" / "12"），值 = 改过去之后会被清理的账单笔数 */
 @Serializable
 data class RetentionView(val months: Int, val affected: Map<String, Int> = emptyMap())
-
-/** 某个人当前还没结清的账（已审核 + 未结算，不分月份） */
-@Serializable
-data class OutstandingView(
-    val personId: Long? = null,
-    val personName: String,
-    val count: Int,
-    val amount: Double,
-    val overdueCount: Int = 0,
-)
 
 @Serializable
 data class ProfileBody(val displayName: String)

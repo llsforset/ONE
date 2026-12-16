@@ -1,7 +1,7 @@
 package com.lensen.one.data
 
 /** 业务仓库：组装各接口调用，统一会话保存 */
-class OneRepository(private val api: ApiClient) {
+class OneRepository(private val api: ApiClient, decoy: Boolean = false) {
 
     fun setBaseUrl(url: String) {
         api.baseUrl = url.trimEnd('/')
@@ -130,11 +130,7 @@ class OneRepository(private val api: ApiClient) {
             body.copy(imagePath = body.imagePaths?.firstOrNull()),
         ).data ?: throw ApiException(50000, "创建结果为空")
 
-    /** 每个人当前还没结清的账（已审核 + 未结算，不分月份） */
-    suspend fun outstanding(): List<OutstandingView> =
-        api.get<List<OutstandingView>>("/api/records/outstanding").data.orEmpty()
-
-    /** 当前还没还的账单明细（不分月份，和结算状态无关）：总览里点某个人之后看是哪几笔 */
+    /** 当前还没还的账单明细（不分月份，和结算状态无关）：账目总览里点「待还」之后看是哪几笔（成员端用） */
     suspend fun unpaidBills(): List<RecordView> =
         api.get<List<RecordView>>("/api/records/unpaid").data.orEmpty()
 
@@ -319,7 +315,8 @@ class OneRepository(private val api: ApiClient) {
 
     // ---------- 聊天（本地缓存 + 联网刷新） ----------
 
-    private val chatCache = ChatCache(LocalCache())
+    // 聊天里自己删掉的会话 / 消息另记一份（见 ChatCache）。假界面单独一份：它的数据每次进来都重新生成，那份每次都清空
+    private val chatCache = ChatCache(LocalCache(), LocalCache(if (decoy) "one_chat_decoy_deleted" else "one_chat_deleted"))
 
     /** 上次联网拿到的会话列表，切回消息页时先显示它 */
     fun cachedConversations(memberId: Long): List<ConversationView> = chatCache.conversations(memberId)
@@ -335,6 +332,27 @@ class OneRepository(private val api: ApiClient) {
     suspend fun messages(memberId: Long, conversationId: Long, sinceId: Long): List<MessageView> =
         api.get<List<MessageView>>("/api/chat/messages?conversationId=$conversationId&sinceId=$sinceId").data.orEmpty()
             .also { chatCache.saveMessages(memberId, conversationId, it, replace = sinceId == 0L) }
+
+    /** 这个人在这个会话里自己删掉的消息 id（只是本地不显示：服务端上还在，对方照样看得到） */
+    fun hiddenMessages(memberId: Long, conversationId: Long): Set<Long> = chatCache.hidden(memberId, conversationId)
+
+    /** 本地删掉一条：记下它的 id，以后取回来的消息里不再显示它 */
+    fun hideMessage(memberId: Long, conversationId: Long, messageId: Long) =
+        chatCache.hide(memberId, conversationId, messageId)
+
+    /** 全量拉取之后对一遍：服务端上已经没有的（到期清理了）不用再记着 */
+    fun pruneHiddenMessages(memberId: Long, conversationId: Long, stillOnServer: Set<Long>) =
+        chatCache.pruneHidden(memberId, conversationId, stillOnServer)
+
+    /** 这个会话的聊天记录在列表里被整个删过的话，删到了哪一条；没删过是 0 */
+    fun clearedUpto(memberId: Long, conversationId: Long): Long = chatCache.clearedUpto(memberId, conversationId)
+
+    /** 在列表里删掉一个会话的聊天记录：只动本地（见 ChatCache.cleared） */
+    fun clearConversation(memberId: Long, conversationId: Long, upToMessageId: Long) =
+        chatCache.clearConversation(memberId, conversationId, upToMessageId)
+
+    /** 聊天里删掉的记录全部作废（只给假界面用，见 App 的启动流程） */
+    fun forgetChatDeletions() = chatCache.forgetDeleted()
 
     suspend fun createConversation(peerChatId: String): ConversationView =
         api.post<ConversationView, CreateConversationBody>("/api/chat/conversations", CreateConversationBody(peerChatId))

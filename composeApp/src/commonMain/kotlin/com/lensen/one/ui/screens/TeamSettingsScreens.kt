@@ -53,11 +53,14 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.lensen.one.data.MemberBrief
 import com.lensen.one.data.MemberInfo
 import com.lensen.one.data.OneRepository
@@ -77,11 +80,11 @@ import kotlinx.coroutines.launch
 /**
  * 「我 → 权限管理」里的几个页面，只有管理员看得到。
  * 各自进页面时才取自己要的数据；改角色、指派审核人、改保留期都要先确认：改角色后对方要重新登录，保留期关系到会不会删账。
- * 用户管理与审核分配列出全员，可按用户名 / 昵称搜索
+ * 用户管理与审核分配列出全员，可按用户名 / 昵称搜索（用户管理还能按用户 ID 搜）
  */
 
 /**
- * 用户管理：一行一个人——头像、昵称（带名称备注）、用户名 · 身份；成员那一行的右边是「账目视图」开关
+ * 用户管理：一行一个人——头像、昵称（带名称备注，右边跟着用户 ID，点一下复制）、用户名 · 身份；管理员那一行右边写「全视图」，成员那一行的右边是「是否开启账目视图」开关
  * （新账号默认是报销视图，打开之后 TA 才能用账单相关的功能；管理员两种视图都有，不用设）。
  * 升降管理员、备注名称、删除收在每行末尾的「⋮」里，行上只留最常用的那一个开关
  */
@@ -156,10 +159,17 @@ fun UsersScreen(
         loadOr({ onLogout() }, showMessage, "users") { members = repo.members() }
     }
 
-    /** 关键词为空时即全员 */
+    /** 关键词为空时即全员；用户名、昵称、用户 ID 都能搜 */
     val keyword = query.trim()
     val users = members.filter {
-        it.username.contains(keyword, ignoreCase = true) || it.displayName.contains(keyword, ignoreCase = true)
+        it.username.contains(keyword, ignoreCase = true) || it.displayName.contains(keyword, ignoreCase = true) ||
+            it.chatId?.contains(keyword, ignoreCase = true) == true
+    }
+
+    val clipboard = LocalClipboardManager.current
+    fun copyId(id: String) {
+        clipboard.setText(AnnotatedString(id))
+        showMessage("用户 ID 已复制")
     }
 
     Surface(modifier = Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
@@ -175,7 +185,7 @@ fun UsersScreen(
                         OutlinedTextField(
                             value = query,
                             onValueChange = { query = it },
-                            label = { Text("搜索用户名 / 昵称") },
+                            label = { Text("搜索用户名 / 昵称 / ID") },
                             leadingIcon = { Icon(Icons.Outlined.Search, contentDescription = null) },
                             modifier = Modifier.weight(1f),
                             singleLine = true,
@@ -223,6 +233,7 @@ fun UsersScreen(
                                     realNameText = m.realName.orEmpty()
                                 },
                                 onDelete = { deleteTarget = m },
+                                onCopyId = ::copyId,
                             )
                         }
                     }
@@ -336,7 +347,7 @@ fun UsersScreen(
         )
     }
 
-    // 改视图：先说清楚后果。行上的开关叫「账目视图」（接口字段 simpleView 的意思正好反过来）
+    // 改视图：先说清楚后果。行上的开关叫「是否开启账目视图」（接口字段 simpleView 的意思正好反过来）
     viewTarget?.let { m ->
         val open = m.simpleView
         AlertDialog(
@@ -443,7 +454,7 @@ fun UsersScreen(
     }
 }
 
-/** 用户管理里的一行：头像 · 昵称（带名称备注）· 用户名与身份 ｜ 视图开关 · 「⋮」 */
+/** 用户管理里的一行：头像 · 昵称（带名称备注，右边跟着用户 ID，点一下复制）· 用户名与身份 ｜ 视图开关 · 「⋮」 */
 @Composable
 private fun UserRow(
     m: MemberBrief,
@@ -454,6 +465,7 @@ private fun UserRow(
     onRole: () -> Unit,
     onRealName: () -> Unit,
     onDelete: () -> Unit,
+    onCopyId: (String) -> Unit,
 ) {
     val muted = MaterialTheme.colorScheme.onSurfaceVariant
     Row(
@@ -473,7 +485,26 @@ private fun UserRow(
         }
         Spacer(Modifier.width(12.dp))
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-            AdminName(m.displayName, m.realName, style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium)
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                // 名字太长时名字自己省略，把位置让给右边的 ID
+                AdminName(
+                    m.displayName,
+                    m.realName,
+                    style = MaterialTheme.typography.bodyLarge,
+                    fontWeight = FontWeight.Medium,
+                    modifier = Modifier.weight(1f, fill = false),
+                )
+                // 用户 ID 跟在名字右边，点一下就复制（服务端没带回 ID 的老版本没有它）
+                m.chatId?.let { id ->
+                    Text(
+                        id,
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.primary,
+                        letterSpacing = 1.sp,
+                        modifier = Modifier.clickable { onCopyId(id) },
+                    )
+                }
+            }
             Text(
                 listOf(m.username, if (m.role == "ADMIN") "管理员" else "成员", if (self) "我" else null)
                     .filterNotNull().joinToString(" · "),
@@ -486,14 +517,14 @@ private fun UserRow(
         Spacer(Modifier.width(8.dp))
         // 视图：管理员两种都有，不用设；成员默认是报销视图，开关 = 账目视图有没有打开。拨一下先说清楚后果，等确认
         if (m.role == "ADMIN") {
-            Text("两种都有", style = MaterialTheme.typography.labelSmall, color = muted)
+            Text("全视图", style = MaterialTheme.typography.labelSmall, color = muted)
         } else {
             Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                Text("账目视图", style = MaterialTheme.typography.labelSmall, color = muted)
+                Text("是否开启账目视图", style = MaterialTheme.typography.labelSmall, color = muted)
                 Switch(
                     checked = !m.simpleView,
                     onCheckedChange = { onViewChange() },
-                    modifier = Modifier.semantics { contentDescription = "账目视图" },
+                    modifier = Modifier.semantics { contentDescription = "是否开启账目视图" },
                 )
             }
         }

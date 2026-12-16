@@ -64,6 +64,7 @@ import androidx.compose.material.icons.automirrored.outlined.Reply
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.Download
 import androidx.compose.material.icons.outlined.ContentPaste
+import androidx.compose.material.icons.outlined.Delete
 import androidx.compose.material.icons.outlined.EmojiEmotions
 import androidx.compose.material.icons.outlined.Image
 import androidx.compose.material.icons.outlined.Keyboard
@@ -180,9 +181,10 @@ import kotlinx.coroutines.withContext
 
 /**
  * 消息：会话列表。先显示本地缓存再联网刷新，之后每 6 秒静默刷新一次（新消息、未读数不用切页签就能看到），
- * 长连接推来通知时马上刷新；也支持下拉刷新。会话永久保留，消息 3 个月自动清理。
+ * 长连接推来通知时马上刷新；也支持下拉刷新。服务端上会话永久保留，消息 3 个月自动清理。
+ * 点一行进聊天；长按一行可以删掉这个会话里的聊天记录——只从自己这边去掉，会话还留着（见 clearConversation），服务端上都在。
  */
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
 @Composable
 fun ChatListScreen(
     repo: OneRepository,
@@ -201,14 +203,16 @@ fun ChatListScreen(
     var peerChatId by remember { mutableStateOf("") }
     // 弹窗里的错误（格式不对、是自己的 ID、对方不存在…）：弹窗盖住了底部提示条，只能显示在弹窗里
     var newError by remember { mutableStateOf<String?>(null) }
+    /** 长按着哪个会话、正在问要不要删它的聊天记录（见 clearConversation） */
+    var clearing by remember { mutableStateOf<ConversationView?>(null) }
+    /** 删过一个会话的聊天记录：列表要马上重算（conversations 自己没变，得换个 key） */
+    var clearedTick by remember { mutableIntStateOf(0) }
     val scope = rememberCoroutineScope()
 
     /** 静默刷新：失败不提示，会话过期才回登录页 */
     suspend fun refreshQuietly() {
         try {
-            val fresh = repo.conversations(member.id)
-            conversations = fresh
-            onUnread(fresh.sumOf { it.unread })
+            conversations = repo.conversations(member.id)
         } catch (e: CancellationException) {
             throw e
         } catch (_: SessionExpiredException) {
@@ -223,7 +227,6 @@ fun ChatListScreen(
             repo.conversations(member.id).also { conversations = it }
         }
         loaded = true
-        onUnread(conversations.sumOf { it.unread })
         // 轮询：静默刷新，失败不提示，会话过期才回登录页
         while (true) {
             delay(6_000)
@@ -256,6 +259,37 @@ fun ChatListScreen(
 
     val clipboard = LocalClipboardManager.current
 
+    /**
+     * 列表里真正画的。一行的「最后一条」已经被自己删掉了的话——在聊天里一条条删的（见 ChatDetailScreen 的 deleteMessage），
+     * 或者长按把整个会话的聊天记录删了（见 clearConversation）——预览和时间换成剩下的一条，删光了就都不显示。
+     * 剩下的是哪条只有本地缓存知道，缓存过期了（一天没打开这个会话）也先不显示预览
+     */
+    fun shown(list: List<ConversationView>): List<ConversationView> =
+        list.map { conv ->
+            val lastId = conv.lastMessageId ?: return@map conv
+            if (lastId !in repo.hiddenMessages(member.id, conv.id) && lastId > repo.clearedUpto(member.id, conv.id)) return@map conv
+            val last = repo.cachedMessages(member.id, conv.id).lastOrNull()
+            conv.copy(lastMessage = last?.summary?.take(30), lastMessageAt = last?.createdAt)
+        }
+    // refreshTick 也当 key：在聊天里删过消息回来时（onChanged 会把它加一）预览要马上跟着换
+    val shownList = remember(conversations, refreshTick, clearedTick) { shown(conversations) }
+    // 底下「消息」页签上的未读数
+    LaunchedEffect(shownList) { onUnread(shownList.sumOf { it.unread }) }
+
+    /**
+     * 长按一行删掉这个会话的聊天记录，只动自己这边：记录清空，会话还留在列表里；
+     * 服务端上都在、对方照样看得到，对方再发消息时新消息照常出现。
+     * 没读过的顺手记成读过了，不然未读数里还算着已经删掉的
+     */
+    fun clearConversation(conv: ConversationView) {
+        repo.clearConversation(member.id, conv.id, conv.lastMessageId ?: 0L)
+        clearedTick++
+        // 预览和角标马上变，不等下一次轮询
+        conversations = conversations.map { if (it.id == conv.id) it.copy(unread = 0) else it }
+        conv.lastMessageId?.let { last -> scope.launch { repo.markRead(conv.id, last) } }
+        showMessage("已删除")
+    }
+
     Column(Modifier.fillMaxSize()) {
         Row(
             modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp),
@@ -271,9 +305,7 @@ fun ChatListScreen(
                 scope.launch {
                     refreshing = true
                     try {
-                        val fresh = repo.conversations(member.id)
-                        conversations = fresh
-                        onUnread(fresh.sumOf { it.unread })
+                        conversations = repo.conversations(member.id)
                     } catch (e: CancellationException) {
                         throw e
                     } catch (_: SessionExpiredException) {
@@ -288,12 +320,12 @@ fun ChatListScreen(
             modifier = Modifier.fillMaxSize(),
         ) {
             when {
-                conversations.isNotEmpty() -> LazyColumn {
-                    items(conversations, key = { it.id }) { conv ->
+                shownList.isNotEmpty() -> LazyColumn {
+                    items(shownList, key = { it.id }) { conv ->
                         val unread = conv.unread > 0
                         Row(
                             modifier = Modifier.fillMaxWidth()
-                                .clickable { onOpenConversation(conv) }
+                                .combinedClickable(onClick = { onOpenConversation(conv) }, onLongClick = { clearing = conv })
                                 .padding(horizontal = 20.dp, vertical = 14.dp),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
@@ -375,6 +407,22 @@ fun ChatListScreen(
             dismissButton = { TextButton(onClick = { showNew = false }) { Text("取消") } },
         )
     }
+
+    // 长按一行之后先问一句：删了本机就找不回来了（服务端上还在，对方看得到）
+    clearing?.let { target ->
+        AlertDialog(
+            onDismissRequest = { clearing = null },
+            title = { Text("删除聊天记录？") },
+            text = { Text("只从你这边清空这个会话的聊天记录，会话还留在列表里，对方仍然看得到。对方再发消息时会照常出现。") },
+            confirmButton = {
+                TextButton(onClick = {
+                    clearing = null
+                    clearConversation(target)
+                }) { Text("删除", color = MaterialTheme.colorScheme.error) }
+            },
+            dismissButton = { TextButton(onClick = { clearing = null }) { Text("取消") } },
+        )
+    }
 }
 
 /** 聊天详情里的一行：日期分隔线，或一条消息 */
@@ -442,7 +490,9 @@ private var nextLocalId = -1L
  * 表情面板里是 emoji，点一下加到输入框里（发出去就是文字）；「+」里是相册和拍照：相册里选的图不马上发，
  * 先挂在输入栏上面，可以接着打字、点发送才发出去（文字一条、图片每张一条）；拍出来的照片直接发出去。
  * 面板开在输入栏下面（键盘原来的位置），把输入栏和聊天记录一起往上顶；点聊天区域，面板和键盘都收起、输入栏回到最下面。
- * 输入框像微信那样文字长了往下换行、跟着长高；长按一整块气泡可以引用它。
+ * 输入框像微信那样文字长了往下换行、跟着长高；长按一整块气泡可以引用它、复制它，也可以把它删掉
+ * （删除只动自己这边：服务端上那条还在，对方照样看得到；会话本身不动，见 deleteMessage；
+ * 这个会话的聊天记录在列表里被整个删过的话，那次删到的那一条及之前的也都不显示，见 ChatListScreen 的 clearConversation）。
  * 发消息也照微信（见 [Outgoing]）：点发送气泡马上出来，左边转圈是正在发；转圈没了是发成功，气泡原地换成服务端那一条；
  * 红色感叹号是没发出去，点一下重发。不弹全屏的「处理中」
  */
@@ -455,8 +505,14 @@ fun ChatDetailScreen(
     setBusy: (Boolean) -> Unit,
     showMessage: (String) -> Unit,
     onSessionExpired: () -> Unit,
+    /** 这里删过消息：底下的会话列表要跟着换它那一行的预览（最后一条可能就是被删的那条） */
+    onChanged: () -> Unit = {},
 ) {
     // 这里的状态都按会话 id 记：从一个会话换到另一个会话（比如点通知进来）时不会带着上一个的记录
+    /** 自己在这个会话里一条条删掉的消息（只是本地不显示，见 deleteMessage）。缓存里读出来的已经把它们滤掉了 */
+    var hidden by remember(conversation.id) { mutableStateOf(repo.hiddenMessages(member.id, conversation.id)) }
+    /** 这个会话在列表里被整个删过的话，删到了哪一条（那一条及之前的都不显示）；没删过是 0 */
+    var clearedUpto by remember(conversation.id) { mutableLongStateOf(repo.clearedUpto(member.id, conversation.id)) }
     var messages by remember(conversation.id) { mutableStateOf(repo.cachedMessages(member.id, conversation.id)) }
     var input by remember(conversation.id) { mutableStateOf("") }
     var lastId by remember(conversation.id) { mutableLongStateOf(messages.lastOrNull()?.id ?: 0L) }
@@ -466,8 +522,10 @@ fun ChatDetailScreen(
     var quoting by remember(conversation.id) { mutableStateOf<MessageView?>(null) }
     /** 输入栏下面开着的面板：表情，或者「+」里的相册 / 拍照。null = 没开 */
     var panel by remember(conversation.id) { mutableStateOf<ChatPanel?>(null) }
-    /** 长按着哪一条（弹出「引用 / 复制」） */
+    /** 长按着哪一条（弹出「引用 / 复制 / 删除」） */
     var pressing by remember(conversation.id) { mutableStateOf<MessageView?>(null) }
+    /** 点了菜单里的「删除」、正在问要不要删的那条（见 deleteMessage） */
+    var deleting by remember(conversation.id) { mutableStateOf<MessageView?>(null) }
     /** 点开看大图的那条图片消息 */
     var viewing by remember(conversation.id) { mutableStateOf<MessageView?>(null) }
     /** 拍到了、还没确认的照片：先给人看一眼，点「发送」才发出去 */
@@ -510,17 +568,52 @@ fun ChatDetailScreen(
 
     val inForeground by PushEvents.inForeground.collectAsState()
 
-    /** full=true 全量拉取并以服务端为准；否则只取 lastId 之后的新消息 */
+    /** 从服务端取回来的消息里，去掉自己删掉的：一条条删的那些（见 deleteMessage），和整个会话删掉时清掉的那一批 */
+    fun List<MessageView>.visible(): List<MessageView> =
+        if (hidden.isEmpty() && clearedUpto <= 0L) this else filterNot { it.id in hidden || it.id <= clearedUpto }
+
+    /**
+     * full=true 全量拉取并以服务端为准；否则只取 lastId 之后的新消息。
+     * 自己删掉的不显示：它们服务端上还在，每次全量都会再取回来一遍，靠 hidden / clearedUpto 把它们滤掉
+     */
     suspend fun poll(full: Boolean) {
         val fresh = repo.messages(member.id, conversation.id, if (full) 0L else lastId)
-        if (fresh.isEmpty()) return
-        messages = if (full) fresh else (messages + fresh).distinctBy { it.id }
-        lastId = messages.last().id
+        if (full) {
+            // 服务端上已经没有的（到期清理了）不用再记着「删过」
+            repo.pruneHiddenMessages(member.id, conversation.id, fresh.map { it.id }.toSet())
+            hidden = repo.hiddenMessages(member.id, conversation.id)
+            clearedUpto = repo.clearedUpto(member.id, conversation.id)
+        }
+        val shown = fresh.visible()
+        // 增量没有新的就什么都不动；全量以服务端为准，一条都不剩（到期清理过了）也照样清空
+        if (!full && shown.isEmpty()) return
+        messages = if (full) shown else (messages + shown).distinctBy { it.id }
+        // lastId 记服务端最后一条的 id，自己删掉不显示的也算：不然每次轮询都会把它再取回来
+        lastId = fresh.lastOrNull()?.id ?: lastId
         // 读到哪条就记到哪条：对方发来的新消息看过之后，列表上的未读角标随之消掉
         if (lastId > readId) {
             readId = lastId
             repo.markRead(conversation.id, lastId)
         }
+    }
+
+    /**
+     * 删一条消息（长按菜单里的「删除」，点了先问一句），和微信一样只动自己这边：服务端上那条还在（到期照旧清理），
+     * 对方照样看得到；会话本身也不动。这里记下它的 id，以后重新拉下来也不显示
+     */
+    fun deleteMessage(target: MessageView) {
+        repo.hideMessage(member.id, conversation.id, target.id)
+        hidden = hidden + target.id
+        messages = messages.filterNot { it.id == target.id }
+        images.remove(target.id)
+        // 正在放的语音停掉；正引用着它的话收掉
+        if (playingId == target.id) {
+            player.stop()
+            playingId = 0L
+        }
+        if (quoting?.id == target.id) quoting = null
+        showMessage("已删除")
+        onChanged()
     }
 
     suspend fun pollQuietly() {
@@ -1010,6 +1103,11 @@ fun ChatDetailScreen(
                                             pressing = null
                                         }
                                     }
+                                    // 只从自己这边去掉，对方照样看得到；删了找不回来，先问一句（弹窗在下面 deleting 那里）
+                                    BubbleMenuItem(Icons.Outlined.Delete, "删除") {
+                                        pressing = null
+                                        deleting = msg
+                                    }
                                 }
                             }
                         }
@@ -1037,7 +1135,7 @@ fun ChatDetailScreen(
                                     CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
                                 }
                                 Spacer(Modifier.width(8.dp))
-                                // 点一下图片是放大看本地的这张；还没发出去的没有长按菜单（引用、复制等它真正发出去再说）
+                                // 点一下图片是放大看本地的这张；还没发出去的没有长按菜单（引用、复制、删除等它真正发出去再说）
                                 ChatBubble(
                                     message = out.view,
                                     images = images,
@@ -1279,6 +1377,21 @@ fun ChatDetailScreen(
                 sendImage(bytes)
             },
             onCancel = { shot = null },
+        )
+    }
+    // 删除之前问一句：删了本机就找不回来了（服务端上那条还在，对方照样看得到）
+    deleting?.let { target ->
+        AlertDialog(
+            onDismissRequest = { deleting = null },
+            title = { Text("删除这条消息？") },
+            text = { Text("只从你的聊天记录里去掉，对方仍然看得到。") },
+            confirmButton = {
+                TextButton(onClick = {
+                    deleting = null
+                    deleteMessage(target)
+                }) { Text("删除", color = MaterialTheme.colorScheme.error) }
+            },
+            dismissButton = { TextButton(onClick = { deleting = null }) { Text("取消") } },
         )
     }
 }
@@ -1620,7 +1733,7 @@ private fun SoundWave(mine: Boolean, playing: Boolean, tint: Color) {
 /**
  * 一条消息的气泡。文字消息带引用时上面多一块引用；图片消息是一张图（先按宽高留好位置，取到后换上）；
  * 语音是一道声波 + 多少秒。
- * 点和长按都在整块气泡上（文字周围的留白、下面时间那一小块也算），不是只有文字：长按弹出「引用 / 复制 / 保存」。
+ * 点和长按都在整块气泡上（文字周围的留白、下面时间那一小块也算），不是只有文字：长按弹出「引用 / 复制 / 保存 / 删除」。
  * 只有一张图、没带引用的消息不要气泡框，就是一张圆角图（照微信）；带引用的图和文字在一起，才有框
  */
 @OptIn(ExperimentalFoundationApi::class)

@@ -271,6 +271,8 @@ data class MemberBrief(
     val simpleView: Boolean = true,
     /** 名称备注（界面上叫「备注名称」）。这个接口只有管理员能调 */
     val realName: String? = null,
+    /** 用户 ID：管理员在用户管理里直接看得到、能复制 */
+    val chatId: String? = null,
 )
 
 data class RealNameBody(

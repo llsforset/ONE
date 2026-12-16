@@ -97,18 +97,19 @@ private class DecoyWorld(val seed: Long, identity: MemberInfo?) {
         emasPush = identity?.emasPush ?: false,
     )
 
-    // 另外三个人是为了那几段假聊天；名单里都是报销视图（新账号的默认样子）
-    private val members = mutableListOf(
-        MemberBrief(ME_ID, me.username, me.displayName, me.role, simpleView = true),
-        MemberBrief(MEMBER_ZHOU, "zhoujie", "周洁", "MEMBER", simpleView = true),
-        MemberBrief(MEMBER_WU, "wuqiang", "吴强", "MEMBER", simpleView = true),
-        MemberBrief(MEMBER_ZHENG, "zhengnan", "郑楠", "MEMBER", simpleView = true),
-    )
-
+    // 另外三个人是为了那几段假聊天；名单里都是报销视图（新账号的默认样子）。
+    // 用户 ID 和假聊天里显示的是同一个（用户管理里能直接看到）
     private val chatIds = mapOf(
         MEMBER_ZHOU to randomCode(Random(seed xor 11)),
         MEMBER_WU to randomCode(Random(seed xor 12)),
         MEMBER_ZHENG to randomCode(Random(seed xor 13)),
+    )
+
+    private val members = mutableListOf(
+        MemberBrief(ME_ID, me.username, me.displayName, me.role, simpleView = true, chatId = me.chatId),
+        MemberBrief(MEMBER_ZHOU, "zhoujie", "周洁", "MEMBER", simpleView = true, chatId = chatIds[MEMBER_ZHOU]),
+        MemberBrief(MEMBER_WU, "wuqiang", "吴强", "MEMBER", simpleView = true, chatId = chatIds[MEMBER_WU]),
+        MemberBrief(MEMBER_ZHENG, "zhengnan", "郑楠", "MEMBER", simpleView = true, chatId = chatIds[MEMBER_ZHENG]),
     )
 
     /** 报销单：进来的时候是空的，假界面里自己提的才进来 */

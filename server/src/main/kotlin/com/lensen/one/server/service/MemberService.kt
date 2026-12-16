@@ -35,7 +35,7 @@ class MemberService(
         val members = memberMapper.selectList(
             QueryWrapper<Member>().eq("tenant_id", tenantId).orderByAsc("id")
         )
-        return members.map { MemberBrief(it.id!!, it.username, it.displayName, it.role.name, it.simpleView, it.realName) }
+        return members.map { MemberBrief(it.id!!, it.username, it.displayName, it.role.name, it.simpleView, it.realName, chatId = it.chatId) }
     }
 
     /**
@@ -59,7 +59,7 @@ class MemberService(
             this.role = role
         }
         memberMapper.insert(member)
-        return MemberBrief(member.id!!, member.username, member.displayName, member.role.name, member.simpleView, member.realName)
+        return MemberBrief(member.id!!, member.username, member.displayName, member.role.name, member.simpleView, member.realName, chatId = member.chatId)
     }
 
     /** 调整角色（提升成员为管理员 / 降级）；不允许撤掉租户内最后一个管理员 */
@@ -81,7 +81,7 @@ class MemberService(
         memberMapper.updateById(target)
         // 角色变更后只吊销该成员的刷新令牌，强制重新登录获取新角色
         revokeRefreshTokens(memberId)
-        return MemberBrief(target.id!!, target.username, target.displayName, target.role.name, target.simpleView, target.realName)
+        return MemberBrief(target.id!!, target.username, target.displayName, target.role.name, target.simpleView, target.realName, chatId = target.chatId)
     }
 
     /**
@@ -103,7 +103,7 @@ class MemberService(
         target.simpleView = enabled
         memberMapper.updateById(target)
         pushAfterCommit { pushService.memberChanged(tenantId, memberId) }
-        return MemberBrief(target.id!!, target.username, target.displayName, target.role.name, target.simpleView, target.realName)
+        return MemberBrief(target.id!!, target.username, target.displayName, target.role.name, target.simpleView, target.realName, chatId = target.chatId)
     }
 
     /**
@@ -142,7 +142,7 @@ class MemberService(
         if (target.realName == null) {
             memberMapper.update(null, UpdateWrapper<Member>().eq("id", target.id).set("real_name", null))
         }
-        return MemberBrief(target.id!!, target.username, target.displayName, target.role.name, target.simpleView, target.realName)
+        return MemberBrief(target.id!!, target.username, target.displayName, target.role.name, target.simpleView, target.realName, chatId = target.chatId)
     }
 
     /** 吊销这个人的全部刷新令牌：访问令牌到期后续不上，只能重新登录 */
