@@ -20,7 +20,7 @@ internal fun clientIp(remoteAddr: String?, forwardedFor: String?): String {
 internal fun isTrustedProxyAddress(ip: String): Boolean {
     val host = ip.removePrefix("::ffff:").trim()
     if (host == "::1" || host == "0:0:0:0:0:0:0:1") return true
-    if (host.startsWith("fe80:") || host.startsWith("fc") || host.startsWith("fd")) return true
+    if (host.contains(':') && (host.startsWith("fe80:", ignoreCase = true) || host.startsWith("fc", ignoreCase = true) || host.startsWith("fd", ignoreCase = true))) return true
     val parts = host.split('.')
     if (parts.size != 4) return false
     val nums = parts.map { it.toIntOrNull() ?: return false }

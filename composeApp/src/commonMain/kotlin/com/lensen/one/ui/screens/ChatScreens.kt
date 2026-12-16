@@ -218,7 +218,7 @@ fun ChatListScreen(
         } catch (_: SessionExpiredException) {
             onSessionExpired()
         } catch (e: Exception) {
-            AppLog.d("chat", "poll-fail ${e::class.simpleName}: ${e.message}")
+            AppLog.d("chat", "poll-fail ${e::class.simpleName}")
         }
     }
 
@@ -475,8 +475,13 @@ private class Outgoing(
     var failed by mutableStateOf(false)
 }
 
-/** 各个会话里还没发出去的消息（会话 id → 按点的先后的顺序）。只放在内存里，App 关掉就没有了 */
-private val outbox = mutableStateMapOf<Long, SnapshotStateList<Outgoing>>()
+/** 各个会话里还没发出去的消息（(memberId, conversationId) → 按点的先后的顺序）。切号或退出时必须清空 */
+private val outbox = mutableStateMapOf<Pair<Long, Long>, SnapshotStateList<Outgoing>>()
+
+/** 清空内存发件箱（退出登录、切号、会话过期时调用，避免跨账号串消息） */
+fun clearChatOutbox() {
+    outbox.clear()
+}
 
 /** 本地的下一条还没发出去的消息用这个 id（负数，不和服务端的撞） */
 private var nextLocalId = -1L
@@ -501,6 +506,7 @@ fun ChatDetailScreen(
     repo: OneRepository,
     member: MemberInfo,
     conversation: ConversationView,
+    activeForeground: Boolean = true,
     onClose: () -> Unit,
     setBusy: (Boolean) -> Unit,
     showMessage: (String) -> Unit,
@@ -536,8 +542,8 @@ fun ChatDetailScreen(
     var previewing by remember(conversation.id) { mutableStateOf<PendingImage?>(null) }
     /** 已经取到的图片，按消息 id 存：点开大图不用再取一遍 */
     val images = remember(conversation.id) { mutableStateMapOf<Long, ImageBitmap>() }
-    /** 还没发出去的那几条（见 Outgoing）：按会话存在 outbox 里，这个页面关了再回来它们还在 */
-    val sending = remember(conversation.id) { outbox.getOrPut(conversation.id) { mutableStateListOf() } }
+    /** 还没发出去的那几条（见 Outgoing）：按账号 + 会话存在 outbox 里 */
+    val sending = remember(member.id, conversation.id) { outbox.getOrPut(member.id to conversation.id) { mutableStateListOf() } }
     /** 一条一条发：排在前面的发完了才轮到下一条，服务端落下的顺序和列表里的一样 */
     val sendGate = remember(conversation.id) { Mutex() }
     /** 左边的按钮是语音还是键盘：语音的时候输入框换成「按住 说话」 */
@@ -566,8 +572,6 @@ fun ChatDetailScreen(
     val keyboard = LocalSoftwareKeyboardController.current
     val clipboard = LocalClipboardManager.current
 
-    val inForeground by PushEvents.inForeground.collectAsState()
-
     /** 从服务端取回来的消息里，去掉自己删掉的：一条条删的那些（见 deleteMessage），和整个会话删掉时清掉的那一批 */
     fun List<MessageView>.visible(): List<MessageView> =
         if (hidden.isEmpty() && clearedUpto <= 0L) this else filterNot { it.id in hidden || it.id <= clearedUpto }
@@ -584,14 +588,18 @@ fun ChatDetailScreen(
             hidden = repo.hiddenMessages(member.id, conversation.id)
             clearedUpto = repo.clearedUpto(member.id, conversation.id)
         }
+        // 先更新服务端游标（含已隐藏/清空的消息），避免空展示结果导致每次轮询都重复拉取旧消息
+        val maxFresh = fresh.maxOfOrNull { it.id }
+        if (maxFresh != null && maxFresh > lastId) {
+            lastId = maxFresh
+        }
         val shown = fresh.visible()
-        // 增量没有新的就什么都不动；全量以服务端为准，一条都不剩（到期清理过了）也照样清空
-        if (!full && shown.isEmpty()) return
-        messages = if (full) shown else (messages + shown).distinctBy { it.id }
-        // lastId 记服务端最后一条的 id，自己删掉不显示的也算：不然每次轮询都会把它再取回来
-        lastId = fresh.lastOrNull()?.id ?: lastId
-        // 读到哪条就记到哪条：对方发来的新消息看过之后，列表上的未读角标随之消掉
-        if (lastId > readId) {
+        // 增量没有新可见消息就只推进已读游标不重排列表；全量以服务端为准
+        if (full || shown.isNotEmpty()) {
+            messages = if (full) shown else (messages + shown).distinctBy { it.id }.sortedBy { it.id }
+        }
+        // 仅在前台未锁屏时推进已读，避免锁屏后在后台误标已读
+        if (activeForeground && lastId > readId) {
             readId = lastId
             repo.markRead(conversation.id, lastId)
         }
@@ -624,14 +632,13 @@ fun ChatDetailScreen(
         } catch (_: SessionExpiredException) {
             onSessionExpired()
         } catch (e: Exception) {
-            AppLog.d("chat", "poll-fail ${e::class.simpleName}: ${e.message}")
+            AppLog.d("chat", "poll-fail ${e::class.simpleName}")
         }
     }
 
-    // 只在前台拉（回到前台时先全量对一遍）：在后台也拉的话，新消息会被当成「看过了」标掉已读，
-    // 人其实没看到，角标却没了
-    LaunchedEffect(conversation.id, inForeground) {
-        if (!inForeground) return@LaunchedEffect
+    // 只在前台且未锁屏时拉（回到前台时先全量对一遍）
+    LaunchedEffect(conversation.id, activeForeground) {
+        if (!activeForeground) return@LaunchedEffect
         loadOr(onSessionExpired, showMessage, "chat-detail") { poll(full = true) }
         while (true) {
             delay(3000)
@@ -639,13 +646,13 @@ fun ChatDetailScreen(
         }
     }
 
-    // 告诉长连接服务「这个会话正开着」：它收到这个会话的通知时不弹系统通知，改由这里马上拉新消息。
-    // App 在后台时这个会话不算「开着看」，通知照常弹
+    // 告诉长连接服务「这个会话正开着」：它收到这个会话的通知时不弹系统通知，改由这里马上拉新消息
+    val isActiveForeground by rememberUpdatedState(activeForeground)
     LaunchedEffect(conversation.id) {
         PushEvents.visibleConversation.value = conversation.id
         try {
             PushEvents.notices.collect { notice ->
-                if (notice.conversationId?.toLongOrNull() == conversation.id && inForeground) pollQuietly()
+                if (notice.conversationId?.toLongOrNull() == conversation.id && isActiveForeground) pollQuietly()
             }
         } finally {
             // 只清掉自己设的那个：中间可能已经被别的会话页面换掉了
@@ -770,23 +777,19 @@ fun ChatDetailScreen(
                 onSessionExpired()
                 return@withLock
             } catch (e: Exception) {
-                AppLog.d("chat", "send-fail ${e::class.simpleName}: ${e.message}")
+                AppLog.d("chat", "send-fail ${e::class.simpleName}")
                 out.failed = true
                 return@withLock
             }
             // 发出去了：本地这条换成服务端那一条。气泡原地不动，只是转圈没了
             sending.remove(out)
-            // 老服务端的返回里不带发送时间：先用本地记的那一个顶上（不然不显示时间、日期分隔线也排不进去）
             val arrived = if (sent.createdAt == null) sent.copy(createdAt = out.view.createdAt) else sent
-            messages = (messages + arrived).distinctBy { it.id }
+            messages = (messages + arrived).distinctBy { it.id }.sortedBy { it.id }
             repo.cacheSentMessage(member.id, conversation.id, arrived)
-            if (arrived.id > lastId) {
-                lastId = arrived.id
-                readId = lastId
-                repo.markRead(conversation.id, lastId)
-            }
-            // 缩略图本地已经有了：直接给服务端那一条用，不然它会再去服务端取一遍、闪一下转圈
+            // 不直接把 lastId/readId 跳到 arrived.id：防止发消息瞬间对方刚发来的较小 id 消息被增量轮询跳过或误标已读；
+            // 改由增量轮询从旧 lastId 顺次补齐并推进已读游标
             out.pending.value?.preview?.let { images[arrived.id] = it }
+            scope.launch { pollQuietly() }
         }
     }
 
@@ -923,10 +926,11 @@ fun ChatDetailScreen(
         }
     }
 
-    /** 点一条语音：没在放就放，正在放就停；同一时间只放一条 */
+    /** 点一条语音：没在放就放，正在放或正在下载就停；同一时间只放一条 */
     fun togglePlay(msg: MessageView) {
         if (playingId == msg.id) {
             player.stop()
+            playingId = 0L
             return
         }
         player.stop()
@@ -943,7 +947,7 @@ fun ChatDetailScreen(
                 onSessionExpired()
             } catch (e: Exception) {
                 playingId = 0L
-                AppLog.d("chat", "voice-fail ${e::class.simpleName}: ${e.message}")
+                AppLog.d("chat", "voice-fail ${e::class.simpleName}")
                 showMessage("语音播放失败")
             }
         }
@@ -1185,7 +1189,7 @@ fun ChatDetailScreen(
             ) {
                 Column(Modifier.weight(1f)) {
                     Text(
-                        "引用 ${q.quoteName ?: conversation.peerName}",
+                        "引用 ${if (q.mine) member.displayName else conversation.peerName}",
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.primary,
                     )
@@ -1438,7 +1442,7 @@ private fun PhotoConfirm(
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            TextButton(onClick = onRetake, enabled = !broken) {
+            TextButton(onClick = onRetake) {
                 Text("重拍", color = Color.White, style = MaterialTheme.typography.bodyLarge)
             }
             Button(onClick = onSend, enabled = photo != null, shape = RoundedCornerShape(22.dp)) {
@@ -1467,7 +1471,7 @@ private fun ChatImageViewer(
             onSessionExpired()
         } catch (e: Exception) {
             // 取不到原图就不出「保存」那一栏，看图不受影响
-            AppLog.d("chat", "image-bytes-fail ${e::class.simpleName}: ${e.message}")
+            AppLog.d("chat", "image-bytes-fail ${e::class.simpleName}")
         }
     }
     bitmap?.let { FullScreenImage(it, bytes, "ONE_chat_${photo.id}_${fileStamp()}.jpg", onDismiss) }
@@ -1851,8 +1855,11 @@ private fun ChatImage(
     val w = message.imageW ?: if (local) bitmap?.width else null
     val h = message.imageH ?: if (local) bitmap?.height else null
     val ratio = if (w != null && h != null && w > 0 && h > 0) w.toFloat() / h else 1f
-    val width = if (ratio >= 1f) maxW else maxOf(maxW, maxH * ratio)
-    val height = if (ratio >= 1f) maxOf(maxW, maxH / ratio) else maxH
+    val (width, height) = if (ratio >= 1f) {
+        maxW to (maxW / ratio).coerceIn(80.dp, maxH)
+    } else {
+        (maxH * ratio).coerceIn(80.dp, maxW) to maxH
+    }
     var failed by remember(message.id) { mutableStateOf(false) }
 
     LaunchedEffect(message.id) {
@@ -1865,7 +1872,7 @@ private fun ChatImage(
         } catch (_: SessionExpiredException) {
             onSessionExpired()
         } catch (e: Exception) {
-            AppLog.d("chat", "image-fail ${e::class.simpleName}: ${e.message}")
+            AppLog.d("chat", "image-fail ${e::class.simpleName}")
             failed = true
         }
     }

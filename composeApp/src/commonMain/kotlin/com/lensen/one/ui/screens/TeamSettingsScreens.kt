@@ -156,7 +156,7 @@ fun UsersScreen(
     )
 
     LaunchedEffect(reload) {
-        loadOr({ onLogout() }, showMessage, "users") { members = repo.members() }
+        loadOr(onSessionExpired, showMessage, "users") { members = repo.members() }
     }
 
     /** 关键词为空时即全员；用户名、昵称、用户 ID 都能搜 */
@@ -587,7 +587,7 @@ fun AssignmentsScreen(
     val scope = rememberCoroutineScope()
 
     LaunchedEffect(reload) {
-        loadOr({ onLogout() }, showMessage, "assignments") {
+        loadOr(onSessionExpired, showMessage, "assignments") {
             members = repo.members()
             assignments = repo.assignments().filter { it.adminId != null }.associate { it.memberId to it.adminId!! }
         }
@@ -711,7 +711,7 @@ fun AssignmentsScreen(
     }
 }
 
-/** 账目保留期：超过保留期、而且结算和还款都完成的账单会被自动清理 */
+/** 账目保留期：除了未结清和待审核的未完成态，超过保留期的已完结记录（已结清账单、已结清报销单、已驳回记录）会被自动清理 */
 @Composable
 fun RetentionScreen(
     repo: OneRepository,
@@ -729,7 +729,7 @@ fun RetentionScreen(
     val scope = rememberCoroutineScope()
 
     LaunchedEffect(Unit) {
-        loadOr({ onLogout() }, showMessage, "retention") { retention = repo.retention() }
+        loadOr(onSessionExpired, showMessage, "retention") { retention = repo.retention() }
     }
 
     SettingPage("账目保留期", onClose) {
@@ -755,11 +755,11 @@ fun RetentionScreen(
                 }
             }
             Spacer(Modifier.height(10.dp))
-            SettingHint("超过保留期的账单会被自动清理。结算和还款都完成的账单才会被清理，只要有一个没完成就不受影响。")
+            SettingHint("超过保留期且已完结的记录会被自动清理（已结算且已还款的账单、已结算的报销单、已驳回的记录）。未结清或待审核的记录不会被清理。")
         }
     }
 
-    // 会删账的开关（只删结算和还款都完成的旧账），改之前确认，并说明会影响几笔
+    // 会删记录的开关（只删超期已完结记录），改之前确认，并说明会影响几笔
     retentionTarget?.let { months ->
         val current = retention?.months ?: months
         val shrinking = current > months
@@ -770,9 +770,9 @@ fun RetentionScreen(
                 Column {
                     Text(
                         when {
-                            !shrinking -> "保留期变长，不会额外清理账单。以后超过 $months 个月、结算和还款都完成的账单会被自动清理。"
-                            retentionAffected > 0 -> "按现在的数据，超过 $months 个月、结算和还款都完成的账单有 ${retentionAffected} 笔，确认后会在自动清理时删除，无法恢复。还有没结算或没还款的账单不会被清理。"
-                            else -> "按现在的数据，目前没有超过 $months 个月、结算和还款都完成的账单，不会有账单被清理。还有没结算或没还款的账单不会被清理。"
+                            !shrinking -> "保留期变长，不会额外清理记录。以后超过 $months 个月且已完结的记录（已结清账单、已结清报销单、已驳回记录）会被自动清理。"
+                            retentionAffected > 0 -> "按现在的数据，超过 $months 个月且已完结的记录有 ${retentionAffected} 笔，确认后会在自动清理时删除，无法恢复。未结清或待审核的记录不会被清理。"
+                            else -> "按现在的数据，目前没有超过 $months 个月且已完结的记录，不会有记录被清理。未结清或待审核的记录不会被清理。"
                         },
                     )
                     FieldError(retentionError)

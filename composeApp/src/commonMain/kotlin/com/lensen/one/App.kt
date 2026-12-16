@@ -43,6 +43,7 @@ import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
@@ -59,6 +60,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import com.lensen.one.data.ApiClient
 import com.lensen.one.data.ApkInstaller
 import com.lensen.one.data.AppUpdateInfo
@@ -101,6 +104,7 @@ import com.lensen.one.ui.screens.CalendarScreen
 import com.lensen.one.ui.screens.ChatDetailScreen
 import com.lensen.one.ui.screens.DisplaySettingsScreen
 import com.lensen.one.ui.screens.ChatListScreen
+import com.lensen.one.ui.screens.clearChatOutbox
 import com.lensen.one.ui.screens.FeedbackScreen
 import com.lensen.one.ui.screens.IdProtectionScreen
 import com.lensen.one.ui.screens.LoginScreen
@@ -141,6 +145,8 @@ fun App() {
     LaunchedEffect(darkMode) { applySystemBarsTheme(darkMode) }
     OneTheme(darkTheme = darkMode, fontScale = fontScale) {
         val api = remember { ApiClient(tokenStore) }
+        DisposableEffect(api) { onDispose { api.close() } }
+        val appScope = rememberCoroutineScope()
         // 数据仓库：真界面、假界面各建一个，两边各有各的缓存，不串
         var repo by remember { mutableStateOf(OneRepository(api)) }
         var member by remember { mutableStateOf<MemberInfo?>(null) }
@@ -151,9 +157,9 @@ fun App() {
         val decoy = AppLock.decoy
 
         // ---------- 应用锁 ----------
-        /** 有登录着的账号，应用锁才有意义：一个账号都没登录的时候直接是登录页，不出锁屏、也不弹指纹（和别的 App 一样） */
-        fun hasAccount() = tokenStore.read() != null
-        /** 锁屏开着：设过解锁密码、并且有登录着的账号，每次冷启动都从这里开始 */
+        /** 本机只要存有任意已登录账号，应用锁就必须生效（防止退出当前号后通过多账号列表绕过锁屏） */
+        fun hasAccount() = tokenStore.accounts().isNotEmpty()
+        /** 锁屏开着：设过解锁密码、并且本机存有已登录账号，每次冷启动都从这里开始 */
         var locked by remember { mutableStateOf(tokenStore.readLockPin() != null && hasAccount()) }
         /** 还没设过解锁密码：登录进来之后必须先设（关不掉的覆盖页）。没登录之前不提这件事 */
         var needSetup by remember { mutableStateOf(tokenStore.readLockPin() == null) }
@@ -161,10 +167,7 @@ fun App() {
         var loginNotice by remember { mutableStateOf<String?>(null) }
         /** 登录页的用户名先填好是谁：登录过期后重新登录，只要再输密码 */
         var prefillUsername by remember { mutableStateOf<String?>(null) }
-        /** 忘记密码的确认框 */
-        var confirmForgot by remember { mutableStateOf(false) }
-        /** 这次启动以后解锁过没有。没解锁过之前真实界面根本不组成（不加载）；
-         *  解锁过之后再锁上只是盖一层锁屏，底下填了一半的表单、选好的图片都还在 */
+        /** 这次启动以后解锁过没有。没解锁过之前真实界面根本不组成（也不连网） */
         var everUnlocked by remember { mutableStateOf(false) }
         // 退到后台时盖在界面上的遮罩（多任务列表的缩略图不露出真实内容）
         val covered by LockEvents.covered.collectAsState()
@@ -182,11 +185,11 @@ fun App() {
                 booting = true
                 if (toDecoy) {
                     AppLock.decoy = true
-                    // 推送照常连着：没锁屏的时候假界面里也照样收通知（路数不变，见下面「推送走哪条路」那段）
-                    // （配戏的是假数据里一条永远「刚刚」发来的消息，见 DecoyBackend）
                 } else {
-                    AppLock.decoy = false
-                    DecoyBackend.leave()
+                    appScope.launch {
+                        DecoyBackend.leave()
+                        AppLock.decoy = false
+                    }
                 }
             }
             everUnlocked = true
@@ -195,40 +198,92 @@ fun App() {
         }
 
         fun logout() {
-            // 只去掉当前这个账号；登录过的别的账号还在，登录页上能直接切过去（多账号）
+            // 退出登录前尽力通知服务端吊销当前 refreshToken 并断开推送连接
+            val dying = tokenStore.read()
             tokenStore.clear()
             repo.clearCache()
+            clearChatOutbox()
             PushManager.onLoggedOut()
             member = null
             loginNotice = null
-            // 服务器地址回到默认的：登录页按它来登录新的账号
+            prefillUsername = null
             repo.setBaseUrl(DEFAULT_BASE_URL)
+            if (dying != null) {
+                appScope.launch { quiet { api.logoutSession(dying) } }
+            }
+        }
+
+        /** 会话被服务端拒绝过期：ApiClient 已仅移除该过期账号，这里切回登录页并预填用户名与提示 */
+        fun handleSessionExpired() {
+            val expiredUser = member?.username.orEmpty()
+            repo.clearCache()
+            clearChatOutbox()
+            PushManager.onLoggedOut()
+            member = null
+            prefillUsername = expiredUser.ifEmpty { null }
+            loginNotice = if (expiredUser.isEmpty()) "登录已过期，请重新登录" else "「$expiredUser」的登录已过期，重新输入密码就能登回来"
+            repo.setBaseUrl(DEFAULT_BASE_URL)
+        }
+
+        /** 忘记应用锁密码：吊销并清空本机全部已保存账号（防止残留其他账号被免密切换） */
+        fun forgotPinReset() {
+            val allSessions = tokenStore.accounts().map { it.session }
+            appScope.launch {
+                if (AppLock.decoy) {
+                    DecoyBackend.leave()
+                    AppLock.decoy = false
+                }
+                tokenStore.clearAll()
+                repo.clearCache()
+                clearChatOutbox()
+                PushManager.onLoggedOut()
+                tokenStore.writeLockPin(null)
+                tokenStore.writeDecoyPin(null)
+                tokenStore.writeBioUnlock(false)
+                tokenStore.writeLockFailures(0)
+                tokenStore.writeLockUntilEpochMs(0L)
+                member = null
+                loginNotice = null
+                prefillUsername = null
+                repo.setBaseUrl(DEFAULT_BASE_URL)
+                offline = false
+                everUnlocked = false
+                locked = false
+                LockEvents.uncover()
+                needSetup = true
+                allSessions.forEach { s -> quiet { api.logoutSession(s) } }
+            }
         }
 
         /** 切到另一个登录过的账号：当前账号原样留着，界面整个换成那个账号的 */
         fun switchAccount(key: String) {
             val target = tokenStore.switchAccount(key) ?: return
             repo.clearCache()
+            clearChatOutbox()
             member = null
-            // 下面的启动流程会用新账号的令牌重新拿「我是谁」；推送先按这个账号上一次存的资料换过去（服务发现账号变了会自己重连）
-            PushManager.onLoggedIn(target.member?.id, target.member?.pushSse, target.member?.emasPush)
+            PushManager.onLoggedIn(target.member?.id, target.member?.pushAlias, target.member?.pushSse, target.member?.emasPush)
             bootTick++
         }
 
-        // ---------- 启动：真界面拿会话换「我是谁」；假界面不连服务器 ----------
-        LaunchedEffect(bootTick, decoy) {
+        // ---------- 启动：未解锁前不发起真实网络请求；真界面拿会话换「我是谁」；假界面不连服务器 ----------
+        val coldLocked = locked && !everUnlocked
+        LaunchedEffect(bootTick, decoy, coldLocked) {
+            if (coldLocked) return@LaunchedEffect
             booting = true
             loginNotice = null
             prefillUsername = null
             try {
                 if (decoy) {
-                    // 假界面照着真实账号的样子显示（昵称、角色、聊天 ID），数据另生成
-                    DecoyBackend.enter(tokenStore, member)
-                    // 假聊天每次进来都是重新生成的一份（id 也一样）：上一次在里面删掉的聊天记录 / 消息不带进来
+                    // 冷启动直接进假界面时 member 尚未从服务端拉取，从本机已保存的账号资料取模板身份
+                    val template = member
+                        ?: tokenStore.currentAccountKey()?.let { tokenStore.account(it)?.member }
+                        ?: tokenStore.accounts().firstOrNull()?.member
+                    DecoyBackend.enter(tokenStore, template)
                     repo = OneRepository(api, decoy = true).also { it.forgetChatDeletions() }
                     member = DecoyBackend.me()
                     offline = false
                 } else {
+                    if (DecoyBackend.active) DecoyBackend.leave()
                     val stored = tokenStore.read()
                     if (stored == null) {
                         member = null
@@ -237,21 +292,17 @@ fun App() {
                         repo = OneRepository(api)
                         repo.setBaseUrl(stored.baseUrl)
                         tokenStore.touchAccount()
-                        // 这个账号登录名是什么先记下来：过期了的话回登录页把用户名填好
                         val key = tokenStore.currentAccountKey()
-                        val username = tokenStore.accounts().firstOrNull { it.key == key }?.username.orEmpty()
+                        val username = key?.let { tokenStore.account(it)?.username }.orEmpty()
                         try {
                             member = repo.me()
                             offline = false
                         } catch (_: SessionExpiredException) {
-                            // 续签被服务端拒绝：ApiClient 已经把这个账号从本机去掉了 → 登录页（别的账号还在），
-                            // 用户名填好，重新输一次密码就能登回来
                             member = null
                             offline = false
                             prefillUsername = username.ifEmpty { null }
                             loginNotice = if (username.isEmpty()) "登录已过期，请重新登录" else "「$username」的登录已过期，重新输入密码就能登回来"
                         } catch (_: Exception) {
-                            // 只是网络不可用：会话保留，提示重试
                             offline = tokenStore.read() != null
                         }
                     }
@@ -263,23 +314,18 @@ fun App() {
 
         // 账号的资料记到本机上（多账号的列表上要显示昵称、用户 ID）；
         // 当前账号正常了，顺便替别的登录过的账号把续签令牌续一下，不然 7 天不用会过期
-        LaunchedEffect(member, decoy) {
+        LaunchedEffect(member, decoy, locked) {
             val me = member ?: return@LaunchedEffect
-            if (decoy) return@LaunchedEffect
+            if (decoy || locked) return@LaunchedEffect
             tokenStore.updateAccount(me)
             quiet { api.keepOtherAccountsAlive() }
         }
 
         // ---------- 推送走哪条路：跟着这个账号的设置和「我是谁」走 ----------
-        // 登录、切换账号、在「通知与推送」里拨了开关，都会走到这里重新定（安卓那边按它决定连阿里云还是连长连接）。
-        // 假界面里的「我是谁」是假 id，不能拿去绑账号：假界面里不动，保持进来之前那条路
-        // （假「我」照真实账号抄了推送的设置，所以不动的结果和真的走一遍是一样的）
-        // 「我是谁」还没取回来（刚启动）时几个值都传 null：让安卓那边按本机存着的账号资料定。
-        // 别在这时把「服务器没开阿里云」当成明确值传下去，不然每次冷启动都会先连一下长连接再换过去
-        LaunchedEffect(member?.id, member?.pushSse, member?.emasPush) {
+        LaunchedEffect(member?.id, member?.pushAlias, member?.pushSse, member?.emasPush, decoy) {
             if (decoy) return@LaunchedEffect
             val me = member
-            PushManager.onLoggedIn(me?.id, me?.pushSse, me?.emasPush)
+            PushManager.onLoggedIn(me?.id, me?.pushAlias, me?.pushSse, me?.emasPush)
         }
         // 「我」页「通知与推送」那一行上的一句：现在走的是哪条路
         val pushPath by PushManager.path.collectAsState()
@@ -315,6 +361,13 @@ fun App() {
 
         // ---------- 有新版本：打开 App 进了真实界面就查一次，有就提醒 ----------
         var updatePrompt by remember { mutableStateOf<AppUpdateInfo?>(null) }
+        // 锁屏时收起公告与更新弹窗，避免弹窗浮在锁屏之上
+        LaunchedEffect(locked) {
+            if (locked) {
+                notes = null
+                updatePrompt = null
+            }
+        }
         LaunchedEffect(locked, needSetup, decoy, booting, offline) {
             // 锁屏、首次设置、假界面里都不查不弹；还没启动完、没联网也先不查（重试连上之后会再走到这里）
             if (locked || needSetup || decoy || booting || offline) return@LaunchedEffect
@@ -332,18 +385,19 @@ fun App() {
                 LockScreen(
                     store = tokenStore,
                     onUnlocked = { unlock(it) },
-                    onForgot = { confirmForgot = true },
+                    onForgot = { forgotPinReset() },
                 )
             } else {
                 key(if (decoy) "decoy" else "real") {
                     when {
                         booting -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { CircularProgressIndicator() }
-                        // 按账号 id 重建：切到别的账号（或者添加了一个）之后，页签、开着的页面都要是新账号从头开始
-                        member != null -> key(member!!.id) { MainScreen(
+                        // 按 accountKey + member.id 重建：切到别的账号（包括跨服务器同 id）之后从头开始
+                        member != null -> key(tokenStore.currentAccountKey(), member!!.id) { MainScreen(
                             repo = repo,
                             member = member!!,
                             lockStore = tokenStore,
                             decoy = decoy,
+                            locked = locked,
                             pushLabel = pushLabel,
                             themeMode = themeMode,
                             onThemeChanged = { mode ->
@@ -364,12 +418,17 @@ fun App() {
                             onLogout = {
                                 if (decoy) locked = true else logout()
                             },
+                            onSessionExpired = {
+                                if (decoy) locked = true else handleSessionExpired()
+                            },
                             onMemberUpdated = { member = it },
                             onSwitchAccount = { switchAccount(it) },
-                            // 添加账号成功：整个界面换成新登录的这个账号
+                            // 添加账号成功：清理旧账号缓存后整个界面换成新登录的这个账号
                             onAccountLoggedIn = { m ->
+                                repo.clearCache()
+                                clearChatOutbox()
                                 member = m
-                                PushManager.onLoggedIn(m.id, m.pushSse, m.emasPush)
+                                PushManager.onLoggedIn(m.id, m.pushAlias, m.pushSse, m.emasPush)
                             },
                             updatePrompt = updatePrompt,
                             onUpdateLater = { updatePrompt = null },
@@ -401,8 +460,10 @@ fun App() {
                             notice = loginNotice,
                             prefillUsername = prefillUsername,
                             onLoggedIn = {
+                                repo.clearCache()
+                                clearChatOutbox()
                                 member = it
-                                PushManager.onLoggedIn(it.id, it.pushSse, it.emasPush)
+                                PushManager.onLoggedIn(it.id, it.pushAlias, it.pushSse, it.emasPush)
                             },
                             onSwitch = { switchAccount(it.key) },
                         )
@@ -410,13 +471,24 @@ fun App() {
                 }
             }
 
-            // 解锁过之后再锁上（退到后台太久回来）：锁屏盖在原界面上面，底下的内容不动
+            // 解锁过之后再锁上（退到后台太久回来）：
+            // 底层盖实底遮罩 + 顶层用独立全屏 Dialog 渲染锁屏，确保压住 MainScreen 中任意已打开的 AlertDialog / FullScreenImage 窗口
             if (locked && everUnlocked) {
-                LockScreen(
-                    store = tokenStore,
-                    onUnlocked = { unlock(it) },
-                    onForgot = { confirmForgot = true },
-                )
+                Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background))
+                Dialog(
+                    onDismissRequest = {},
+                    properties = DialogProperties(
+                        dismissOnBackPress = false,
+                        dismissOnClickOutside = false,
+                        usePlatformDefaultWidth = false,
+                    ),
+                ) {
+                    LockScreen(
+                        store = tokenStore,
+                        onUnlocked = { unlock(it) },
+                        onForgot = { forgotPinReset() },
+                    )
+                }
             }
 
             // 刚退到后台（还没决定回来要不要锁）时的遮罩
@@ -424,8 +496,8 @@ fun App() {
                 Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background))
             }
 
-            // 第一次登录进来（还没设过解锁密码）：必须先设一个。没登录的时候不提这件事
-            if (needSetup && member != null && !decoy) {
+            // 第一次登录进来（还没设过解锁密码）：必须先设一个。锁屏激活时不覆盖锁屏
+            if (needSetup && member != null && !decoy && !locked) {
                 LockSetup(store = tokenStore, onDone = {
                     needSetup = false
                     locked = false
@@ -433,69 +505,44 @@ fun App() {
                 })
             }
 
-            if (confirmForgot) {
-                AlertDialog(
-                    onDismissRequest = { confirmForgot = false },
-                    title = { Text("忘记密码？") },
-                    text = { Text("将退出登录并清除解锁密码，重新登录后需要重新设置。账号里的数据不受影响。") },
-                    confirmButton = {
-                        TextButton(onClick = {
-                            confirmForgot = false
-                            if (decoy) {
-                                AppLock.decoy = false
-                                DecoyBackend.leave()
-                            }
-                            logout()
-                            tokenStore.writeLockPin(null)
-                            tokenStore.writeDecoyPin(null)
-                            tokenStore.writeBioUnlock(false)
-                            offline = false
-                            everUnlocked = false
-                            locked = false
-                            LockEvents.uncover()
-                            needSetup = true
-                        }) { Text("退出并重置") }
-                    },
-                    dismissButton = { TextButton(onClick = { confirmForgot = false }) { Text("取消") } },
-                )
-            }
-
-            notes?.let { mine ->
-                AlertDialog(
-                    onDismissRequest = { notes = null },
-                    title = { Text("更新内容 · v${AppMeta.VERSION_NAME}") },
-                    text = {
-                        Column(Modifier.verticalScroll(rememberScrollState())) {
-                            // 通用内容在前
-                            mine.common.forEach { line ->
-                                Text("• $line", style = MaterialTheme.typography.bodyMedium)
-                                Spacer(Modifier.height(6.dp))
-                            }
-                            // 只属于管理员的放在下面，单独一段（只有管理员登录的时候才看得到）
-                            if (mine.adminExtra.isNotEmpty()) {
-                                if (mine.common.isNotEmpty()) {
-                                    Spacer(Modifier.height(6.dp))
-                                    Box(
-                                        Modifier.fillMaxWidth().height(1.dp)
-                                            .background(MaterialTheme.colorScheme.outlineVariant)
-                                    )
-                                    Spacer(Modifier.height(12.dp))
-                                }
-                                Text(
-                                    "管理员",
-                                    style = MaterialTheme.typography.labelLarge,
-                                    color = MaterialTheme.colorScheme.primary,
-                                )
-                                Spacer(Modifier.height(6.dp))
-                                mine.adminExtra.forEach { line ->
+            if (!locked) {
+                notes?.let { mine ->
+                    AlertDialog(
+                        onDismissRequest = { notes = null },
+                        title = { Text("更新内容 · v${AppMeta.VERSION_NAME}") },
+                        text = {
+                            Column(Modifier.verticalScroll(rememberScrollState())) {
+                                // 通用内容在前
+                                mine.common.forEach { line ->
                                     Text("• $line", style = MaterialTheme.typography.bodyMedium)
                                     Spacer(Modifier.height(6.dp))
                                 }
+                                // 只属于管理员的放在下面，单独一段（只有管理员登录的时候才看得到）
+                                if (mine.adminExtra.isNotEmpty()) {
+                                    if (mine.common.isNotEmpty()) {
+                                        Spacer(Modifier.height(6.dp))
+                                        Box(
+                                            Modifier.fillMaxWidth().height(1.dp)
+                                                .background(MaterialTheme.colorScheme.outlineVariant)
+                                        )
+                                        Spacer(Modifier.height(12.dp))
+                                    }
+                                    Text(
+                                        "管理员",
+                                        style = MaterialTheme.typography.labelLarge,
+                                        color = MaterialTheme.colorScheme.primary,
+                                    )
+                                    Spacer(Modifier.height(6.dp))
+                                    mine.adminExtra.forEach { line ->
+                                        Text("• $line", style = MaterialTheme.typography.bodyMedium)
+                                        Spacer(Modifier.height(6.dp))
+                                    }
+                                }
                             }
-                        }
-                    },
-                    confirmButton = { TextButton(onClick = { notes = null }) { Text("知道了") } },
-                )
+                        },
+                        confirmButton = { TextButton(onClick = { notes = null }) { Text("知道了") } },
+                    )
+                }
             }
         }
     }
@@ -554,6 +601,8 @@ private fun MainScreen(
     lockStore: TokenStore,
     /** 现在是不是阴阳（假）界面 */
     decoy: Boolean,
+    /** 当前是否处于锁屏状态：锁屏期间暂停后台轮询与通知跳转 */
+    locked: Boolean,
     /** 消息通知现在走哪条路的一句（「阿里云推送」/「内置推送」），写在「我」页「通知与推送」那一行上；null = 不写 */
     pushLabel: String?,
     themeMode: String,
@@ -564,6 +613,7 @@ private fun MainScreen(
     chatFontScale: Float?,
     onChatFontScaleChanged: (Float?) -> Unit,
     onLogout: () -> Unit,
+    onSessionExpired: () -> Unit,
     onMemberUpdated: (MemberInfo) -> Unit,
     /** 切到另一个登录过的账号（多账号）：key 见 SavedAccount.key */
     onSwitchAccount: (String) -> Unit,
@@ -601,7 +651,8 @@ private fun MainScreen(
         overlay = Overlay.RecordDetail(id, entry)
     }
     var refreshTick by remember { mutableIntStateOf(0) }
-    var busy by remember { mutableStateOf(false) }
+    var busyCount by remember { mutableIntStateOf(0) }
+    val setBusy: (Boolean) -> Unit = { on -> busyCount = if (on) busyCount + 1 else (busyCount - 1).coerceAtLeast(0) }
     val snackbar = remember { SnackbarHostState() }
     val scope = rememberCoroutineScope()
 
@@ -609,22 +660,17 @@ private fun MainScreen(
 
     /**
      * 两种视图（见 CalendarMode）只管两件事：日历上显示什么、总览看什么。
-     * - 账目视图：日历上是账单，账目总览
-     * - 报销视图：日历上是报销单，报销总览
-     * 底部操作条（费用报销 / 记一笔）和审核页不跟着视图走：有账目视图的人两种都提得了，审核页里账单、报销单放在一起。
-     * 谁能用账目视图：管理员都可以；成员默认只有报销视图，要管理员在用户管理里给 TA 打开过账目视图
-     * （member.simpleView，字段名沿用「简洁视图」；管理员改完服务端会推个信号，这里重新取「我是谁」，马上生效）。
-     * 有账目视图的人能在两种视图之间来回切，停在哪一种记在这台设备上，下次打开还是它；
-     * 只有报销视图的成员没有这个按钮。成员就算有账目视图，看得到的也只有和自己相关的账单，全部账目只有管理员看得到
-     * 假界面固定是报销视图的样子、不给切（像只有报销视图的成员那样），数据另生成（见 DecoyBackend）
+     * 假界面固定为纯报销视图（即使真实账号是管理员也不暴露账目入口，避免点击账目触发 403）。
      */
-    val hasBillView = isAdmin || !member.simpleView
+    val hasBillView = !decoy && (isAdmin || !member.simpleView)
     var expenseViewPref by remember { mutableStateOf(lockStore.readExpenseView()) }
-    val expenseView = !hasBillView || (expenseViewPref && !decoy)
+    val expenseView = decoy || !hasBillView || expenseViewPref
     /** 能在两种视图之间来回切的：有账目视图的账号。假界面里没有这个按钮 */
-    val canSwitchView = hasBillView && !decoy
+    val canSwitchView = !decoy && hasBillView
     val calendarMode = if (expenseView) CalendarMode.EXPENSES else CalendarMode.BILLS
     val tabs: List<MainTab> = MainTab.entries
+    val inForeground by PushEvents.inForeground.collectAsState()
+    val activeForeground = inForeground && !locked
 
     // 没看过的使用反馈（管理员才有红点：「我」页签上、使用反馈那一行上）。有人提了意见长连接会推信号，下面重新数
     var feedbackUnread by remember { mutableIntStateOf(0) }
@@ -689,12 +735,11 @@ private fun MainScreen(
     NotificationPermissionRequest()
 
     // 长连接推来通知（新消息、审核提醒、还款提醒、数据变动）：角标不用等下一个 30 秒。
-    // 假界面里：通知一来，那条「刚刚」发来的消息重新算没看过，列表上多一个没看的角标；
-    // 他在假界面里删掉过那条会话的话也放回来（那条消息的 id 没变，不放回来的话点通知进去是空的）
+    // 假界面里：仅在真正的系统通知到来时（过滤掉静默的 isRecordsSync 信号）才触发配戏未读，避免静默同步误刷周洁消息
     LaunchedEffect(member.id, decoy) {
-        PushEvents.notices.collect {
+        PushEvents.notices.collect { notice ->
             badgeTick++
-            if (decoy) {
+            if (decoy && !notice.isRecordsSync) {
                 DecoyBackend.onNotice()
                 repo.forgetChatDeletions()
             }
@@ -725,10 +770,12 @@ private fun MainScreen(
         }
     }
 
-    // 点了系统通知（App 没开时冷启动、或开着时回到前台）：切到「消息」并打开那个会话
+    // 点了系统通知（App 没开时冷启动、或开着时回到前台）：等锁屏解开后再切到「消息」并打开那个会话
+    val isLockedState by rememberUpdatedState(locked)
     LaunchedEffect(member.id) {
         PushEvents.openConversation.collect { id ->
             if (id == null) return@collect
+            if (isLockedState) snapshotFlow { isLockedState }.first { !it }
             PushEvents.openConversation.value = null
             tab = MainTab.CHAT
             // 正填着表单 / 看着别的详情时不打断他：只把页签切过去，等他自己关掉当前页
@@ -744,8 +791,9 @@ private fun MainScreen(
         }
     }
 
-    // 角标的后台刷新：不在对应页签时每 30 秒静默拉一次；页签内的页面加载完也会回报
-    LaunchedEffect(tab, badgeTick) {
+    // 角标的后台刷新：仅在前台且未锁屏时每 30 秒静默拉一次，退后台或锁屏暂停轮询
+    LaunchedEffect(tab, badgeTick, activeForeground) {
+        if (!activeForeground) return@LaunchedEffect
         while (true) {
             if (tab != MainTab.CHAT) {
                 quiet { repo.conversations(member.id).sumOf { it.unread } }?.let { unreadTotal = it }
@@ -796,19 +844,6 @@ private fun MainScreen(
     }
 
     Scaffold(
-        // 只看不去抢的手势：Initial 阶段就拿到「按下」，不消费，底下的控件照常收到。
-        // 用来结束 reviewHold——在「待审核」页上动一下，这一页上的就算看过了
-        modifier = Modifier.pointerInput(member.id) {
-            awaitEachGesture {
-                awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
-                if (reviewHold) {
-                    reviewHold = false
-                    if (tab == MainTab.REVIEW && reviewSubTab == 0) {
-                        markPendingSeen(pendingShown.maxOfOrNull { it.id } ?: 0L)
-                    }
-                }
-            }
-        },
         // 打开覆盖页时底栏一并收起：表单和详情是整屏的事，底栏既占高度，误触页签还会把填了一半的内容丢掉
         bottomBar = {
             // 账目详情在缩小收回的时候底栏就出来：底下的列表是完整的，详情像收回到列表里
@@ -852,9 +887,9 @@ private fun MainScreen(
                         repo = repo,
                         member = member,
                         refreshTick = refreshTick,
-                        setBusy = { busy = it },
+                        setBusy = setBusy,
                         showMessage = { showMessage(it) },
-                        onSessionExpired = onLogout,
+                        onSessionExpired = onSessionExpired,
                         onOpenConversation = { overlay = Overlay.Chat(it) },
                         onUnread = { unreadTotal = it },
                     )
@@ -862,9 +897,9 @@ private fun MainScreen(
                 MainTab.CALENDAR -> CalendarScreen(
                     repo = repo,
                     refreshTick = refreshTick,
-                    setBusy = { busy = it },
+                    setBusy = setBusy,
                     showMessage = { showMessage(it) },
-                    onSessionExpired = onLogout,
+                    onSessionExpired = onSessionExpired,
                     onAddBill = { overlay = Overlay.AddBill(it) },
                     isAdmin = isAdmin,
                     ownPersonId = member.personId,
@@ -884,34 +919,50 @@ private fun MainScreen(
                     onOpenRecord = { id, entry -> openRecord(id, entry) },
                     onChanged = { refreshTick++ },
                 )
-                MainTab.REVIEW -> ReviewScreen(
-                    repo = repo,
-                    member = member,
-                    refreshTick = refreshTick,
-                    setBusy = { busy = it },
-                    showMessage = { showMessage(it) },
-                    onSessionExpired = onLogout,
-                    onChanged = { refreshTick++ },
-                    // 审核页的卡片不是日历条目：默认看转账日条目
-                    onOpenRecord = { openRecord(it, BillEntry.TRANSFER) },
-                    // 底部操作条的「记一笔」（有账目视图的才有这个按钮）
-                    onAddBill = { overlay = Overlay.AddBill() },
-                    onBadge = { reviewBadge = it },
-                    pendingSeenId = reviewSeenId,
-                    // 管理员正看着待审核这一页：这一页上的交过来
-                    onPendingShown = { pending ->
-                        pendingShown = pending
-                        // App 在后台时刷出来的、刚回到前台还没动过的，不算看过：红点照出没看过的条数
-                        if (!PushEvents.inForeground.value || reviewHold) {
-                            reviewBadge = pending.count { it.id > reviewSeenId }
-                        } else {
-                            markPendingSeen(pending.maxOfOrNull { it.id } ?: 0L)
+                // 仅在审核页内容区捕获首次触摸以结束 reviewHold，点底部导航栏切走不吞未读红点
+                MainTab.REVIEW -> Box(
+                    Modifier.fillMaxSize().pointerInput(member.id) {
+                        awaitEachGesture {
+                            awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+                            if (reviewHold) {
+                                reviewHold = false
+                                if (reviewSubTab == 0) {
+                                    markPendingSeen(pendingShown.maxOfOrNull { it.id } ?: 0L)
+                                }
+                            }
                         }
                     },
-                    onTabShown = { reviewSubTab = it },
-                    // 底部操作条的「费用报销」
-                    onAddExpense = { overlay = Overlay.AddExpense() },
-                )
+                ) {
+                    ReviewScreen(
+                        repo = repo,
+                        member = member,
+                        hasBillView = hasBillView,
+                        refreshTick = refreshTick,
+                        setBusy = setBusy,
+                        showMessage = { showMessage(it) },
+                        onSessionExpired = onSessionExpired,
+                        onChanged = { refreshTick++ },
+                        // 审核页的卡片不是日历条目：默认看转账日条目
+                        onOpenRecord = { openRecord(it, BillEntry.TRANSFER) },
+                        // 底部操作条的「记一笔」（有账目视图的才有这个按钮）
+                        onAddBill = { overlay = Overlay.AddBill() },
+                        onBadge = { reviewBadge = it },
+                        pendingSeenId = reviewSeenId,
+                        // 管理员正看着待审核这一页：这一页上的交过来
+                        onPendingShown = { pending ->
+                            pendingShown = pending
+                            // App 在后台/锁屏时刷出来的、刚回到前台还没动过的，不算看过：红点照出没看过的条数
+                            if (!activeForeground || reviewHold) {
+                                reviewBadge = pending.count { it.id > reviewSeenId }
+                            } else {
+                                markPendingSeen(pending.maxOfOrNull { it.id } ?: 0L)
+                            }
+                        },
+                        onTabShown = { reviewSubTab = it },
+                        // 底部操作条的「费用报销」
+                        onAddExpense = { overlay = Overlay.AddExpense() },
+                    )
+                }
                 MainTab.ME -> MeScreen(
                     repo = repo,
                     member = member,
@@ -924,9 +975,9 @@ private fun MainScreen(
                     // 还没看过的反馈：使用反馈那一行上的红点；推送现在走哪条路：写在「通知与推送」那一行上
                     feedbackUnread = feedbackUnread,
                     pushLabel = pushLabel,
-                    setBusy = { busy = it },
+                    setBusy = setBusy,
                     showMessage = { showMessage(it) },
-                    onSessionExpired = onLogout,
+                    onSessionExpired = onSessionExpired,
                     onLogout = onLogout,
                     onMemberUpdated = onMemberUpdated,
                     onOpen = { overlay = Overlay.Me(it) },
@@ -957,10 +1008,11 @@ private fun MainScreen(
                             repo = repo,
                             member = member,
                             conversation = o.conversation,
+                            activeForeground = activeForeground,
                             onClose = { overlay = null },
-                            setBusy = { busy = it },
+                            setBusy = setBusy,
                             showMessage = { showMessage(it) },
-                            onSessionExpired = onLogout,
+                            onSessionExpired = onSessionExpired,
                             // 删过消息：底下的会话列表重新取一遍（最后一条的预览可能变了）
                             onChanged = { refreshTick++ },
                         )
@@ -975,9 +1027,9 @@ private fun MainScreen(
                         refreshTick++
                         showMessage(msg)
                     },
-                    setBusy = { busy = it },
+                    setBusy = setBusy,
                     showMessage = { showMessage(it) },
-                    onSessionExpired = onLogout,
+                    onSessionExpired = onSessionExpired,
                 )
                 is Overlay.AddBill -> AddBillScreen(
                     repo = repo,
@@ -989,9 +1041,9 @@ private fun MainScreen(
                         refreshTick++
                         showMessage(msg)
                     },
-                    setBusy = { busy = it },
+                    setBusy = setBusy,
                     showMessage = { showMessage(it) },
-                    onSessionExpired = onLogout,
+                    onSessionExpired = onSessionExpired,
                 )
                 // 「我」页上的小页面，一个页面只管一件事
                 is Overlay.Me -> when (o.page) {
@@ -1014,9 +1066,9 @@ private fun MainScreen(
                         // 页面里看到过的都算看过了：红点消掉
                         onSeen = { feedbackUnread = 0 },
                         onClose = closeMePage,
-                        setBusy = { busy = it },
+                        setBusy = setBusy,
                         showMessage = { showMessage(it) },
-                        onSessionExpired = onLogout,
+                        onSessionExpired = onSessionExpired,
                     )
                     MePage.LOCK -> SettingPage("应用锁", onClose = closeMePage) {
                         AppLockSettings(store = lockStore, decoy = decoy, showMessage = { showMessage(it) })
@@ -1041,18 +1093,18 @@ private fun MainScreen(
                     MePage.ID_PROTECTION -> IdProtectionScreen(
                         repo = repo,
                         onClose = closeMePage,
-                        setBusy = { busy = it },
+                        setBusy = setBusy,
                         showMessage = { showMessage(it) },
-                        onSessionExpired = onLogout,
+                        onSessionExpired = onSessionExpired,
                     )
                     // 通知与推送：内置推送的开关 + 通知 / 省电策略有问题时的提示。拨了开关，界面按服务器返回的「我是谁」换推送的路数
                     MePage.NOTIFY -> NotificationSettingsScreen(
                         member = member,
                         repo = repo,
                         decoy = decoy,
-                        setBusy = { busy = it },
+                        setBusy = setBusy,
                         showMessage = { showMessage(it) },
-                        onSessionExpired = onLogout,
+                        onSessionExpired = onSessionExpired,
                         onUpdated = onMemberUpdated,
                         onClose = closeMePage,
                     )
@@ -1060,26 +1112,26 @@ private fun MainScreen(
                         repo = repo,
                         me = member,
                         onClose = closeMePage,
-                        setBusy = { busy = it },
+                        setBusy = setBusy,
                         showMessage = { showMessage(it) },
-                        onSessionExpired = onLogout,
+                        onSessionExpired = onSessionExpired,
                         onLogout = onLogout,
                         canUseFingerprint = lockStore.readBioUnlock() && com.lensen.one.ui.biometricAvailable(),
                     )
                     MePage.ASSIGN -> AssignmentsScreen(
                         repo = repo,
                         onClose = closeMePage,
-                        setBusy = { busy = it },
+                        setBusy = setBusy,
                         showMessage = { showMessage(it) },
-                        onSessionExpired = onLogout,
+                        onSessionExpired = onSessionExpired,
                         onLogout = onLogout,
                     )
                     MePage.RETENTION -> RetentionScreen(
                         repo = repo,
                         onClose = closeMePage,
-                        setBusy = { busy = it },
+                        setBusy = setBusy,
                         showMessage = { showMessage(it) },
-                        onSessionExpired = onLogout,
+                        onSessionExpired = onSessionExpired,
                         onLogout = onLogout,
                     )
                 }
@@ -1089,13 +1141,14 @@ private fun MainScreen(
                     val visibility = remember { MutableTransitionState(false).apply { targetState = true } }
                     LaunchedEffect(detailClosing) {
                         if (!detailClosing) return@LaunchedEffect
-                        visibility.targetState = false
-                        // 等收回动画放完
-                        snapshotFlow { visibility.isIdle }.first { it }
-                        overlay = null
-                        // 收回完了把这个标记也放下：不放下的话，之后再打开「我」的小页面、记一笔这些整页的东西，
-                        // 底栏会以为详情还在收回而跟着露出来（底栏只在该露出的时候看这个标记）
-                        detailClosing = false
+                        try {
+                            visibility.targetState = false
+                            // 等收回动画放完
+                            snapshotFlow { visibility.isIdle }.first { it }
+                            overlay = null
+                        } finally {
+                            detailClosing = false
+                        }
                     }
                     // 动画放着的时候按返回不起作用，免得动画没放完就被拿掉
                     BackHandler(enabled = detailClosing) {}
@@ -1113,9 +1166,9 @@ private fun MainScreen(
                             entry = o.entry,
                             onClose = { detailClosing = true },
                             onChanged = { refreshTick++ },
-                            setBusy = { busy = it },
+                            setBusy = setBusy,
                             showMessage = { showMessage(it) },
-                            onSessionExpired = onLogout,
+                            onSessionExpired = onSessionExpired,
                             onSwitchEntry = { overlay = Overlay.RecordDetail(o.recordId, it) },
                         )
                     }
@@ -1123,27 +1176,29 @@ private fun MainScreen(
             }
 
             // 打开 App 时发现的新版本：这次打开只弹一次，点外面收起来下次打开还会弹；「不再弹出」记到本机，出了更新的版本才再弹
-            updatePrompt?.let { info ->
-                UpdateDialog(
-                    versionName = info.versionName,
-                    onLater = onUpdateLater,
-                    onIgnore = { onUpdateIgnored(info.versionCode) },
-                    // 不放「暂不更新」按钮：点窗口外面就收起来，下次打开还会弹
-                    laterLabel = null,
-                    onDownload = {
-                        onUpdateLater()
-                        scope.launch {
-                            safeCall(setBusy = { busy = it }, showMessage = { showMessage(it) }, onSessionExpired = onLogout) {
-                                val bytes = repo.downloadApk()
-                                ApkInstaller.install(bytes)
-                                showMessage("下载完成，请在系统弹窗中确认安装")
+            if (!locked) {
+                updatePrompt?.let { info ->
+                    UpdateDialog(
+                        versionName = info.versionName,
+                        onLater = onUpdateLater,
+                        onIgnore = { onUpdateIgnored(info.versionCode) },
+                        // 不放「暂不更新」按钮：点窗口外面就收起来，下次打开还会弹
+                        laterLabel = null,
+                        onDownload = {
+                            onUpdateLater()
+                            scope.launch {
+                                safeCall(setBusy = setBusy, showMessage = { showMessage(it) }, onSessionExpired = onSessionExpired) {
+                                    val bytes = repo.downloadApk()
+                                    ApkInstaller.install(bytes, info.sha256)
+                                    showMessage("下载完成，请在系统弹窗中确认安装")
+                                }
                             }
-                        }
-                    },
-                )
+                        },
+                    )
+                }
             }
 
-            LoadingOverlay(busy)
+            LoadingOverlay(busyCount > 0)
         }
     }
 }

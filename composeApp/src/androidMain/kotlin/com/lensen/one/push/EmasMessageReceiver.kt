@@ -38,7 +38,7 @@ class EmasMessageReceiver : MessageReceiver() {
             content = summary.orEmpty(),
             conversationId = extraMap?.get(EXTRA_CONVERSATION),
         )
-        AppLog.d("emas", "notice: ${notice.title} / ${notice.content} / conversation=${notice.conversationId} foreground=${MainActivity.foreground}")
+        AppLog.d("emas", "notice: conversation=${notice.conversationId} foreground=${MainActivity.foreground}")
         // 界面照常刷新（角标、正开着的聊天记录）。App 没开着的时候界面还没组起来，发了也没人收，不要紧
         PushEvents.notices.tryEmit(notice)
         // 系统通知由这里自己弹（SDK 那边不让它弹，见 showNotificationNow）。正开着这个会话的不用弹，页面自己会刷新
@@ -53,14 +53,15 @@ class EmasMessageReceiver : MessageReceiver() {
     override fun showNotificationNow(context: Context, map: Map<String, String>): Boolean = false
 
     override fun onNotificationOpened(context: Context, title: String?, summary: String?, extraMap: Map<String, String>?) {
-        val conversationId = extraMap?.get(EXTRA_CONVERSATION)?.toLongOrNull() ?: return
+        val conversationId = extraMap?.get(EXTRA_CONVERSATION)?.toLongOrNull()
         AppLog.d("emas", "notice opened, conversation=$conversationId")
-        // 主界面取走它：切到「消息」并打开这个会话（App 冷启动、或者已经开着都走这里）
-        PushEvents.openConversation.value = conversationId
-        // 自己把主页面拉到前台。SDK 的「打开应用」也会拉，这里是保险：冷启动时同样把会话 id 带进去
+        // 无论是否带会话 ID（包括审核提醒、还款提醒），都把主界面拉到前台；会话跳转交由 MainActivity.handleIntent 统一校验与消费
         val intent = Intent(context, MainActivity::class.java).apply {
             flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
-            putExtra(MainActivity.EXTRA_CONVERSATION_ID, conversationId)
+            putExtra(MainActivity.EXTRA_NONCE, MainActivity.intentNonce)
+            if (conversationId != null && conversationId > 0L) {
+                putExtra(MainActivity.EXTRA_CONVERSATION_ID, conversationId)
+            }
         }
         runCatching { context.startActivity(intent) }
     }

@@ -10,12 +10,18 @@ data class JwtProperties(
     var refreshTtlDays: Long = 7,
 )
 
+@ConfigurationProperties(prefix = "app.registration")
+data class RegistrationProperties(
+    /** 是否允许公网自助注册：生产默认关闭（由管理员在用户管理里建号），仅本地开发/冒烟开启 */
+    var enabled: Boolean = false,
+)
+
 /** 推送走哪条路（见 push/PushRouter） */
 @ConfigurationProperties(prefix = "app.push")
 data class PushProperties(
     /**
-     * sse = 只走 App 的长连接（1.1.7 及以前的做法）；
-     * emas = 只走阿里云 EMAS；both = 两个都发（新版 App 用阿里云、老版本 App 还连着长连接的过渡期用）
+     * sse = 只走 App 的长连接；
+     * emas = 只走阿里云 EMAS；both = 两条都留着（默认走 EMAS，开了内置推送的账号走长连接）
      */
     var provider: String = "sse",
     var emas: EmasProperties = EmasProperties(),

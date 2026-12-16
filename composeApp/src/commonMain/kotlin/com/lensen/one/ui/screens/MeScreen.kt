@@ -61,6 +61,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.lensen.one.data.ApkInstaller
 import com.lensen.one.data.AppMeta
+import com.lensen.one.data.AppUpdateInfo
 import com.lensen.one.data.MemberInfo
 import com.lensen.one.data.OneRepository
 import com.lensen.one.data.SessionExpiredException
@@ -117,7 +118,7 @@ fun MeScreen(
     var editName by remember { mutableStateOf(false) }
     var editPass by remember { mutableStateOf(false) }
     var checkingUpdate by remember { mutableStateOf(false) }
-    var updateDialog by remember { mutableStateOf<String?>(null) }
+    var updateDialog by remember { mutableStateOf<AppUpdateInfo?>(null) }
     val scope = rememberCoroutineScope()
     val clipboard = LocalClipboardManager.current
 
@@ -135,7 +136,7 @@ fun MeScreen(
                 onSessionExpired = onSessionExpired,
             ) {
                 val info = repo.checkUpdate(AppMeta.VERSION_CODE)
-                if (info.hasUpdate) updateDialog = info.versionName
+                if (info.hasUpdate) updateDialog = info
                 else showMessage("已是最新版本")
             }
         }
@@ -412,15 +413,16 @@ fun MeScreen(
     }
 
     // 自己点「检查更新」看到的：只有「下载并安装」和「取消」
-    updateDialog?.let { newVersion ->
+    updateDialog?.let { info ->
         UpdateDialog(
-            versionName = newVersion,
+            versionName = info.versionName,
             onLater = { updateDialog = null },
             onDownload = {
+                updateDialog = null
                 scope.launch {
                     safeCall(setBusy, showMessage, onSessionExpired) {
                         val bytes = repo.downloadApk()
-                        ApkInstaller.install(bytes)
+                        ApkInstaller.install(bytes, info.sha256)
                         showMessage("下载完成，请在系统弹窗中确认安装")
                     }
                 }

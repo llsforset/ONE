@@ -66,6 +66,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardCapitalization
@@ -91,12 +92,21 @@ import kotlinx.coroutines.launch
 import kotlinx.datetime.LocalDate
 import kotlin.math.roundToLong
 
-/** 全屏转圈遮罩：异步操作期间给用户明确的「处理中」反馈 */
+/** 全屏转圈遮罩：异步操作期间给用户明确的「处理中」反馈并拦截穿透点击，防双击重复提交 */
 @Composable
 fun LoadingOverlay(busy: Boolean, text: String = "处理中…") {
     if (!busy) return
     Box(
-        modifier = Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.35f)),
+        modifier = Modifier
+            .fillMaxSize()
+            .background(Color.Black.copy(alpha = 0.35f))
+            .pointerInput(Unit) {
+                awaitPointerEventScope {
+                    while (true) {
+                        awaitPointerEvent().changes.forEach { it.consume() }
+                    }
+                }
+            },
         contentAlignment = Alignment.Center,
     ) {
         Surface(shape = RoundedCornerShape(16.dp), tonalElevation = 6.dp) {
@@ -130,7 +140,7 @@ suspend fun <T> loadOr(
     onSessionExpired()
     null
 } catch (e: Exception) {
-    AppLog.d("load", "$tag: ${e::class.simpleName}: ${e.message}")
+    AppLog.d("load", "$tag: ${e::class.simpleName}")
     showMessage("加载失败")
     null
 }
@@ -155,7 +165,7 @@ suspend fun safeCall(
         // 表单校验等业务提示
         showMessage(e.message ?: "操作失败")
     } catch (e: Exception) {
-        AppLog.d("action", "${e::class.simpleName}: ${e.message}")
+        AppLog.d("action", "${e::class.simpleName}")
         showMessage("网络异常，请检查网络")
     } finally {
         setBusy(false)
@@ -194,7 +204,7 @@ suspend fun dialogCall(
     } catch (e: IllegalStateException) {
         onError(e.message ?: "操作失败")
     } catch (e: Exception) {
-        AppLog.d("action", "${e::class.simpleName}: ${e.message}")
+        AppLog.d("action", "${e::class.simpleName}")
         onError("网络异常，请检查网络")
     } finally {
         setBusy(false)
@@ -500,16 +510,20 @@ fun TypeBadge(type: String) {
     }
 }
 
-/** 金额转「元.分」字符串（不带千分位，事件条等窄处用）；先四舍五入到分，避免 66.6×100=6659.99… 被截成 66.59 */
+/** 金额转「元.分」字符串（不带千分位，事件条等窄处用）；先四舍五入到分，正确处理负数 */
 fun formatMoney(v: Double): String {
     val cents = (v * 100).roundToLong()
-    return "${cents / 100}.${((cents % 100 + 100) % 100).toString().padStart(2, '0')}"
+    val sign = if (cents < 0) "-" else ""
+    val abs = kotlin.math.abs(cents)
+    return "$sign${abs / 100}.${(abs % 100).toString().padStart(2, '0')}"
 }
 
-/** 分 → 带千分位的「元.分」字符串（总览等宽处用） */
+/** 分 → 带千分位的「元.分」字符串（总览等宽处用），正确处理负数 */
 fun formatAmount(cents: Long): String {
-    val grouped = (cents / 100).toString().reversed().chunked(3).joinToString(",").reversed()
-    return "$grouped.${((cents % 100 + 100) % 100).toString().padStart(2, '0')}"
+    val sign = if (cents < 0) "-" else ""
+    val abs = kotlin.math.abs(cents)
+    val grouped = (abs / 100).toString().reversed().chunked(3).joinToString(",").reversed()
+    return "$sign$grouped.${(abs % 100).toString().padStart(2, '0')}"
 }
 
 /** 有点击行为时整张卡可点（打开条目详情），否则不响应 */

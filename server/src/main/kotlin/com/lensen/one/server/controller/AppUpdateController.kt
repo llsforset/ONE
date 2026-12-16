@@ -1,6 +1,8 @@
 package com.lensen.one.server.controller
 
+import com.fasterxml.jackson.databind.ObjectMapper
 import com.lensen.one.server.common.ApiResponse
+import org.slf4j.LoggerFactory
 import org.springframework.beans.factory.annotation.Value
 import org.springframework.core.io.FileSystemResource
 import org.springframework.http.HttpHeaders
@@ -13,51 +15,85 @@ import org.springframework.web.bind.annotation.RestController
 import java.nio.file.Files
 import java.nio.file.Path
 import java.nio.file.Paths
+import java.security.MessageDigest
 
 /**
  * 应用内版本更新：
- * - GET /api/app/latest?current=1  → {hasUpdate, versionName, versionCode, url}
- * - GET /api/app/download          → 直接返回 APK 文件流（客户端下载后触发系统安装）
- * 版本信息与 APK 放在 app-latest 目录（update.json + apk 文件），由发布流程更新。
+ * - GET /api/app/latest?current=1  → {hasUpdate, versionName, versionCode, url, sha256}
+ * - GET /api/app/download          → 直接返回 APK 文件流（客户端校验 SHA-256 与签名后触发安装）
  */
 @RestController
 @RequestMapping("/api/app")
-class AppUpdateController(@Value("\${app.update-dir:./app-latest}") updateDir: String) {
-
+class AppUpdateController(
+    @Value("\${app.update-dir:./app-latest}") updateDir: String,
+    private val objectMapper: ObjectMapper,
+) {
+    private val log = LoggerFactory.getLogger(AppUpdateController::class.java)
     private val baseDir: Path = Paths.get(updateDir).toAbsolutePath().normalize()
+
+    @Volatile
+    private var cachedApkHash: Triple<Long, Long, String>? = null
 
     @GetMapping("/latest")
     fun latest(@RequestParam(required = false, defaultValue = "0") current: Int): ApiResponse<Map<String, Any>> {
         val json = baseDir.resolve("update.json")
-        if (!Files.exists(json)) {
+        if (!Files.isRegularFile(json)) {
             return ApiResponse.ok(mapOf("hasUpdate" to false))
         }
-        val map = com.fasterxml.jackson.databind.ObjectMapper().readValue(
-            json.toFile(),
-            Map::class.java,
-        ) as Map<String, Any>
+        val map = try {
+            @Suppress("UNCHECKED_CAST")
+            objectMapper.readValue(json.toFile(), Map::class.java) as Map<String, Any>
+        } catch (e: Exception) {
+            log.warn("读取 update.json 失败: {}", e.message)
+            return ApiResponse.ok(mapOf("hasUpdate" to false))
+        }
         val latestCode = (map["versionCode"] as? Number)?.toInt() ?: 0
         val hasUpdate = latestCode > current
-        return ApiResponse.ok(
-            mapOf(
-                "hasUpdate" to hasUpdate,
-                "versionName" to (map["versionName"] ?: ""),
-                "versionCode" to latestCode,
-                "url" to "/api/app/download",
-            )
+        val sha256 = (map["sha256"] as? String)?.trim()?.takeIf { it.length == 64 } ?: currentApkSha256()
+        val body = linkedMapOf<String, Any>(
+            "hasUpdate" to hasUpdate,
+            "versionName" to (map["versionName"] ?: ""),
+            "versionCode" to latestCode,
+            "url" to "/api/app/download",
         )
+        if (!sha256.isNullOrBlank()) body["sha256"] = sha256
+        return ApiResponse.ok(body)
     }
 
     @GetMapping("/download")
     fun download(): ResponseEntity<FileSystemResource> {
         val apk = baseDir.resolve("app.apk")
-        if (!Files.exists(apk)) {
+        if (!Files.isRegularFile(apk)) {
             return ResponseEntity.notFound().build()
         }
         return ResponseEntity.ok()
             .contentType(MediaType.parseMediaType("application/vnd.android.package-archive"))
-            // 不带文件名的话，浏览器会按网址最后一段把它存成「download」
             .header(HttpHeaders.CONTENT_DISPOSITION, "attachment; filename=\"ONE.apk\"")
+            .header("X-Content-Type-Options", "nosniff")
             .body(FileSystemResource(apk))
+    }
+
+    private fun currentApkSha256(): String? {
+        val apk = baseDir.resolve("app.apk")
+        if (!Files.isRegularFile(apk)) return null
+        val size = Files.size(apk)
+        val mtime = Files.getLastModifiedTime(apk).toMillis()
+        cachedApkHash?.let { (cSize, cMtime, hash) ->
+            if (cSize == size && cMtime == mtime) return hash
+        }
+        return runCatching {
+            val md = MessageDigest.getInstance("SHA-256")
+            Files.newInputStream(apk).use { input ->
+                val buf = ByteArray(8192)
+                while (true) {
+                    val n = input.read(buf)
+                    if (n <= 0) break
+                    md.update(buf, 0, n)
+                }
+            }
+            val hex = md.digest().joinToString("") { "%02x".format(it) }
+            cachedApkHash = Triple(size, mtime, hex)
+            hex
+        }.getOrNull()
     }
 }

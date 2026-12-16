@@ -10,11 +10,11 @@ import java.util.concurrent.ConcurrentHashMap
 
 /**
  * 敏感端点限流：
- * - 登录：用户名 5 次/分（防单账号爆破）+ 客户端 IP 30 次/分（防分布式撞库，容忍 NAT 共网）
- * - 注册：客户端 IP 30 次/分（防批量注册）
+ * - 登录：先按客户端 IP 30 次/分（防单 IP 刷随机用户名塞爆槽位），再按归一化用户名 5 次/分（防单账号爆破，忽略大小写）
+ * - 注册：客户端 IP 30 次/分
+ * - 文件上传：单账号 60 次/分（防恶意脚本灌爆磁盘）
  *
- * 桶只放在内存里。空闲超过两分钟的删掉，避免一直涨。
- * 表满了只拒绝新的键，不清空：清空会把正在被限制的用户名一起放行。
+ * IP / 用户名 / 上传各自独立分表，互不挤占；空闲超过两分钟的桶会被淘汰；表满只拒绝新键，绝不清空已限流的老键。
  */
 @Component
 class LoginRateLimiter {
@@ -23,7 +23,9 @@ class LoginRateLimiter {
 
     private class Slot(val bucket: Bucket, @Volatile var lastSeenMs: Long)
 
-    private val slots = ConcurrentHashMap<String, Slot>()
+    private val ipSlots = ConcurrentHashMap<String, Slot>()
+    private val userSlots = ConcurrentHashMap<String, Slot>()
+    private val uploadSlots = ConcurrentHashMap<String, Slot>()
 
     private val usernameBandwidth: Bandwidth =
         Bandwidth.builder().capacity(5).refillGreedy(5, Duration.ofMinutes(1)).build()
@@ -31,29 +33,38 @@ class LoginRateLimiter {
     private val ipBandwidth: Bandwidth =
         Bandwidth.builder().capacity(30).refillGreedy(30, Duration.ofMinutes(1)).build()
 
+    private val uploadBandwidth: Bandwidth =
+        Bandwidth.builder().capacity(60).refillGreedy(60, Duration.ofMinutes(1)).build()
+
     fun checkLoginAllowed(username: String, clientIp: String) {
-        consume("u:$username", usernameBandwidth)
-        consume("ip:$clientIp", ipBandwidth)
+        // 先检查 IP 再检查用户名：被封 IP 无法通过随机用户名污染用户桶或误伤受害账号
+        consume(ipSlots, "ip:$clientIp", ipBandwidth)
+        val normalized = username.trim().lowercase()
+        consume(userSlots, "u:$normalized", usernameBandwidth)
     }
 
     fun checkRegisterAllowed(clientIp: String) {
-        consume("reg-ip:$clientIp", ipBandwidth)
+        consume(ipSlots, "reg-ip:$clientIp", ipBandwidth)
     }
 
-    private fun consume(key: String, bandwidth: Bandwidth) {
+    fun checkUploadAllowed(memberId: Long) {
+        consume(uploadSlots, "up:$memberId", uploadBandwidth)
+    }
+
+    private fun consume(table: ConcurrentHashMap<String, Slot>, key: String, bandwidth: Bandwidth) {
         val now = System.currentTimeMillis()
-        if (slots.size > maxSlots) evictIdle(now)
-        val existing = slots[key]
+        if (table.size > maxSlots) evictIdle(table, now)
+        val existing = table[key]
         if (existing != null) {
             existing.lastSeenMs = now
             if (!existing.bucket.tryConsume(1)) throw ApiException(ErrorCode.TOO_MANY_ATTEMPTS)
             return
         }
-        if (slots.size >= maxSlots) {
-            evictIdle(now)
-            if (slots.size >= maxSlots) throw ApiException(ErrorCode.TOO_MANY_ATTEMPTS)
+        if (table.size >= maxSlots) {
+            evictIdle(table, now)
+            if (table.size >= maxSlots) throw ApiException(ErrorCode.TOO_MANY_ATTEMPTS)
         }
-        val created = slots.computeIfAbsent(key) {
+        val created = table.computeIfAbsent(key) {
             Slot(Bucket.builder().addLimit(bandwidth).build(), now)
         }
         created.lastSeenMs = now
@@ -61,9 +72,9 @@ class LoginRateLimiter {
     }
 
     /** 只删长时间没人碰的桶。刚用过的留下来，限制还在 */
-    private fun evictIdle(now: Long) {
+    private fun evictIdle(table: ConcurrentHashMap<String, Slot>, now: Long) {
         val idleBefore = now - IDLE_MS
-        val iterator = slots.entries.iterator()
+        val iterator = table.entries.iterator()
         while (iterator.hasNext()) {
             val entry = iterator.next()
             if (entry.value.lastSeenMs < idleBefore) iterator.remove()

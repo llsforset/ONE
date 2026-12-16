@@ -60,9 +60,7 @@ class FeedbackService(
         }
         feedbackMapper.insert(row)
         val admin = SecurityUtils.isAdmin()
-        // 管理员自己提的：自己这边不该因为这一条亮红点
-        if (admin) markSeen(row.id!!)
-        // 本团队管理员的 App 马上重新数「没看过的反馈」。等事务提交之后再发：提交前发的话对方来数，这一条还没在里面
+        // 本团队管理员的 App 马上重新数「没看过的反馈」（unreadCount 已排除自己提的，不往前推 seenId 以免误清他人未读红点）
         pushAfterCommit { pushService.feedbackAdded(SecurityUtils.principal().tenantId, listOf(me)) }
         return view(row, memberMapper.selectById(me), showRealName = admin)
     }
@@ -82,26 +80,31 @@ class FeedbackService(
         return rows.map { view(it, members[it.memberId], showRealName = admin) }
     }
 
-    /** 还没看过的反馈有几条（给管理员「我」上的红点用）。成员没有红点，返回 0 */
+    /** 还没看过的反馈有几条（给管理员「我」上的红点用，排除自己提的）。成员没有红点，返回 0 */
     fun unreadCount(): Int {
         if (!SecurityUtils.isAdmin()) return 0
-        val seen = feedbackSeenMapper.selectById(SecurityUtils.memberId())?.seenId ?: 0L
-        return feedbackMapper.selectCount(QueryWrapper<Feedback>().gt("id", seen))?.toInt() ?: 0
+        val me = SecurityUtils.memberId()
+        val seen = feedbackSeenMapper.selectById(me)?.seenId ?: 0L
+        return feedbackMapper.selectCount(QueryWrapper<Feedback>().gt("id", seen).ne("member_id", me))?.toInt() ?: 0
     }
 
-    /** 看过了：记下看到过的最后一条。只往前记，不往回退 */
+    /** 看过了：记下看到过的最后一条。只往前记，不往回退，且不超过当前租户最新一条的 id */
     fun markSeen(maxId: Long) {
         if (!SecurityUtils.isAdmin() || maxId <= 0) return
+        val latestId = feedbackMapper.selectOne(
+            QueryWrapper<Feedback>().select("id").orderByDesc("id").last("LIMIT 1")
+        )?.id ?: return
+        val target = minOf(maxId, latestId)
         val me = SecurityUtils.memberId()
         val row = feedbackSeenMapper.selectById(me)
         when {
             // 第一次看：记一行。同一瞬间在两台设备上都打开了这个页面的话，后插的那一台会撞主键，改成更新就行
             row == null -> try {
-                feedbackSeenMapper.insert(FeedbackSeen().apply { memberId = me; seenId = maxId })
+                feedbackSeenMapper.insert(FeedbackSeen().apply { memberId = me; seenId = target })
             } catch (_: DuplicateKeyException) {
-                advance(me, maxId)
+                advance(me, target)
             }
-            row.seenId < maxId -> advance(me, maxId)
+            row.seenId < target -> advance(me, target)
         }
     }
 

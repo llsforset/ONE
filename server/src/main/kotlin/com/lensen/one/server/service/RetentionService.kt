@@ -6,6 +6,7 @@ import com.lensen.one.server.common.ErrorCode
 import com.lensen.one.server.dto.RetentionView
 import com.lensen.one.server.entity.Record
 import com.lensen.one.server.entity.RecordStatus
+import com.lensen.one.server.entity.RecordType
 import com.lensen.one.server.entity.Repayment
 import com.lensen.one.server.entity.RetentionConfig
 import com.lensen.one.server.entity.Settlement
@@ -17,16 +18,32 @@ import org.springframework.transaction.annotation.Transactional
 import java.time.LocalDateTime
 
 /**
- * 一笔账单在 cutoff 之前「已过期、可清理」的判定。
- * 设置页预估会删几笔和定时清理共用这一个函数，保证两边口径一致。
- * - 已审核的按发生日期过期；待审核/被驳回的按创建时间过期（补录一笔很久以前的转账来审核，不该没审就被删）
- * - 结算和还款都完成的才清理：只要还有一个没完成（钱还没回来，或者账上还没结清），记录就不能先没了
+ * 一条账目/报销单在 cutoff 之前「已过期、可清理」的判定。
+ * 设置页预估会删几笔和定时清理共用这一个函数，保证两边口径完全一致。
+ *
+ * 规则：除了未结清的和未审核（PENDING）的未完成态，其他超期的都要清理：
+ * 1. 已审核且已结清的账单（结算 + 还款都完成）：按发生日期 occur_at < cutoff
+ * 2. 已审核且已结清的报销单（已结算）：按发生日期 occur_at < cutoff
+ * 3. 已驳回的单据（账单 / 报销单）：按创建时间 created_at < cutoff
  */
 fun QueryWrapper<Record>.expiredBefore(cutoff: LocalDateTime): QueryWrapper<Record> =
     and { w ->
-        w.and { q -> q.eq("status", RecordStatus.APPROVED.name).lt("occur_at", cutoff) }
-            .or { q -> q.ne("status", RecordStatus.APPROVED.name).lt("created_at", cutoff) }
-    }.and { w -> w.eq("settlement", Settlement.SETTLED.name).eq("repayment", Repayment.REPAID.name) }
+        w.and { q ->
+            q.eq("type", RecordType.BILL.name)
+                .eq("status", RecordStatus.APPROVED.name)
+                .eq("settlement", Settlement.SETTLED.name)
+                .eq("repayment", Repayment.REPAID.name)
+                .lt("occur_at", cutoff)
+        }.or { q ->
+            q.eq("type", RecordType.EXPENSE.name)
+                .eq("status", RecordStatus.APPROVED.name)
+                .eq("settlement", Settlement.SETTLED.name)
+                .lt("occur_at", cutoff)
+        }.or { q ->
+            q.eq("status", RecordStatus.REJECTED.name)
+                .lt("created_at", cutoff)
+        }
+    }
 
 /** 账目保留期配置：管理员可改（1/3/6/12 个月），默认 3 个月 */
 @Service
@@ -60,12 +77,12 @@ class RetentionService(
         return RetentionView(months, affected())
     }
 
-    /** 各档保留期下、改过去之后会被清理的账单笔数（设置页确认弹窗用） */
+    /** 各档保留期下、改过去之后会被清理的记录笔数（设置页确认弹窗用） */
     private fun affected(): Map<Int, Int> {
         val now = LocalDateTime.now()
         return ALLOWED_MONTHS.associateWith { months ->
             recordMapper.selectCount(
-                QueryWrapper<Record>().eq("type", "BILL").expiredBefore(now.minusMonths(months.toLong())),
+                QueryWrapper<Record>().expiredBefore(now.minusMonths(months.toLong())),
             )?.toInt() ?: 0
         }
     }

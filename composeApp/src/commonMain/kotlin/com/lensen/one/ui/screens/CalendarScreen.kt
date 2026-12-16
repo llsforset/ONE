@@ -26,6 +26,8 @@ import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.lazy.LazyColumn
@@ -542,8 +544,10 @@ fun CalendarScreen(
         // 按当天时间先后排列
         fun timeOf(item: DayItem) = (if (item.repay) item.record.repayAt else item.record.occurAt) ?: ""
         val sorted = items.sortedWith(compareBy<DayItem> { timeOf(it) }.thenBy { it.record.id })
-        // 同一天、同一个关联人的账单合成一张卡（转账的 和 还款的各合各的）；报销单一张一条，不合并
-        return sorted.groupBy { if (it.record.type == "BILL") Pair(it.repay, it.record.personName) else it }
+        // 同一天、同一个关联人的账单合成一张卡（优先按 personId 分组避免同名人物误合并）；报销单一张一条，不合并
+        return sorted.groupBy {
+            if (it.record.type == "BILL") Pair(it.repay, it.record.personId?.toString() ?: "name:${it.record.personName}") else it
+        }
             .values
             .map { group -> DayEntry(group.map { it.record }, group.first().repay) }
     }
@@ -566,12 +570,12 @@ fun CalendarScreen(
     val layout = remember(month, recordsByMonth) {
         monthLayout(month, recordsByMonth[DateUtil.monthKey(month)] ?: emptyList())
     }
-    // 摊开 = 星期标题 + 整月的几周，收着 = 只留一行。5 行的月份和 6 行的月份高度不一样：换页的时候平滑地变
-    val fullH by animateDpAsState(WEEKDAY_HEIGHT + layout.rowHeight * layout.weeks.size, label = "calFull")
+    // 摊开 = 整月的几周（星期标题在分页外面独立渲染，不重复计入分页高度）；收着 = 只留一行
+    val gridFullH by animateDpAsState(layout.rowHeight * layout.weeks.size, label = "calFull")
     val collapsedH by animateDpAsState(layout.rowHeight, label = "calCollapsed")
 
-    /** 从摊开到收成一行一共要走多远（px）：手指挪这么多，月历正好收完 */
-    fun travelPx(): Float = with(density) { (fullH - collapsedH).toPx() }
+    /** 从摊开到收成一行一共要走多远（px）：包含星期标题 + 多余周行的总位移 */
+    fun travelPx(): Float = with(density) { (WEEKDAY_HEIGHT + gridFullH - collapsedH).toPx() }
 
     /** 松手后动画到摊开（0）或收着（1） */
     fun settleTo(target: Float) {
@@ -700,8 +704,8 @@ fun CalendarScreen(
                         showMessage = showMessage,
                         onSessionExpired = onSessionExpired,
                         onChanged = onChanged,
-                        // 总览里一张卡是一整笔账，点开看转账日条目
-                        onOpenRecord = { onOpenRecord(it, BillEntry.TRANSFER) },
+                        // 总览里按点击入口传回对应条目类型（转账日 / 还款日）
+                        onOpenRecord = { id, entry -> onOpenRecord(id, entry) },
                         // 别人改了账、自己改了关联人：总览自己的一份账单也要重新取
                         refreshTick = refreshTick,
                     )
@@ -785,9 +789,9 @@ fun CalendarScreen(
                         state = pager,
                         modifier = Modifier
                             .fillMaxWidth()
-                            // 高度跟着收起进度走：摊开 = 星期标题 + 几周，收着 = 一行。在这里读进度，拖的时候只重新排版
+                            // 高度跟着收起进度走：摊开 = 几周网格，收着 = 一行（星期标题在上方独立收起）
                             .layout { measurable, constraints ->
-                                val full = fullH.roundToPx()
+                                val full = gridFullH.roundToPx()
                                 val single = collapsedH.roundToPx()
                                 val h = (single + (full - single) * (1f - collapse.floatValue)).roundToInt()
                                 val placeable = measurable.measure(
@@ -825,15 +829,41 @@ fun CalendarScreen(
                                     .axisDrag(onVertical, canStart, onStart, onDragEnd, { goTo(if (it) 1 else -1) }, onGestureEnd),
                             )
                         }
+                        val pullState = rememberPullToRefreshState()
+                        val doRefresh: () -> Unit = {
+                            scope.launch {
+                                refreshing = true
+                                try {
+                                    val keys = ((page - 1)..(page + 1)).map { DateUtil.monthKey(monthOf(it)) }
+                                    val fresh = loadMonths(repo, keys) { showMessage("刷新失败，请检查网络") }
+                                    recordsByMonth = recordsByMonth + fresh
+                                } catch (e: CancellationException) {
+                                    throw e
+                                } catch (_: SessionExpiredException) {
+                                    onSessionExpired()
+                                } catch (_: Exception) {
+                                    showMessage("刷新失败，请检查网络")
+                                } finally {
+                                    refreshing = false
+                                }
+                            }
+                        }
                         if (dayList.isEmpty()) {
-                            // 这一块撑到底（下面就是操作条）；在上面拖和在标题上拖一样
+                            // 空日期同样支持下拉刷新（配合「下拉可以重试」提示）与左右滑翻月 / 上滑收月历
                             Box(
                                 Modifier
                                     .fillMaxWidth()
                                     .weight(1f)
-                                    .axisDrag(onVertical, canStart, onStart, onDragEnd, { goTo(if (it) 1 else -1) }, onGestureEnd),
+                                    .axisDrag(null, canStart, onStart, onDragEnd, { goTo(if (it) 1 else -1) }, onGestureEnd)
+                                    .nestedScroll(listConnection)
+                                    .pullToRefresh(
+                                        isRefreshing = refreshing,
+                                        state = pullState,
+                                        enabled = !collapsed && !pullBlocked,
+                                        onRefresh = doRefresh,
+                                    ),
                             ) {
-                                Column {
+                                Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
                                     Text(
                                         "这一天没有条目",
                                         style = MaterialTheme.typography.bodySmall,
@@ -858,9 +888,13 @@ fun CalendarScreen(
                                         )
                                     }
                                 }
+                                PullToRefreshDefaults.Indicator(
+                                    modifier = Modifier.align(Alignment.TopCenter),
+                                    isRefreshing = refreshing,
+                                    state = pullState,
+                                )
                             }
                         } else {
-                            val pullState = rememberPullToRefreshState()
                             Box(
                                 modifier = Modifier
                                     .fillMaxWidth()
@@ -874,24 +908,7 @@ fun CalendarScreen(
                                         state = pullState,
                                         // 月历收着的时候不下拉刷新：这时候往下滑是把月历展开，不是刷新
                                         enabled = !collapsed && !pullBlocked,
-                                        onRefresh = {
-                                            scope.launch {
-                                                refreshing = true
-                                                try {
-                                                    val keys = ((page - 1)..(page + 1)).map { DateUtil.monthKey(monthOf(it)) }
-                                                    val fresh = loadMonths(repo, keys) { showMessage("刷新失败，请检查网络") }
-                                                    recordsByMonth = recordsByMonth + fresh
-                                                } catch (e: kotlinx.coroutines.CancellationException) {
-                                                    throw e
-                                                } catch (_: SessionExpiredException) {
-                                                    onSessionExpired()
-                                                } catch (_: Exception) {
-                                                    showMessage("刷新失败，请检查网络")
-                                                } finally {
-                                                    refreshing = false
-                                                }
-                                            }
-                                        },
+                                        onRefresh = doRefresh,
                                     ),
                                 contentAlignment = Alignment.TopStart,
                             ) {
@@ -1013,22 +1030,25 @@ private fun layoutWeek(
 
     val bills = mutableListOf<WeekEvent>()
     for (r in records) {
-        val occurDate = r.occurAt?.take(10)?.let { LocalDate.parse(it) } ?: continue
+        val occurDate = r.occurAt?.let { DateUtil.dateOf(it) } ?: continue
         // 报销单只有报销日期一个条目，同一天的也不和别的合并（下面按 id 分组）
         if (r.isExpense) {
             cellOf(occurDate)?.let { bills.add(WeekEvent(r, it)) }
             continue
         }
-        val repayDate = r.repayAt?.take(10)?.let { LocalDate.parse(it) }
+        val repayDate = r.repayAt?.let { DateUtil.dateOf(it) }
         // 转账日与还款日同一天：合并成一条，不重复占行
         cellOf(occurDate)?.let { bills.add(WeekEvent(r, it)) }
         if (repayDate != null && repayDate != occurDate) {
             cellOf(repayDate)?.let { bills.add(WeekEvent(r, it, repay = true)) }
         }
     }
-    // 同一天、同一个关联人的账单合成一条（金额相加）：转账的和还款的各合各的；报销单各是各的
+    // 同一天、同一个关联人的账单合成一条（优先按 personId 区分，避免同名人物误合并）；报销单各是各的
     val mergedBills = bills
-        .groupBy { Triple(it.idx, it.repay, if (it.record.isExpense) "#${it.record.id}" else it.record.personName) }
+        .groupBy {
+            val who = if (it.record.isExpense) "#${it.record.id}" else it.record.personId?.toString() ?: "name:${it.record.personName}"
+            Triple(it.idx, it.repay, who)
+        }
         .values
         .map { group ->
             val head = group.first()

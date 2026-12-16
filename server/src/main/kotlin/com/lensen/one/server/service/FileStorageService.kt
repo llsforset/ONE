@@ -16,11 +16,12 @@ import java.util.UUID
 
 data class StoredFile(val path: String, val mime: String)
 
+enum class MediaKind { IMAGE, VOICE }
+
 /**
- * 截图存储：本地磁盘（按月分目录 + UUID 随机文件名）。
- * 安全措施：扩展名/MIME 白名单、文件头魔数校验、大小限制、路径穿越防护。
- * 生产部署时目录应在应用目录之外并做好备份；随账目到期一并物理删除（无痕迹）；
- * 没有任何账目引用的上传文件（选了却没保存）由定时清理回收。
+ * 媒体存储：本地磁盘（按租户 + 月份分目录 + UUID 随机文件名：t{tenantId}/yyyyMM/{uuid}.{ext}）。
+ * 兼容读取历史未分租户目录的存量文件（yyyyMM/{uuid}.{ext}）。
+ * 安全措施：扩展名与 MIME 严格交叉白名单、文件头魔数校验、大小限制、路径穿越与目录拦截、租户归属校验。
  */
 @Service
 class FileStorageService(@Value("\${app.upload-dir}") uploadDir: String) {
@@ -31,46 +32,86 @@ class FileStorageService(@Value("\${app.upload-dir}") uploadDir: String) {
         Files.createDirectories(baseDir)
     }
 
-    private val allowedExt = setOf("jpg", "jpeg", "png", "webp", "m4a")
-    private val allowedMime = setOf("image/jpeg", "image/png", "image/webp", "audio/mp4", "audio/x-m4a", "audio/m4a")
+    private val imageExts = setOf("jpg", "jpeg", "png", "webp")
+    private val voiceExts = setOf("m4a")
+    private val allowedExt = imageExts + voiceExts
+    private val extToMimes = mapOf(
+        "jpg" to setOf("image/jpeg"),
+        "jpeg" to setOf("image/jpeg"),
+        "png" to setOf("image/png"),
+        "webp" to setOf("image/webp"),
+        "m4a" to setOf("audio/mp4", "audio/x-m4a", "audio/m4a"),
+    )
     private val maxBytes = 5L * 1024 * 1024
+    private val tenantPrefix = Regex("^t(\\d+)/")
 
-    /** 图片和聊天语音都走这里：m4a 是安卓录出来的语音 */
-    fun store(file: MultipartFile): StoredFile {
+    /** 图片和聊天语音都走这里，按租户分目录存放 */
+    fun store(file: MultipartFile, tenantId: Long): StoredFile {
         if (file.isEmpty) throw ApiException(ErrorCode.BAD_REQUEST, "文件为空")
-        if (file.size > maxBytes) throw ApiException(ErrorCode.BAD_REQUEST, "图片不能超过 5MB")
+        if (file.size > maxBytes) throw ApiException(ErrorCode.BAD_REQUEST, "文件不能超过 5MB")
 
         val original = file.originalFilename ?: throw ApiException(ErrorCode.BAD_REQUEST, "缺少文件名")
         val ext = original.substringAfterLast('.', "").lowercase()
         if (ext !in allowedExt) throw ApiException(ErrorCode.BAD_REQUEST, "仅支持 jpg / png / webp 图片和 m4a 语音")
-        val isVoice = ext == "m4a"
-        val mime = file.contentType?.lowercase() ?: ""
-        if (mime !in allowedMime) throw ApiException(ErrorCode.BAD_REQUEST, if (isVoice) "语音文件类型不对" else "仅支持图片类型")
+        val isVoice = ext in voiceExts
+        val mime = file.contentType?.lowercase()?.substringBefore(';')?.trim() ?: ""
+        val validMimes = extToMimes[ext].orEmpty()
+        if (mime !in validMimes) {
+            throw ApiException(ErrorCode.BAD_REQUEST, if (isVoice) "语音文件类型不对" else "仅支持图片类型")
+        }
 
-        // 文件头魔数校验：防止改后缀伪造（图片看文件头，m4a 看第 4–7 字节是不是 ftyp）
         val head = file.inputStream.use { it.readNBytes(12) }
         if (!magicMatches(head, ext)) {
             throw ApiException(ErrorCode.BAD_REQUEST, if (isVoice) "文件内容不是合法的语音" else "文件内容不是合法图片")
         }
 
         val month = DateTimeFormatter.ofPattern("yyyyMM").format(LocalDate.now())
-        val relPath = "$month/${UUID.randomUUID()}.$ext"
+        val relPath = "t$tenantId/$month/${UUID.randomUUID()}.$ext"
         val target = resolve(relPath)
         Files.createDirectories(target.parent)
         file.inputStream.use { input: InputStream -> Files.copy(input, target, StandardCopyOption.REPLACE_EXISTING) }
         return StoredFile(relPath, mime)
     }
 
-    /** 打开已存储文件（供下载/预览），已做路径穿越防护 */
-    fun open(relativePath: String): Path = resolve(relativePath)
-
-    /** 物理删除文件（账目过期清理时连带删除，无痕迹） */
-    fun delete(relativePath: String) {
-        runCatching { Files.deleteIfExists(resolve(relativePath)) }
+    /** 校验业务提交的上传路径：必须为本租户普通文件、真实存在且扩展名符合业务类型 */
+    fun requireUploadedFile(relativePath: String, tenantId: Long, kind: MediaKind, notFoundMsg: String) {
+        val clean = relativePath.trim()
+        if (clean.isEmpty()) throw ApiException(ErrorCode.BAD_REQUEST, notFoundMsg)
+        val ext = clean.substringAfterLast('.', "").lowercase()
+        val okExt = when (kind) {
+            MediaKind.IMAGE -> ext in imageExts
+            MediaKind.VOICE -> ext in voiceExts
+        }
+        if (!okExt) {
+            throw ApiException(ErrorCode.BAD_REQUEST, if (kind == MediaKind.VOICE) "语音文件格式不正确" else "图片文件格式不正确")
+        }
+        assertTenantOwnership(clean, tenantId)
+        val path = resolve(clean)
+        if (!Files.isRegularFile(path)) {
+            throw ApiException(ErrorCode.BAD_REQUEST, notFoundMsg)
+        }
     }
 
-    /** 清理没有任何账目引用的上传文件（选了材料却没保存表单的那一类），随每小时的过期清理一起跑。
-     *  只删上传超过 graceHours 的：刚上传、正要随表单保存的图不会被误删。返回删掉的个数。 */
+    /** 打开已存储文件（供下载/预览），已做路径穿越防护、普通文件校验与租户归属校验 */
+    fun openForRead(relativePath: String, tenantId: Long? = null): Path {
+        if (tenantId != null) assertTenantOwnership(relativePath, tenantId)
+        val path = resolve(relativePath)
+        if (!Files.isRegularFile(path)) throw ApiException(ErrorCode.NOT_FOUND)
+        return path
+    }
+
+    /** 兼容已有调用（内部使用，仅校验路径穿越） */
+    fun open(relativePath: String): Path = resolve(relativePath)
+
+    /** 物理删除文件（仅删普通文件，绝不误删目录） */
+    fun delete(relativePath: String) {
+        runCatching {
+            val path = resolve(relativePath)
+            if (Files.isRegularFile(path)) Files.deleteIfExists(path)
+        }
+    }
+
+    /** 清理没有任何记录或消息引用的上传文件（超过 graceHours 的）并回收空子目录 */
     fun deleteOrphans(referenced: Set<String>, graceHours: Long = 24): Int {
         val cutoff = System.currentTimeMillis() - graceHours * 3_600_000
         var deleted = 0
@@ -84,6 +125,20 @@ class FileStorageService(@Value("\${app.upload-dir}") uploadDir: String) {
                 }
             }
         }
+        // 清理已清空的历史子目录（跳过 baseDir 本身）
+        runCatching {
+            Files.walk(baseDir).use { stream ->
+                stream.filter { Files.isDirectory(it) && it != baseDir }
+                    .sorted(Comparator.reverseOrder())
+                    .forEach { dir ->
+                        runCatching {
+                            Files.list(dir).use { entries ->
+                                if (entries.findAny().isEmpty) Files.deleteIfExists(dir)
+                            }
+                        }
+                    }
+            }
+        }
         return deleted
     }
 
@@ -95,9 +150,22 @@ class FileStorageService(@Value("\${app.upload-dir}") uploadDir: String) {
             else -> "image/jpeg"
         }
 
+    private fun assertTenantOwnership(relativePath: String, tenantId: Long) {
+        val m = tenantPrefix.find(relativePath) ?: return // 兼容历史未分租户目录的存量文件
+        val owner = m.groupValues[1].toLongOrNull()
+        if (owner != tenantId) {
+            throw ApiException(ErrorCode.NOT_FOUND)
+        }
+    }
+
     private fun resolve(relativePath: String): Path {
+        if (relativePath.isBlank() || relativePath.startsWith("/") || relativePath.contains("\\")) {
+            throw ApiException(ErrorCode.BAD_REQUEST, "非法文件路径")
+        }
         val path = baseDir.resolve(relativePath).normalize()
-        if (!path.startsWith(baseDir)) throw ApiException(ErrorCode.BAD_REQUEST, "非法文件路径")
+        if (path == baseDir || !path.startsWith(baseDir)) {
+            throw ApiException(ErrorCode.BAD_REQUEST, "非法文件路径")
+        }
         return path
     }
 
@@ -105,10 +173,12 @@ class FileStorageService(@Value("\${app.upload-dir}") uploadDir: String) {
         if (head.size < 12) return false
         return when (ext) {
             "jpg", "jpeg" -> head[0] == 0xFF.toByte() && head[1] == 0xD8.toByte()
-            "png" -> head[0] == 0x89.toByte() && head[1] == 0x50.toByte()
+            "png" -> head[0] == 0x89.toByte() && head[1] == 0x50.toByte() &&
+                head[2] == 0x4E.toByte() && head[3] == 0x47.toByte()
             "webp" -> head[0] == 0x52.toByte() && head[1] == 0x49.toByte() &&
-                head[8] == 0x57.toByte() && head[9] == 0x45.toByte()
-            // MP4 容器：长度（4 字节）之后是 "ftyp"
+                head[2] == 0x46.toByte() && head[3] == 0x46.toByte() &&
+                head[8] == 0x57.toByte() && head[9] == 0x45.toByte() &&
+                head[10] == 0x42.toByte() && head[11] == 0x50.toByte()
             "m4a" -> head[4] == 'f'.code.toByte() && head[5] == 't'.code.toByte() &&
                 head[6] == 'y'.code.toByte() && head[7] == 'p'.code.toByte()
             else -> false

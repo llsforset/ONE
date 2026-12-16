@@ -212,6 +212,7 @@ fun ExpenseOverviewScreen(
     LaunchedEffect(loadTick, refreshTick) {
         try {
             loaded = repo.recordsExpenses()
+            overrides = emptyMap()
             loadFailed = false
         } catch (e: CancellationException) {
             throw e

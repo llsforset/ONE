@@ -6,11 +6,13 @@ import com.lensen.one.server.dto.CreateConversationBody
 import com.lensen.one.server.dto.MessageView
 import com.lensen.one.server.dto.ReadBody
 import com.lensen.one.server.dto.SendMessageBody
+import com.lensen.one.server.security.SecurityUtils
 import com.lensen.one.server.service.ChatService
 import com.lensen.one.server.service.FileStorageService
-import jakarta.servlet.http.HttpServletResponse
 import jakarta.validation.Valid
-import java.nio.file.Files
+import org.springframework.core.io.FileSystemResource
+import org.springframework.http.MediaType
+import org.springframework.http.ResponseEntity
 import org.springframework.web.bind.annotation.GetMapping
 import org.springframework.web.bind.annotation.PathVariable
 import org.springframework.web.bind.annotation.PostMapping
@@ -22,7 +24,10 @@ import org.springframework.web.bind.annotation.RestController
 
 @RestController
 @RequestMapping("/api/chat")
-class ChatController(private val chatService: ChatService, private val fileStorageService: FileStorageService) {
+class ChatController(
+    private val chatService: ChatService,
+    private val fileStorageService: FileStorageService,
+) {
 
     /** 会话列表（永久保留，按最近消息排序） */
     @GetMapping("/conversations")
@@ -51,23 +56,22 @@ class ChatController(private val chatService: ChatService, private val fileStora
     fun send(@Valid @RequestBody req: SendMessageBody): ApiResponse<MessageView> =
         ApiResponse.ok(chatService.send(req.conversationId, req))
 
-    /** 聊天图片（鉴权：只有会话双方能取，不支持无凭证直链） */
+    /** 聊天图片（鉴权：只有会话双方且同租户能取） */
     @GetMapping("/messages/{id}/image")
-    fun image(@PathVariable id: Long, response: HttpServletResponse) {
-        val path = chatService.messageImage(id)
-        val file = fileStorageService.open(path)
-        response.contentType = fileStorageService.mimeOf(path)
-        response.setHeader("Cache-Control", "private, max-age=3600")
-        Files.copy(file, response.outputStream)
-    }
+    fun image(@PathVariable id: Long): ResponseEntity<FileSystemResource> =
+        serveMedia(chatService.messageImage(id))
 
-    /** 聊天语音（同样只有会话双方能取） */
+    /** 聊天语音（同样只有会话双方且同租户能取，FileSystemResource 原生支持 Range） */
     @GetMapping("/messages/{id}/audio")
-    fun audio(@PathVariable id: Long, response: HttpServletResponse) {
-        val path = chatService.messageAudio(id)
-        val file = fileStorageService.open(path)
-        response.contentType = fileStorageService.mimeOf(path)
-        response.setHeader("Cache-Control", "private, max-age=3600")
-        Files.copy(file, response.outputStream)
+    fun audio(@PathVariable id: Long): ResponseEntity<FileSystemResource> =
+        serveMedia(chatService.messageAudio(id))
+
+    private fun serveMedia(path: String): ResponseEntity<FileSystemResource> {
+        val file = fileStorageService.openForRead(path, SecurityUtils.principal().tenantId)
+        return ResponseEntity.ok()
+            .contentType(MediaType.parseMediaType(fileStorageService.mimeOf(path)))
+            .header("Cache-Control", "private, max-age=3600")
+            .header("X-Content-Type-Options", "nosniff")
+            .body(FileSystemResource(file))
     }
 }

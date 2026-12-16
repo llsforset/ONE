@@ -1,11 +1,11 @@
 #!/usr/bin/env bash
 # ONE server 冒烟测试
 # 只测「挂了就得马上修」的：主流程走得通、权限和租户边界、成员的可见范围、几个容易回归的业务规则
-# （旧版 App 兼容、必须显式置空的字段、结算和还款互不影响、保留期判定、待办已下线）。
+# （必须显式置空的字段、结算和还款互不影响、保留期判定、待办已下线、安全与令牌吊销）。
 # 不进冒烟的：同一个响应里逐字段回显、同一个校验在不同接口各测一遍、已经下线的功能。
 # 相关联的几项合成一项比元组，失败时照样看得出是哪个字段不对。
-# 覆盖：认证/租户隔离/权限/账单提交→审批/驳回/直接添加/账目详情修改/审核分配/成员只看自己的账单/待办已下线/
-#       聊天与已读/长连接推送与数据实时同步/改关联人一起改/当前未还/保留期/角色管理/两种视图（默认报销、管理员打开账目）/收款方名单/用户 ID 保护名单/一笔账多张材料/使用反馈（含红点）/备注名称/删除账号
+# 覆盖：认证/租户隔离/权限/令牌吊销/账单提交→审批/驳回/直接添加/账目详情修改/审核分配/成员只看自己的账单/待办已下线/
+#       聊天与已读/长连接推送与数据实时同步/改关联人一起改/保留期/角色管理/两种视图（默认报销、管理员打开账目）/收款方名单/用户 ID 保护名单/一笔账多张材料/使用反馈（含红点）/备注名称/删除账号
 set -u
 BASE=${SERVER_URL:-http://127.0.0.1:8090}
 SUF=$$
@@ -39,7 +39,7 @@ TOKEN_A=$(echo "$RA" | jget "d['data']['accessToken']")
 ADMIN_ID=$(echo "$RA" | jget "d['data']['member']['id']")
 CHAT_A=$(echo "$RA" | jget "d['data']['member']['chatId']")
 JOIN=$(echo "$RA" | jget "d['data']['member']['joinCode']")
-check "注册租户A管理员" "$(echo "$RA" | jget "d['code']")" 0
+check "注册租户A管理员（含32位推送别名）" "$(echo "$RA" | jget "(d['code'], len(d['data']['member'].get('pushAlias') or ''))")" "(0, 32)"
 CHS=$(api GET /api/channels "$TOKEN_A" "")
 check "渠道种子=花呗+信用卡" "$(echo "$CHS" | python3 -c "import json,sys; names=[x['name'] for x in json.load(sys.stdin)['data']]; print('花呗' in names and '信用卡' in names)")" "True"
 HUA=$(echo "$CHS" | python3 -c "import json,sys; print([x['id'] for x in json.load(sys.stdin)['data'] if x['name']=='花呗'][0])")
@@ -71,7 +71,7 @@ check "admin2 建号后可登录" "$(echo "$TOKEN_A2" | wc -c | tr -d ' ' | awk 
 check "未指派时admin2也可见待审核" "$(api GET "/api/records?pending=true" "$TOKEN_A2" "" | jlen)" "1"
 AS=$(api PUT "/api/review-assignments/$STAFF_ID" "$TOKEN_A" "{\"adminId\":$ADMIN_ID}")
 IMG2=$(up "$TOKEN_S" "$TMP.png" image/png | jget "d['data']['path']")
-SB2=$(api POST /api/records "$TOKEN_S" "{\"type\":\"BILL\",\"channelId\":$HUA,\"amount\":\"800.00\",\"imagePath\":\"$IMG2\"}")
+SB2=$(api POST /api/records "$TOKEN_S" "{\"type\":\"BILL\",\"channelId\":$HUA,\"amount\":\"800.00\",\"imagePaths\":[\"$IMG2\"]}")
 SB2ID=$(echo "$SB2" | jget "d['data']['id']")
 check "指派后管家A可见待审核(2条)" "$(api GET "/api/records?pending=true" "$TOKEN_A" "" | jlen)" "2"
 check "指派后admin2看不到小张的新单" "$(api GET "/api/records?pending=true" "$TOKEN_A2" "" | jlen)" "0"
@@ -105,7 +105,7 @@ IMG_A=$(up "$TOKEN_A" "$TMP.png" image/png | jget "d['data']['path']")
 curl -s -N -m 8 -H "Authorization: Bearer $TOKEN_A2" "$BASE/api/push/stream" > "$TMP.sse2" 2>/dev/null &
 SSE2_PID=$!
 for i in 1 2 3 4 5 6; do [ -s "$TMP.sse2" ] && break; sleep 0.5; done
-AB=$(api POST /api/records "$TOKEN_A" "{\"type\":\"BILL\",\"relatedMemberId\":$STAFF_ID,\"channelId\":$HUA,\"amount\":\"30000.00\",\"occurAt\":\"2026-12-01 09:00:00\",\"repayAt\":\"2026-12-21 09:00:00\",\"imagePath\":\"$IMG_A\"}")
+AB=$(api POST /api/records "$TOKEN_A" "{\"type\":\"BILL\",\"relatedMemberId\":$STAFF_ID,\"channelId\":$HUA,\"amount\":\"30000.00\",\"occurAt\":\"2026-12-01 09:00:00\",\"repayAt\":\"2026-12-21 09:00:00\",\"imagePaths\":[\"$IMG_A\"]}")
 ABID=$(echo "$AB" | jget "d['data']['id']")
 check "直接添加：已生效、默认未结算未还款、人物=关联账号" "$(echo "$AB" | jget "(d['data']['status'], d['data']['settlement'], d['data']['repayment'], d['data']['personName'])")" "('APPROVED', 'UNSETTLED', 'UNPAID', '小张')"
 # 直接添加的没走过审核，不进已审核列表；提交后审过（通过、驳回）的都还在
@@ -131,10 +131,13 @@ check "管理员没填关联人提交的账单仍走审核" "$(api POST /api/rec
 
 echo "=== 8. 成员只看自己的账单（日历、未来列表、详情、图片都只限自己名下的） ==="
 IMG_O=$(up "$TOKEN_A" "$TMP.png" image/png | jget "d['data']['path']")
-OID=$(api POST /api/records "$TOKEN_A" "{\"type\":\"BILL\",\"personName\":\"王五$SUF\",\"channelId\":$HUA,\"amount\":\"77.00\",\"occurAt\":\"2026-12-05 09:00:00\",\"repayAt\":\"2026-12-25 09:00:00\",\"imagePath\":\"$IMG_O\"}" | jget "d['data']['id']")
-check "管理员的12月日历有别人名下的账单" "$(api GET "/api/records?month=2026-12" "$TOKEN_A" "" | python3 -c "import json,sys; ids={x['id'] for x in json.load(sys.stdin)['data'] if x['type']=='BILL'}; print({$MPID,$OID} <= ids)")" "True"
-check "成员的12月日历只有自己名下的账单" "$(api GET "/api/records?month=2026-12" "$TOKEN_S" "" | python3 -c "import json,sys; ids={x['id'] for x in json.load(sys.stdin)['data'] if x['type']=='BILL'}; print(ids=={$SBID,$SB2ID,$ABID})")" "True"
-check "成员的未来列表没有别人的账单" "$(api GET "/api/records?future=true" "$TOKEN_S" "" | python3 -c "import json,sys; ids={x['id'] for x in json.load(sys.stdin)['data'] if x['type']=='BILL'}; print(ids <= {$SBID,$SB2ID,$ABID})")" "True"
+OID=$(api POST /api/records "$TOKEN_A" "{\"type\":\"BILL\",\"personName\":\"王五$SUF\",\"channelId\":$HUA,\"amount\":\"77.00\",\"occurAt\":\"2026-12-05 09:00:00\",\"repayAt\":\"2026-12-25 09:00:00\",\"imagePaths\":[\"$IMG_O\"]}" | jget "d['data']['id']")
+R_A12=$(api GET "/api/records?month=2026-12" "$TOKEN_A" "" | python3 -c "import json,sys; ids={x['id'] for x in json.load(sys.stdin)['data'] if x['type']=='BILL'}; print({$MPID,$OID} <= ids)")
+check "管理员的12月日历有别人名下的账单" "$R_A12" "True"
+R_S12=$(api GET "/api/records?month=2026-12" "$TOKEN_S" "" | python3 -c "import json,sys; ids={x['id'] for x in json.load(sys.stdin)['data'] if x['type']=='BILL'}; print(ids=={$SBID,$SB2ID,$ABID})")
+check "成员的12月日历只有自己名下的账单" "$R_S12" "True"
+R_SF=$(api GET "/api/records?future=true" "$TOKEN_S" "" | python3 -c "import json,sys; ids={x['id'] for x in json.load(sys.stdin)['data'] if x['type']=='BILL'}; print(ids <= {$SBID,$SB2ID,$ABID})")
+check "成员的未来列表没有别人的账单" "$R_SF" "True"
 ALL_A=$(api GET "/api/records?all=true" "$TOKEN_A" "" | python3 -c "import json,sys; ids={x['id'] for x in json.load(sys.stdin)['data']}; print({$MPID,$OID} <= ids)")
 ALL_S=$(api GET "/api/records?all=true" "$TOKEN_S" "" | python3 -c "import json,sys; d=json.load(sys.stdin)['data']; ids={x['id'] for x in d}; print(ids <= {$SBID,$SB2ID,$ABID} and ids != set(), all(x['repayAt'] is None and x['repayment'] is None for x in d))")
 check "账目总览的全部账单：管理员全租户；成员只有自己名下的、不带还款时间和状态" "$ALL_A:$ALL_S" "True:True True"
@@ -145,7 +148,7 @@ check "挂在自己账号下的账单(管理员直接添加)成员能看" "$(api
 
 echo "=== 9. 少量必留的校验 ==="
 check "非法金额(3位小数/0/负数)都被拒" "$(for a in 123.456 0.00 -5.00; do api POST /api/records "$TOKEN_S" "{\"type\":\"BILL\",\"channelId\":$HUA,\"amount\":\"$a\"}" | jget "d['code']"; done | tr '\n' ' ' | sed 's/ $//')" "40000 40000 40000"
-check "成员查待审核=403" "$(api GET "/api/records?pending=true" "$TOKEN_S" "" | jget "d['code']")" 40301
+check "成员查待审核=403；成员不能删已审核账单=403；成员查保留期=403" "$(api GET "/api/records?pending=true" "$TOKEN_S" "" | jget "d['code']"):$(api DELETE "/api/records/$ABID" "$TOKEN_S" "" | jget "d['code']"):$(api GET /api/retention "$TOKEN_S" "" | jget "d['code']")" "40301:40301:40301"
 
 echo "=== 10. 角色管理 + 最后管理员保护 ==="
 NEWBIE=$(api POST /api/members "$TOKEN_A" "{\"username\":\"newbie$SUF\",\"password\":\"ONEpw12345678\",\"displayName\":\"新人\",\"role\":\"MEMBER\"}" | jget "d['data']['id']")
@@ -163,17 +166,15 @@ check "跨租户修改=404" "$(api PUT "/api/records/$ABID" "$SOLO_TOK" '{"settl
 UB=$(api PUT "/api/records/$ABID" "$TOKEN_A" "{\"settlement\":\"SETTLED\",\"repayAt\":\"2026-12-25 10:00:00\",\"amount\":\"29999.50\",\"channelId\":$XYK}")
 check "修改账单：结算/还款时间/金额/渠道生效，没传的转账时间不变" "$(echo "$UB" | jget "(d['data']['settlement'], d['data']['repayAt'], str(d['data']['amount']), d['data']['channelName'], d['data']['occurAt'])")" "('SETTLED', '2026-12-25 10:00:00', '29999.50', '信用卡', '2026-12-01 09:00:00')"
 check "被驳回的账单不可修改=400" "$(api PUT "/api/records/$SB3ID" "$TOKEN_A" '{"settlement":"SETTLED"}' | jget "d['code']")" 40000
-check "添加时材料不存在=400" "$(api POST /api/records "$TOKEN_A" "{\"type\":\"BILL\",\"relatedMemberId\":$STAFF_ID,\"channelId\":$HUA,\"amount\":\"1.00\",\"occurAt\":\"2026-12-01 09:00:00\",\"repayAt\":\"2026-12-21 09:00:00\",\"imagePath\":\"209901/not-exist.png\"}" | jget "d['code']")" 40000
-check "移除材料" "$(api PUT "/api/records/$ABID" "$TOKEN_A" '{"removeImage":true}' | jget "d['data']['imagePath']")" "None"
-# 旧版 App 的两条路：老的结算接口、新的修改接口只传结算。那时「已结」就是钱还了，所以两个状态一起改
-api PUT "/api/records/$ABID/settlement" "$TOKEN_A" '{"settled":false}' >/dev/null
-check "旧结算接口：结算和还款一起改" "$(api GET "/api/records/$ABID" "$TOKEN_A" "" | jget "(d['data']['settlement'], d['data']['repayment'])")" "('UNSETTLED', 'UNPAID')"
-# 结算（转账日条目）和还款（还款日条目）是两个独立的状态：新版 App 两个都带上，各改各的
-NR=$(api PUT "/api/records/$ABID" "$TOKEN_A" '{"settlement":"SETTLED","repayment":"UNPAID"}')
+check "添加时材料不存在=400" "$(api POST /api/records "$TOKEN_A" "{\"type\":\"BILL\",\"relatedMemberId\":$STAFF_ID,\"channelId\":$HUA,\"amount\":\"1.00\",\"occurAt\":\"2026-12-01 09:00:00\",\"repayAt\":\"2026-12-21 09:00:00\",\"imagePaths\":[\"209901/not-exist.png\"]}" | jget "d['code']")" 40000
+check "移除材料" "$(api PUT "/api/records/$ABID" "$TOKEN_A" '{"imagePaths":[]}' | jget "d['data']['imagePaths']")" "[]"
+# 结算（转账日条目）和还款（还款日条目）是两个独立的状态，各自修改互不影响
+NR=$(api PUT "/api/records/$ABID" "$TOKEN_A" '{"settlement":"SETTLED"}')
 check "只改结算：还款状态不动" "$(echo "$NR" | jget "(d['data']['settlement'], d['data']['repayment'])")" "('SETTLED', 'UNPAID')"
 NR2=$(api PUT "/api/records/$ABID" "$TOKEN_A" '{"repayment":"REPAID"}')
 check "只改还款：结算状态不动" "$(echo "$NR2" | jget "(d['data']['settlement'], d['data']['repayment'])")" "('SETTLED', 'REPAID')"
-check "新接口只传结算(旧版App)：还款跟着改" "$(api PUT "/api/records/$ABID" "$TOKEN_A" '{"settlement":"UNSETTLED"}' | jget "(d['data']['settlement'], d['data']['repayment'])")" "('UNSETTLED', 'UNPAID')"
+check "只改回未结算：还款状态仍不动" "$(api PUT "/api/records/$ABID" "$TOKEN_A" '{"settlement":"UNSETTLED"}' | jget "(d['data']['settlement'], d['data']['repayment'])")" "('UNSETTLED', 'REPAID')"
+api PUT "/api/records/$ABID" "$TOKEN_A" '{"repayment":"UNPAID"}' >/dev/null
 PBID=$(api POST /api/records "$TOKEN_A2" "{\"type\":\"BILL\",\"channelId\":$HUA,\"amount\":\"5.00\"}" | jget "d['data']['id']")
 check "提交人自己看得到待审核的账单" "$(api GET "/api/records/$PBID" "$TOKEN_A2" "" | jget "d['code']")" 0
 # 还款提醒时间：审批时能单独设；清除必须显式置空（updateById 会跳过 null）
@@ -189,7 +190,9 @@ echo "=== 12. 资料 / 改密 ==="
 TOKEN_S=$(api POST /api/auth/login "" "{\"username\":\"staff$SUF\",\"password\":\"ONEpw12345678\"}" | jget "d['data']['accessToken']")
 check "改昵称" "$(api PUT /api/auth/profile "$TOKEN_S" '{"displayName":"小张改"}' | jget "d['data']['displayName']")" "小张改"
 check "改昵称后账目人物跟随" "$(api GET "/api/records/$SB2ID" "$TOKEN_S" "" | jget "d['data']['personName']")" "小张改"
+OLD_TOKEN_S="$TOKEN_S"
 check "改密成功" "$(api PUT /api/auth/password "$TOKEN_S" '{"oldPassword":"ONEpw12345678","newPassword":"NEWpw12345678"}' | jget "d['code']")" 0
+check "改密后旧 AccessToken 立即失效=401" "$(api GET /api/auth/me "$OLD_TOKEN_S" "" | jget "d['code']")" 40100
 LOGIN_RAW=$(api POST /api/auth/login "" "{\"username\":\"staff$SUF\",\"password\":\"NEWpw12345678\"}")
 check "新密码登录成功" "$(echo "$LOGIN_RAW" | jget "d['code']")" 0
 TOKEN_S=$(echo "$LOGIN_RAW" | jget "d['data']['accessToken']")
@@ -216,7 +219,7 @@ check "关掉内置推送" "$(api PUT /api/auth/push-sse "$TOKEN_A" '{"sse":fals
 check "管理员拉到消息，内容正确" "$(api GET "/api/chat/messages?conversationId=$CONV&sinceId=0" "$TOKEN_A" "" | jget "d['data'][0]['content']")" "这周转你5000，查收"
 check "非参与者查看=404" "$(api GET "/api/chat/messages?conversationId=$CONV&sinceId=0" "$TOKEN_A2" "" | jget "d['code']")" 40400
 
-echo "=== 14. 会话已读 / 当前未还 / 保留期预估 ==="
+echo "=== 14. 会话已读 / 保留期预估 ==="
 # --- 会话已读：未读数 = 对方发来、在我已读位置之后的消息 ---
 conv_unread() { api GET /api/chat/conversations "$1" "" | python3 -c "import json,sys; d=json.load(sys.stdin)['data']; print([x['unread'] for x in d if x['id']==$CONV])"; }
 LAST_ID=$(api GET "/api/chat/messages?conversationId=$CONV&sinceId=0" "$TOKEN_A" "" | jget "d['data'][-1]['id']")
@@ -245,34 +248,28 @@ voice_code() { curl -s -o /dev/null -w '%{http_code}' -H "Authorization: Bearer 
 check "语音：会话方能取 200，非参与者 404" "$(voice_code "$TOKEN_A"):$(voice_code "$TOKEN_A2")" "200:404"
 check "会话列表最后一条的预览是「[语音]」" "$(api GET /api/chat/conversations "$TOKEN_A" "" | python3 -c "import json,sys; d=json.load(sys.stdin)['data']; print([x['lastMessage'] for x in d if x['id']==$CONV])")" "['[语音]']"
 
-# --- 当前未还：已审核 + 未还款，不分月份；成员只看自己名下的 ---
-OWN_BEFORE=$(api GET /api/records/outstanding "$TOKEN_S" "")
-check "成员的当前未还只汇总自己" "$(echo "$OWN_BEFORE" | jlen)" "1"
-CNT_BEFORE=$(echo "$OWN_BEFORE" | jget "d['data'][0]['count']")
-check "未还笔数 ≥ 2(两笔审批通过的小张账单)" "$(python3 -c "print($CNT_BEFORE >= 2)")" "True"
-# 只改结算（新版 App 的改法）：还款状态不动，这笔账仍在「当前未还」里
-api PUT "/api/records/$SB2ID" "$TOKEN_A" '{"settlement":"SETTLED","repayment":"UNPAID"}' >/dev/null
-check "只改结算不影响当前未还" "$(api GET /api/records/outstanding "$TOKEN_S" "" | jget "d['data'][0]['count']")" "$CNT_BEFORE"
-# 标记已还款：从「当前未还」里消失
-api PUT "/api/records/$SB2ID" "$TOKEN_A" '{"repayment":"REPAID"}' >/dev/null
-check "标记已还款后未还笔数减 1" "$(api GET /api/records/outstanding "$TOKEN_S" "" | jget "d['data'][0]['count']")" "$((CNT_BEFORE-1))"
-api PUT "/api/records/$SB2ID" "$TOKEN_A" '{"settlement":"UNSETTLED","repayment":"UNPAID"}' >/dev/null
-check "管理员的当前未还含手写人物" "$(api GET /api/records/outstanding "$TOKEN_A" "" | python3 -c "import json,sys; d=json.load(sys.stdin)['data']; print(any(x['personName']=='李四改$SUF' for x in d))")" "True"
-check "未还款的账单明细笔数 = 未还汇总笔数" "$(api GET /api/records/unpaid "$TOKEN_S" "" | jlen)" "$CNT_BEFORE"
 check "成员端看不到结算和还款状态" "$(api GET "/api/records/$SB2ID" "$TOKEN_S" "" | jget "(d['data']['settlement'], d['data']['repayment'])")" "(None, None)"
 
-# --- 保留期：受影响笔数和定时清理是同一个判定 ---
+# --- 保留期：除了未结清和未审核的未完成态，其余超期终态都清理 ---
 A12=$(api GET /api/retention "$TOKEN_A" "" | jget "d['data']['affected']['12']")
+# 1) 已结清（结算+还款）的老账单 → 计入清理
 OLD_S=$(api POST /api/records "$TOKEN_A" "{\"type\":\"BILL\",\"personName\":\"老账$SUF\",\"channelId\":$HUA,\"amount\":\"10.00\",\"occurAt\":\"2020-01-01 09:00:00\",\"repayAt\":\"2020-02-01 09:00:00\"}" | jget "d['data']['id']")
-api PUT "/api/records/$OLD_S" "$TOKEN_A" '{"settlement":"SETTLED"}' >/dev/null
+api PUT "/api/records/$OLD_S" "$TOKEN_A" '{"settlement":"SETTLED","repayment":"REPAID"}' >/dev/null
+# 2) 已结清的老报销单 → 计入清理
+OLD_E=$(api POST /api/records "$TOKEN_A" '{"type":"EXPENSE","title":"老报销","amount":"20.00","occurAt":"2020-01-01 09:00:00"}' | jget "d['data']['id']")
+api POST "/api/records/$OLD_E/approve" "$TOKEN_A" '{}' >/dev/null
+api PUT "/api/records/$OLD_E" "$TOKEN_A" '{"settlement":"SETTLED"}' >/dev/null
+# 3) 未结算的老报销单 → 保留
+OLD_E_UN=$(api POST /api/records "$TOKEN_A" '{"type":"EXPENSE","title":"未结老报销","amount":"21.00","occurAt":"2020-01-01 09:00:00"}' | jget "d['data']['id']")
+api POST "/api/records/$OLD_E_UN/approve" "$TOKEN_A" '{}' >/dev/null
+# 4) 未结清的老账单 / 待审核的老账单 → 保留
 api POST /api/records "$TOKEN_A" "{\"type\":\"BILL\",\"personName\":\"老账$SUF\",\"channelId\":$HUA,\"amount\":\"11.00\",\"occurAt\":\"2020-01-01 09:00:00\",\"repayAt\":\"2020-02-01 09:00:00\"}" >/dev/null
-# 待审核、但转账日期很早：补录来审核的账，不该没审就被算作过期
 api POST /api/records "$TOKEN_A" "{\"type\":\"BILL\",\"channelId\":$HUA,\"amount\":\"12.00\",\"occurAt\":\"2020-01-01 09:00:00\"}" >/dev/null
 B12=$(api GET /api/retention "$TOKEN_A" "" | jget "d['data']['affected']['12']")
-check "结算和还款都完成的老账计入过期(其他不计)" "$B12" "$((A12+1))"
+check "已结清老账单+已结清老报销单计入过期(未结清/待审核不计)" "$B12" "$((A12+2))"
 # 已结算但没还款 / 已还款但没结算：只要有一个没完成就不能清理
 OS1=$(api POST /api/records "$TOKEN_A" "{\"type\":\"BILL\",\"personName\":\"老账$SUF\",\"channelId\":$HUA,\"amount\":\"13.00\",\"occurAt\":\"2020-01-01 09:00:00\",\"repayAt\":\"2020-02-01 09:00:00\"}" | jget "d['data']['id']")
-api PUT "/api/records/$OS1" "$TOKEN_A" '{"settlement":"SETTLED","repayment":"UNPAID"}' >/dev/null
+api PUT "/api/records/$OS1" "$TOKEN_A" '{"settlement":"SETTLED"}' >/dev/null
 OS2=$(api POST /api/records "$TOKEN_A" "{\"type\":\"BILL\",\"personName\":\"老账$SUF\",\"channelId\":$HUA,\"amount\":\"14.00\",\"occurAt\":\"2020-01-01 09:00:00\",\"repayAt\":\"2020-02-01 09:00:00\"}" | jget "d['data']['id']")
 api PUT "/api/records/$OS2" "$TOKEN_A" '{"repayment":"REPAID"}' >/dev/null
 check "已结算未还款、已还款未结算的老账都不清理" "$(api GET /api/retention "$TOKEN_A" "" | jget "d['data']['affected']['12']")" "$B12"
@@ -294,12 +291,11 @@ SVE=$(api POST /api/records "$TOKEN_P" '{"type":"EXPENSE","title":"打车","amou
 SVE_ID=$(echo "$SVE" | jget "d['data']['id']")
 CODES="$(api POST /api/records "$TOKEN_P" "{\"type\":\"BILL\",\"channelId\":$HUA2,\"amount\":\"1.00\"}" | jget "d['code']")"
 CODES="$CODES $(api GET "/api/records?mine=true" "$TOKEN_P" "" | jget "d['code']")"
-CODES="$CODES $(api GET /api/records/outstanding "$TOKEN_P" "" | jget "d['code']")"
 CODES="$CODES $(api GET "/api/records?all=true" "$TOKEN_P" "" | jget "d['code']")"
 CODES="$CODES $(api GET /api/channels "$TOKEN_P" "" | jget "d['code']")"
 CODES="$CODES $(echo "$SVE" | jget "d['code']")"
 CODES="$CODES $(api GET "/api/records?expenses=true" "$TOKEN_P" "" | jget "d['code']")"
-check "新成员默认是报销视图：记账 / 未还 / 账目总览 / 渠道拒绝；我的提交、报销、报销总览照常" "$(echo "$RP" | jget "d['data']['member']['simpleView']"):$CODES" "True:40301 0 40301 40301 40301 0 0"
+check "新成员默认是报销视图：记账 / 账目总览 / 渠道拒绝；我的提交、报销、报销总览照常" "$(echo "$RP" | jget "d['data']['member']['simpleView']"):$CODES" "True:40301 0 40301 40301 0 0"
 check "报销单提交后待审核、不进日历；报销视图的日历里看不到账单" "$(echo "$SVE" | jget "(d['data']['type'], d['data']['status'])"):$(api GET "/api/records?month=2026-12" "$TOKEN_P" "" | jlen)" "('EXPENSE', 'PENDING'):0"
 # 管理员给 TA 打开账目视图：能提交账单了，已通过的账单进自己的日历
 SVON=$(api PUT "/api/members/$PLAIN_ID/simple-view" "$SOLO_TOK" '{"simpleView":false}')
@@ -378,19 +374,19 @@ check "名单按用户 ID 排着列出来" "$(api GET /api/members/id-protection
 DI=$(api DELETE "/api/members/id-protection/$CHAT_IN" "$TOKEN_G" "" | jget "d['code']")
 check "移出名单后：他又加不了名单里的人，名单里也只剩一个" "$DI:$(api POST /api/chat/conversations "$TOKEN_IN" "{\"peerChatId\":\"$CHAT_G\"}" | jget "d['code']"):$(api GET /api/members/id-protection "$TOKEN_G" "" | jget "[x['chatId'] for x in d['data']]")" "0:40400:['$CHAT_G']"
 
-echo "=== 19. 一笔账多张材料（第一张一直在 imagePath 里，旧版 App 只认它） ==="
+echo "=== 19. 一笔账多张材料 ==="
 IMA=$(up "$TOKEN_A" "$TMP.png" image/png | jget "d['data']['path']")
 IMB=$(up "$TOKEN_A" "$TMP.png" image/png | jget "d['data']['path']")
 MBODY="{\"type\":\"BILL\",\"personName\":\"多图$SUF\",\"channelId\":$HUA,\"amount\":\"5.00\",\"occurAt\":\"2026-12-01 09:00:00\",\"repayAt\":\"2026-12-21 09:00:00\""
 MB=$(api POST /api/records "$TOKEN_A" "$MBODY,\"imagePaths\":[\"$IMA\",\"$IMB\"]}")
 MBID=$(echo "$MB" | jget "d['data']['id']")
-check "存多张材料：全部返回，第一张也在 imagePath 里" "$(echo "$MB" | jget "(d['data']['imagePaths'], d['data']['imagePath'] == '$IMA')")" "(['$IMA', '$IMB'], True)"
+check "存多张材料：全部返回" "$(echo "$MB" | jget "d['data']['imagePaths']")" "['$IMA', '$IMB']"
 CODE2=$(curl -s -o /dev/null -w '%{http_code}' -H "Authorization: Bearer $TOKEN_A" "$BASE/api/records/$MBID/image/1")
 CODE3=$(curl -s -o /dev/null -w '%{http_code}' -H "Authorization: Bearer $TOKEN_A" "$BASE/api/records/$MBID/image/2")
 check "第二张材料取得到，没有第三张=404" "$CODE2:$CODE3" "200:404"
-ONE=$(api PUT "/api/records/$MBID" "$TOKEN_A" "{\"imagePaths\":[\"$IMB\"]}" | jget "(d['data']['imagePaths'], d['data']['imagePath'] == '$IMB')")
-NONE=$(api PUT "/api/records/$MBID" "$TOKEN_A" '{"removeImage":true}' | jget "(d['data']['imagePaths'], d['data']['imagePath'])")
-check "改账单：整份清单替换成一张；旧版 App 的移除还是全删掉" "$ONE:$NONE" "(['$IMB'], True):([], None)"
+ONE=$(api PUT "/api/records/$MBID" "$TOKEN_A" "{\"imagePaths\":[\"$IMB\"]}" | jget "d['data']['imagePaths']")
+NONE=$(api PUT "/api/records/$MBID" "$TOKEN_A" '{"imagePaths":[]}' | jget "d['data']['imagePaths']")
+check "改账单：整份清单替换与清空" "$ONE:$NONE" "['$IMB']:[]"
 TEN=$(printf '"209912/x%d.png",' 1 2 3 4 5 6 7 8 9 10 | sed 's/,$//')
 check "材料超过 9 张=400" "$(api POST /api/records "$TOKEN_A" "$MBODY,\"imagePaths\":[$TEN]}" | jget "d['code']")" 40000
 
@@ -408,7 +404,7 @@ FBAID=$(echo "$FBA" | jget "d['data']['id']")
 UN_A=$(api GET /api/feedback/unread "$TOKEN_A" "" | jget "d['data']['count']")
 UN_A2=$(api GET /api/feedback/unread "$TOKEN_A2" "" | jget "d['data']['count']")
 UN_S=$(api GET /api/feedback/unread "$TOKEN_S" "" | jget "d['data']['count']")
-check "红点：有人提了反馈，没看过的管理员那儿有（自己提的不算），成员恒为 0" "$UN_A:$UN_A2:$UN_S" "2:0:0"
+check "红点：有人提了反馈，没看过的管理员那儿有（自己提的不算且不吞他人未读），成员恒为 0" "$UN_A:$UN_A2:$UN_S" "2:1:0"
 SEEN1=$(api POST /api/feedback/seen "$TOKEN_A" "{\"maxId\":$FBAID}" | jget "d['code']")
 UN_AFTER=$(api GET /api/feedback/unread "$TOKEN_A" "" | jget "d['data']['count']")
 SEEN2=$(api POST /api/feedback/seen "$TOKEN_A" "{\"maxId\":$FBID}" | jget "d['code']")
@@ -435,5 +431,5 @@ TMPLOGIN=$(api POST /api/auth/login "" "{\"username\":\"tmp$SUF\",\"password\":\
 check "删除账号的边界" "$DELS:$TMPLOGIN:$(api GET /api/feedback "$TOKEN_G"  "" | jget "[x['id'] for x in d['data']]")" "40000:40301:0:40101:[]"
 
 echo "========== 结果: $pass 通过 / $fail 失败 =========="
-rm -f "$TMP.png"
+rm -f "$TMP.png" "$TMP.m4a" "$TMP.sse" "$TMP.sse2" "$TMP.ssep"
 exit $fail

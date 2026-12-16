@@ -86,6 +86,23 @@ class AccountStore(
         save(state.copy(current = null, accounts = state.accounts.filterNot { it.key == state.current }))
     }
 
+    /** 忘记密码清空本机所有已保存账号 */
+    fun clearAll() = withAccountLock {
+        save(StoredAccounts())
+    }
+
+    /** 移除指定账号（只删 key 对应的那条，不影响用户刚切到的其他账号） */
+    fun clearAccount(key: String) = withAccountLock {
+        val state = decoded()
+        val nextCurrent = if (state.current == key) null else state.current
+        save(state.copy(current = nextCurrent, accounts = state.accounts.filterNot { it.key == key }))
+    }
+
+    /** 按 key 查账号（含令牌） */
+    fun account(key: String): SavedAccount? = withAccountLock {
+        decoded().accounts.firstOrNull { it.key == key }
+    }
+
     /** 登录过的账号，最近用的在前 */
     fun accounts(): List<SavedAccount> = withAccountLock { decoded().accounts.sortedByDescending { it.usedAt } }
 
@@ -139,6 +156,16 @@ class AccountStore(
         val state = decoded()
         val now = now()
         save(state.copy(accounts = state.accounts.map { if (it.key == key) it.withTokens(session, now) else it }))
+    }
+
+    /** CAS 更新指定账号令牌：仅当该账号仍存在且旧 refreshToken 匹配时写入，避免覆盖新登录态 */
+    fun updateTokensIfMatches(key: String, oldRefreshToken: String, session: StoredSession): Boolean = withAccountLock {
+        val state = decoded()
+        val target = state.accounts.firstOrNull { it.key == key } ?: return@withAccountLock false
+        if (target.refreshToken != oldRefreshToken) return@withAccountLock false
+        val now = now()
+        save(state.copy(accounts = state.accounts.map { if (it.key == key) it.withTokens(session, now) else it }))
+        true
     }
 
     /** 现在存的是什么。第一次用的时候把旧版那一份会话认成一个账号（资料等「我是谁」回来再补上） */

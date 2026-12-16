@@ -21,28 +21,8 @@ class OneRepository(private val api: ApiClient, decoy: Boolean = false) {
         return tokens.member
     }
 
-    suspend fun register(
-        username: String,
-        password: String,
-        displayName: String,
-        mode: String,
-        joinCode: String?,
-        tenantName: String?,
-    ): MemberInfo {
-        val tokens = api.post<TokenResponse, RegisterBody>(
-            "/api/auth/register",
-            RegisterBody(
-                username = username.trim(),
-                password = password,
-                displayName = displayName.trim().ifBlank { username.trim() },
-                mode = mode,
-                joinCode = joinCode?.takeIf { it.isNotBlank() },
-                tenantName = tenantName?.takeIf { it.isNotBlank() },
-            ),
-        ).data ?: throw ApiException(50000, "注册结果为空")
-        saveSession(tokens, username)
-        return tokens.member
-    }
+    /** 退出登录前尽力通知服务端吊销 refreshToken 并断开推送连接 */
+    suspend fun logoutSession(session: StoredSession) = api.logoutSession(session)
 
     suspend fun me(): MemberInfo = api.get<MemberInfo>("/api/auth/me").data ?: throw SessionExpiredException()
 
@@ -123,16 +103,9 @@ class OneRepository(private val api: ApiClient, decoy: Boolean = false) {
         payee = payee?.trim()?.takeIf { it.isNotEmpty() },
     ))
 
-    /** 材料：清单原样交给服务端，第一张另外放进 imagePath（老服务端只认它） */
     private suspend fun createBill(body: CreateRecordBody): RecordView =
-        api.post<RecordView, CreateRecordBody>(
-            "/api/records",
-            body.copy(imagePath = body.imagePaths?.firstOrNull()),
-        ).data ?: throw ApiException(50000, "创建结果为空")
-
-    /** 当前还没还的账单明细（不分月份，和结算状态无关）：账目总览里点「待还」之后看是哪几笔（成员端用） */
-    suspend fun unpaidBills(): List<RecordView> =
-        api.get<List<RecordView>>("/api/records/unpaid").data.orEmpty()
+        api.post<RecordView, CreateRecordBody>("/api/records", body)
+            .data ?: throw ApiException(50000, "创建结果为空")
 
     /** 审批通过：管理员填写还款时间（可单独设还款提醒时间），可修正转账时间、渠道、金额；关联人沿用提交时绑定的账号 */
     suspend fun approve(
@@ -154,21 +127,12 @@ class OneRepository(private val api: ApiClient, decoy: Boolean = false) {
             ),
         ).data ?: throw ApiException(50000, "审批结果为空")
 
-    /**
-     * 卡片上直接切换结算状态（转账日条目）/ 还款状态（还款日条目）。
-     * 另一个状态原样带上：服务端靠「有没有带 repayment」区分新旧版 App，只传结算的话会按老语义把还款一起改了。
-     */
+    /** 卡片上直接切换结算状态（转账日条目）/ 还款状态（还款日条目），两个状态各自独立 */
     suspend fun setSettled(record: RecordView, settled: Boolean): RecordView =
-        updateBill(
-            record.id,
-            UpdateBillBody(settlement = if (settled) "SETTLED" else "UNSETTLED", repayment = record.repayment),
-        )
+        updateBill(record.id, UpdateBillBody(settlement = if (settled) "SETTLED" else "UNSETTLED"))
 
     suspend fun setRepaid(record: RecordView, repaid: Boolean): RecordView =
-        updateBill(
-            record.id,
-            UpdateBillBody(repayment = if (repaid) "REPAID" else "UNPAID", settlement = record.settlement),
-        )
+        updateBill(record.id, UpdateBillBody(repayment = if (repaid) "REPAID" else "UNPAID"))
 
     suspend fun reject(id: Long, reason: String): RecordView =
         api.post<RecordView, RejectBody>("/api/records/$id/reject", RejectBody(reason = reason))
@@ -213,7 +177,6 @@ class OneRepository(private val api: ApiClient, decoy: Boolean = false) {
                 amount = amount,
                 occurAt = occurAt,
                 imagePaths = imagePaths.takeIf { it.isNotEmpty() },
-                imagePath = imagePaths.firstOrNull(),
             ),
         ).data ?: throw ApiException(50000, "提交结果为空")
 

@@ -15,11 +15,13 @@ import com.lensen.one.data.AppLog
 import com.lensen.one.data.PushEvents
 import com.lensen.one.data.PushManager
 import com.lensen.one.data.TokenStore
+import com.lensen.one.data.secureRandomBytes
 import com.lensen.one.ui.LockEvents
 import com.lensen.one.ui.appIsDark
 import com.lensen.one.ui.ThemeMode
 import com.lensen.one.ui.applySystemBarsTheme
 import com.lensen.one.ui.attachSystemBarsWindow
+import com.lensen.one.ui.detachSystemBarsWindow
 
 // FragmentActivity：系统的指纹验证框（androidx.biometric，见 Biometric.android.kt）要挂在它上面
 class MainActivity : FragmentActivity() {
@@ -32,6 +34,12 @@ class MainActivity : FragmentActivity() {
     companion object {
         /** 点系统通知进 App 时，Intent 里带的要打开的会话 id（见 PushNotifications） */
         const val EXTRA_CONVERSATION_ID = "conversationId"
+
+        /** 内部通知跳转校验令牌，防止第三方应用伪造 Intent 注入 conversationId */
+        const val EXTRA_NONCE = "internalNonce"
+
+        /** 本进程随机生成的内部跳转令牌 */
+        internal val intentNonce: String = secureRandomBytes(16).joinToString("") { "%02x".format(it) }
 
         /** 主界面「再按一次返回退出」时要关掉的那个页面 */
         private var current: MainActivity? = null
@@ -47,6 +55,14 @@ class MainActivity : FragmentActivity() {
 
         fun finishCurrent() {
             current?.finish()
+        }
+
+        /** 首次设好应用锁后立即禁止最近任务缩略图截屏（Android 13+） */
+        fun enableRecentsProtection() {
+            val act = current ?: return
+            if (Build.VERSION.SDK_INT >= 33) {
+                act.runOnUiThread { act.setRecentsScreenshotEnabled(false) }
+            }
         }
     }
 
@@ -111,6 +127,7 @@ class MainActivity : FragmentActivity() {
     }
 
     override fun onDestroy() {
+        detachSystemBarsWindow(window)
         if (current == this) current = null
         super.onDestroy()
     }
@@ -122,10 +139,14 @@ class MainActivity : FragmentActivity() {
         handleIntent(intent)
     }
 
-    /** 通知里带了 conversationId：主界面取走后会切到「消息」并打开那个会话 */
+    /** 仅接受本进程发出的内部通知 Intent（校验 nonce），防止外部应用伪造 conversationId */
     private fun handleIntent(intent: Intent?) {
-        val conversationId = intent?.getLongExtra(EXTRA_CONVERSATION_ID, 0L)?.takeIf { it > 0 } ?: return
+        if (intent == null) return
+        val nonce = intent.getStringExtra(EXTRA_NONCE)
+        val conversationId = intent.getLongExtra(EXTRA_CONVERSATION_ID, 0L)
+        intent.removeExtra(EXTRA_NONCE)
         intent.removeExtra(EXTRA_CONVERSATION_ID)
+        if (nonce != intentNonce || conversationId <= 0L) return
         PushEvents.openConversation.value = conversationId
     }
 

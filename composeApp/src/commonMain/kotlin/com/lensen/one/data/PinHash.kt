@@ -1,34 +1,62 @@
 package com.lensen.one.data
 
-import kotlin.random.Random
-
 /**
- * 解锁密码、保护密码在本机不存明文，存的是「随机盐 + 两万轮 SHA-256」的哈希（格式 salt$hash，都是十六进制）：
+ * 解锁密码、保护密码在本机不存明文，存的是「安全随机盐 + 两万轮 SHA-256」的哈希（格式 salt$hash，都是十六进制）：
  * 拿到手机里文件的人也只能一下一下地试。计算放在后台线程做（见调用方）
  */
 object PinHash {
     private const val ROUNDS = 20_000
     private const val SALT_BYTES = 16
+    private const val MAX_PIN_BYTES = 55 - SALT_BYTES
+    private val DUMMY_SALT = ByteArray(SALT_BYTES)
 
-    fun hash(pin: String, random: Random = Random.Default): String {
-        val salt = ByteArray(SALT_BYTES) { random.nextInt(256).toByte() }
-        return salt.toHex() + "$" + stretch(salt, pin).toHex()
+    fun hash(pin: String): String {
+        val pinBytes = pin.encodeToByteArray()
+        require(pinBytes.size <= MAX_PIN_BYTES) { "PIN 过长" }
+        val salt = secureRandomBytes(SALT_BYTES)
+        return salt.toHex() + "$" + stretch(salt, pinBytes).toHex()
     }
 
     fun verify(stored: String?, pin: String): Boolean {
-        if (stored == null) return false
-        val saltHex = stored.substringBefore('$', "")
-        val hashHex = stored.substringAfter('$', "")
-        if (saltHex.isEmpty() || hashHex.isEmpty()) return false
-        val salt = runCatching { saltHex.hexToBytes() }.getOrNull() ?: return false
-        val expected = runCatching { hashHex.hexToBytes() }.getOrNull() ?: return false
-        return stretch(salt, pin).contentEquals(expected)
+        val pinBytes = pin.encodeToByteArray()
+        if (stored == null || pinBytes.size > MAX_PIN_BYTES) {
+            dummyStretch(pinBytes)
+            return false
+        }
+        val sep = stored.indexOf('$')
+        if (sep <= 0 || sep >= stored.length - 1) {
+            dummyStretch(pinBytes)
+            return false
+        }
+        val salt = stored.substring(0, sep).hexToBytesOrNull()
+        val expected = stored.substring(sep + 1).hexToBytesOrNull()
+        if (salt == null || expected == null || salt.size + pinBytes.size > 55) {
+            dummyStretch(pinBytes)
+            return false
+        }
+        return constantTimeEquals(stretch(salt, pinBytes), expected)
     }
 
-    private fun stretch(salt: ByteArray, pin: String): ByteArray {
-        var value = Sha256.digest(salt + pin.encodeToByteArray())
+    /** 恒定耗时占位哈希：即便未设置保护密码或提前命中解锁密码，也跑满相同轮数，避免侧信道时间差 */
+    private fun dummyStretch(pinBytes: ByteArray) {
+        stretch(DUMMY_SALT, pinBytes.copyOf(pinBytes.size.coerceAtMost(MAX_PIN_BYTES)))
+    }
+
+    private fun stretch(salt: ByteArray, pinBytes: ByteArray): ByteArray {
+        var value = Sha256.digest(salt + pinBytes)
         repeat(ROUNDS) { value = Sha256.digest(value) }
         return value
+    }
+
+    private fun constantTimeEquals(a: ByteArray, b: ByteArray): Boolean {
+        val maxLen = maxOf(a.size, b.size)
+        var diff = a.size xor b.size
+        for (i in 0 until maxLen) {
+            val av = if (i < a.size) a[i].toInt() and 0xff else 0
+            val bv = if (i < b.size) b[i].toInt() and 0xff else 0
+            diff = diff or (av xor bv)
+        }
+        return diff == 0
     }
 
     private fun ByteArray.toHex(): String {
@@ -40,9 +68,23 @@ object PinHash {
         return out.toString()
     }
 
-    private fun String.hexToBytes(): ByteArray {
-        require(length % 2 == 0)
-        return ByteArray(length / 2) { i -> substring(i * 2, i * 2 + 2).toInt(16).toByte() }
+    private fun String.hexToBytesOrNull(): ByteArray? {
+        if (isEmpty() || length % 2 != 0) return null
+        val out = ByteArray(length / 2)
+        for (i in out.indices) {
+            val hi = hexDigit(this[i * 2])
+            val lo = hexDigit(this[i * 2 + 1])
+            if (hi < 0 || lo < 0) return null
+            out[i] = ((hi shl 4) or lo).toByte()
+        }
+        return out
+    }
+
+    private fun hexDigit(c: Char): Int = when (c) {
+        in '0'..'9' -> c - '0'
+        in 'a'..'f' -> c - 'a' + 10
+        in 'A'..'F' -> c - 'A' + 10
+        else -> -1
     }
 
     private const val HEX = "0123456789abcdef"

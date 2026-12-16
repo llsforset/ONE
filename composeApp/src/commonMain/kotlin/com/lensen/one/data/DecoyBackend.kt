@@ -47,8 +47,10 @@ object DecoyBackend {
         active = true
     }
 
-    fun leave() {
+    suspend fun leave() = mutex.withLock {
         active = false
+        world = null
+        uploads.clear()
     }
 
     /** 假界面里的「我」 */
@@ -65,15 +67,18 @@ object DecoyBackend {
     /** 点开真通知时假界面里该打开的会话：就是那条「一会儿有空不」所在的（还没进过假界面就没有） */
     fun lureConversationId(): Long? = world?.lureConversationId()
 
-    /** 假界面里自己上传的文件（比如按住说话录的那段）：按路径记在内存里 */
+    /** 假界面里自己上传的文件（比如按住说话录的那段、发的图片、报销材料）：按路径记在内存里，退出假界面清空 */
     private val uploads = mutableMapOf<String, ByteArray>()
 
-    fun keepUpload(path: String, bytes: ByteArray) {
+    suspend fun keepUpload(path: String, bytes: ByteArray) = mutex.withLock {
         uploads[path] = bytes
     }
 
-    /** 假界面里的文件：自己上传过的原样给回去（不然自己录的语音、发的图放不出来）；别的路径都给同一张占位图 */
-    fun bytes(path: String): ByteArray = uploads[path] ?: RECEIPT_PNG
+    /** 假界面里的文件：按消息/单据关联的上传路径原样返回；查不到时返回占位单据图 */
+    suspend fun bytes(path: String): ByteArray = mutex.withLock {
+        val resolved = world?.resolveMediaPath(path) ?: path
+        uploads[resolved] ?: uploads[path] ?: RECEIPT_PNG
+    }
 }
 
 /** 假界面里的全部数据 + 每个接口怎么答（都在内存里） */
@@ -128,6 +133,8 @@ private class DecoyWorld(val seed: Long, identity: MemberInfo?) {
     private val chats = mutableListOf<Chat>()
     private var nextChatId = 920_000_000L
     private var nextMessageId = 930_000_000L
+    /** 假消息 id -> 上传文件路径（用于按 /api/chat/messages/{id}/(image|audio) 找回原字节） */
+    private val messageMedia = mutableMapOf<Long, String>()
 
     /** 配戏的那个会话，和它最后一条永远「刚刚」的消息（见类说明） */
     private var lureChat: Chat? = null
@@ -212,9 +219,33 @@ private class DecoyWorld(val seed: Long, identity: MemberInfo?) {
         return chat.messages.map { if (it.id == lureId) it.copy(createdAt = now()) else it }
     }
 
-    /** 真的通知来了：这条重新算没看过（时间本来就每次都是现在） */
+    /** 真的通知来了：把配戏消息移到末尾并赋予新 id、重新算没看过（确保消息 id 严格递增） */
     fun pokeLure() {
-        lureChat?.let { if (it.lastRead >= lureId) it.lastRead = lureId - 1 }
+        val chat = lureChat ?: return
+        val idx = chat.messages.indexOfFirst { it.id == lureId }
+        if (idx >= 0) {
+            val freshId = nextMessageId++
+            val updated = chat.messages.removeAt(idx).copy(id = freshId, createdAt = now())
+            chat.messages += updated
+            lureId = freshId
+            if (chat.lastRead >= lureId) chat.lastRead = lureId - 1
+        }
+    }
+
+    fun resolveMediaPath(requestPath: String): String? {
+        val seg = requestPath.substringBefore('?').trim('/').split('/')
+        // /api/chat/messages/{id}/image 或 /audio
+        if (seg.size == 5 && seg[1] == "chat" && seg[2] == "messages") {
+            val id = seg[3].toLongOrNull() ?: return null
+            return messageMedia[id]
+        }
+        // /api/records/{id}/image 或 /api/records/{id}/image/{index}
+        if ((seg.size == 4 || seg.size == 5) && seg[1] == "records" && seg[3] == "image") {
+            val id = seg[2].toLongOrNull() ?: return null
+            val idx = seg.getOrNull(4)?.toIntOrNull() ?: 0
+            return records.firstOrNull { it.id == id }?.imagePaths?.getOrNull(idx)
+        }
+        return null
     }
 
     fun lureConversationId(): Long = lureChat?.id ?: 0L
@@ -366,9 +397,10 @@ private class DecoyWorld(val seed: Long, identity: MemberInfo?) {
                             audioSec = b.audioSec,
                             quoteId = quoteId, quoteName = quoteName, quoteText = quoteText,
                         )
-                        // 那条配戏的永远排在最后：自己发的插在它前面
-                        val lureAt = if (chat === lureChat) chat.messages.indexOfFirst { it.id == lureId } else -1
-                        if (lureAt >= 0) chat.messages.add(lureAt, sent) else chat.messages += sent
+                        if ((isImage || isVoice) && !b.imagePath.isNullOrBlank()) {
+                            messageMedia[sent.id] = b.imagePath
+                        }
+                        chat.messages += sent
                         ok(sent)
                     }
                     else -> unknown(method, path)
@@ -501,9 +533,6 @@ private class DecoyWorld(val seed: Long, identity: MemberInfo?) {
         return format(Clock.System.now().toEpochMilliseconds() - minutesAgo * 60_000L)
     }
 }
-
-private fun format(date: LocalDate, hour: Int, minute: Int, second: Int): String =
-    "$date ${hour.two()}:${minute.two()}:${second.two()}"
 
 private fun Int.two(): String = if (this < 10) "0$this" else "$this"
 

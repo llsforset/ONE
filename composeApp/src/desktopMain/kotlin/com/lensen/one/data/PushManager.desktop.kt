@@ -10,6 +10,6 @@ actual object PushManager {
     actual val path: StateFlow<PushPath> get() = none
     actual val supported: Boolean get() = false
 
-    actual fun onLoggedIn(memberId: Long?, sse: Boolean?, serverEmas: Boolean?) = Unit
+    actual fun onLoggedIn(memberId: Long?, pushAlias: String?, sse: Boolean?, serverEmas: Boolean?) = Unit
     actual fun onLoggedOut() = Unit
 }

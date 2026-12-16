@@ -12,7 +12,11 @@ import javax.crypto.SecretKey
 @Service
 class JwtService(props: JwtProperties) {
 
-    private val key: SecretKey = Keys.hmacShaKeyFor(props.secret.toByteArray())
+    private val key: SecretKey = run {
+        val bytes = props.secret.toByteArray(Charsets.UTF_8)
+        require(bytes.size >= 32) { "app.jwt.secret 至少需要 32 字节（256 bit）" }
+        Keys.hmacShaKeyFor(bytes)
+    }
     private val accessTtlMs: Long = props.accessTtlMinutes * 60_000
 
     fun generateAccessToken(member: Member): String =
@@ -20,6 +24,7 @@ class JwtService(props: JwtProperties) {
             .subject(member.id.toString())
             .claim("tid", member.tenantId)
             .claim("role", member.role.name)
+            .claim("ver", member.tokenVersion)
             .issuedAt(Date())
             .expiration(Date(System.currentTimeMillis() + accessTtlMs))
             .signWith(key)

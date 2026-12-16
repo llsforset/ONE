@@ -32,6 +32,7 @@ internal object PushMode {
 
     /** 现在登录着谁；null = 没登录 */
     private var memberId: Long? = null
+    private var pushAlias: String? = null
     private var wantSse = false
     private var serverEmas = false
 
@@ -47,14 +48,21 @@ internal object PushMode {
      *
      * @param boot 接收器的 goAsync()，只有开机 / 覆盖安装那条路才传
      */
-    fun apply(memberId: Long?, sse: Boolean, serverEmas: Boolean, boot: BroadcastReceiver.PendingResult? = null) {
+    fun apply(
+        memberId: Long?,
+        pushAlias: String?,
+        sse: Boolean,
+        serverEmas: Boolean,
+        boot: BroadcastReceiver.PendingResult? = null,
+    ) {
         if (Looper.myLooper() != Looper.getMainLooper()) {
-            mainHandler.post { apply(memberId, sse, serverEmas, boot) }
+            mainHandler.post { apply(memberId, pushAlias, sse, serverEmas, boot) }
             return
         }
         // 上一轮的还没交回去（正常不会）：先交回去，免得接收器一直挂着
         finishBoot()
         this.memberId = memberId
+        this.pushAlias = pushAlias?.takeIf { it.isNotBlank() }
         this.wantSse = sse
         this.serverEmas = serverEmas
         this.boot = boot
@@ -63,7 +71,7 @@ internal object PushMode {
     }
 
     /** 退出登录、会话失效：两条路都断开 */
-    fun reset() = apply(memberId = null, sse = false, serverEmas = false)
+    fun reset() = apply(memberId = null, pushAlias = null, sse = false, serverEmas = false)
 
     /** 阿里云那边注册设备的回调（注册成功 / 失败各来一次，见 EmasPush） */
     fun onEmasResult(ok: Boolean) {
@@ -73,8 +81,9 @@ internal object PushMode {
         }
     }
 
-    /** 现在这一轮该不该走阿里云推送 */
-    private fun useEmas(): Boolean = memberId != null && !wantSse && !emasFailed && EmasPush.CONFIGURED && serverEmas
+    /** 现在这一轮该不该走阿里云推送（必须已有随机推送别名） */
+    private fun useEmas(): Boolean =
+        memberId != null && !pushAlias.isNullOrBlank() && !wantSse && !emasFailed && EmasPush.CONFIGURED && serverEmas
 
     private fun decide() {
         watchdog?.let { mainHandler.removeCallbacks(it) }
@@ -89,8 +98,8 @@ internal object PushMode {
             return
         }
         if (useEmas()) {
-            // 现在登录着谁，把这个设备绑到他的账号上。还没注册过的话这里发起注册，回调回来会再走一遍
-            EmasPush.onAccount(memberId)
+            // 现在登录着谁，把这个设备绑到他的随机推送别名上。还没注册过的话这里发起注册，回调回来会再走一遍
+            EmasPush.onAccount(pushAlias)
             if (EmasPush.isRegistered) {
                 PushConnectionService.stop(context)
                 setPath(PushPath.EMAS)

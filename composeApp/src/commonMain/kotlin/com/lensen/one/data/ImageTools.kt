@@ -17,7 +17,8 @@ expect suspend fun decodeImageScaled(bytes: ByteArray, maxDim: Int): ImageBitmap
 
 /** 缩小倍数（只取 2 的整数次幂）：让长边不超过 maxDim，至少是 1 */
 fun sampleSizeFor(longest: Int, maxDim: Int): Int {
+    if (maxDim <= 0) return 1
     var sample = 1
-    while (longest / (sample * 2) >= maxDim) sample *= 2
+    while (longest / sample > maxDim) sample *= 2
     return sample
 }

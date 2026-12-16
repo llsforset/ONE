@@ -72,6 +72,7 @@ object PushNotifications {
         val conversationId = notice.conversationId?.toLongOrNull()
         val open = Intent(context, MainActivity::class.java).apply {
             flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
+            putExtra(MainActivity.EXTRA_NONCE, MainActivity.intentNonce)
             if (conversationId != null) {
                 putExtra(MainActivity.EXTRA_CONVERSATION_ID, conversationId)
                 // 每个会话一个独立的 PendingIntent：这个通知里的会话 id 不会被别的会话的通知顶掉

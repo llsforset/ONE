@@ -78,4 +78,21 @@ class RepayRemindersDueTest {
         // 推后的时间还没到就都不发
         assertNothing(repayRemindersDue(bill(repayAt = early, repayRemindAt = later, remindedRepay = true), now))
     }
+
+    @Test
+    fun `写回标记：还款日先到点时绝不吞掉推后到之后的单独提醒`() {
+        val later = tomorrow
+        val early = now.minusHours(2)
+        val b = bill(repayAt = early, repayRemindAt = later)
+        val flags = repayRemindersDue(b, now)
+        val (markDue, markCustom) = repayFlagsToMark(b, flags, now)
+        assertTrue(markDue)
+        assertFalse(markCustom, "推后到未来的单独提醒不能提前置为已发")
+
+        val bothDue = bill(repayAt = yesterday, repayRemindAt = yesterday)
+        val bothFlags = repayRemindersDue(bothDue, now)
+        val (markDue2, markCustom2) = repayFlagsToMark(bothDue, bothFlags, now)
+        assertTrue(markDue2)
+        assertTrue(markCustom2, "已经一起过期的单独提醒应同步标记为已发")
+    }
 }

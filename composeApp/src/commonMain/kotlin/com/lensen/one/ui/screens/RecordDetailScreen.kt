@@ -136,8 +136,17 @@ fun RecordDetailScreen(
 
     val r = record
     val isAdmin = member.role == "ADMIN"
-    // 创建者本人和管理员可以删
-    val canDelete = r != null && (isAdmin || r.submittedByMemberId == member.id)
+    // 管理员可删任意记录；普通成员仅可删自己尚未通过审核（待审核/已驳回）的记录，与服务端一致
+    val canDelete = r != null && (isAdmin || (r.submittedByMemberId == member.id && r.status != "APPROVED"))
+    var formDirty by remember(recordId, entry) { mutableStateOf(false) }
+    var pendingDiscardAction by remember { mutableStateOf<(() -> Unit)?>(null) }
+
+    fun guardNav(action: () -> Unit) {
+        if (formDirty) pendingDiscardAction = action else action()
+    }
+
+    // 统一拦截系统返回、顶部关闭 ×、条目切换：有未保存改动时先提示放弃
+    BackHandler(enabled = formDirty) { pendingDiscardAction = onClose }
 
     fun delete() {
         val target = r ?: return
@@ -146,6 +155,7 @@ fun RecordDetailScreen(
                 repo.deleteRecord(target.id)
                 showMessage(if (target.isExpense) "报销单已删除" else "账单已删除")
                 showDelete = false
+                formDirty = false
                 onChanged()
                 onClose()
             }
@@ -156,7 +166,7 @@ fun RecordDetailScreen(
         Column(Modifier.fillMaxSize()) {
             FormHeader(
                 if (r?.isExpense == true) "报销详情" else "账目详情",
-                onClose = onClose,
+                onClose = { guardNav(onClose) },
                 trailing = if (canDelete) {
                     {
                         IconButton(onClick = { showDelete = true }) {
@@ -199,14 +209,15 @@ fun RecordDetailScreen(
                     record = r,
                     entry = entry,
                     editable = isAdmin && r.status == "APPROVED",
-                    onClose = onClose,
+                    onDirtyChange = { formDirty = it },
                     // 保存成功就收回去，回到点开它的那个列表（保存成功的提示在外层照样看得见）
                     onSaved = { updated ->
+                        formDirty = false
                         record = updated
                         onChanged()
                         onClose()
                     },
-                    onSwitchEntry = onSwitchEntry,
+                    onSwitchEntry = { next -> guardNav { onSwitchEntry(next) } },
                     setBusy = setBusy,
                     showMessage = showMessage,
                     onSessionExpired = onSessionExpired,
@@ -214,6 +225,18 @@ fun RecordDetailScreen(
             }
         }
     }
+
+    DiscardConfirmDialog(
+        show = pendingDiscardAction != null,
+        onStay = { pendingDiscardAction = null },
+        onDiscard = {
+            val action = pendingDiscardAction
+            pendingDiscardAction = null
+            formDirty = false
+            action?.invoke()
+        },
+        what = "这次修改",
+    )
 
     if (showDelete) {
         AlertDialog(
@@ -276,7 +299,7 @@ private fun BillDetail(
     record: RecordView,
     entry: BillEntry,
     editable: Boolean,
-    onClose: () -> Unit,
+    onDirtyChange: (Boolean) -> Unit,
     onSaved: (RecordView) -> Unit,
     onSwitchEntry: (BillEntry) -> Unit,
     setBusy: (Boolean) -> Unit,
@@ -285,13 +308,13 @@ private fun BillDetail(
 ) {
     if (entry == BillEntry.REPAY) {
         if (editable) {
-            RepayEditForm(repo, record, onClose, onSaved, onSwitchEntry, setBusy, showMessage, onSessionExpired)
+            RepayEditForm(repo, record, onDirtyChange, onSaved, onSwitchEntry, setBusy, showMessage, onSessionExpired)
         } else {
             RepayReadOnly(repo, record, onSwitchEntry)
         }
     } else {
         if (editable) {
-            TransferEditForm(repo, record, onClose, onSaved, onSwitchEntry, setBusy, showMessage, onSessionExpired)
+            TransferEditForm(repo, record, onDirtyChange, onSaved, onSwitchEntry, setBusy, showMessage, onSessionExpired)
         } else {
             TransferReadOnly(repo, record, onSwitchEntry)
         }
@@ -492,7 +515,7 @@ private class TransferForm(record: RecordView) {
 private fun TransferEditForm(
     repo: OneRepository,
     record: RecordView,
-    onClose: () -> Unit,
+    onDirtyChange: (Boolean) -> Unit,
     onSaved: (RecordView) -> Unit,
     onSwitchEntry: (BillEntry) -> Unit,
     setBusy: (Boolean) -> Unit,
@@ -507,7 +530,6 @@ private fun TransferEditForm(
     /** 收款方名单（最近用过的在前） */
     var payees by remember { mutableStateOf<List<PayeeView>>(emptyList()) }
     var submitted by remember { mutableStateOf(false) }
-    var showDiscard by remember { mutableStateOf(false) }
     /** 改了关联人、而且这个人物名下不止一笔：保存前先确认（会一起改） */
     var showPersonConfirm by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
@@ -531,10 +553,17 @@ private fun TransferEditForm(
 
     val amountText = form.amount.trim()
     val amountValid = Regex("^\\d{1,10}(\\.\\d{1,2})?$").matches(amountText) && (amountText.toDoubleOrNull() ?: 0.0) > 0
-    val occurAt = DateUtil.at(form.occurDate).take(10) + " " + form.occurTime
+    val rawOccurAt = DateUtil.at(form.occurDate).take(10) + " " + form.occurTime
+    // 若把转账日期挪到和还款日同一天、且原转账时刻晚于还款时刻（默认 12:00），截齐到还款时刻以免被服务端判早于转账
+    val occurAt = if (record.repayAt != null && record.repayAt.take(10) == rawOccurAt.take(10) && rawOccurAt > record.repayAt) {
+        record.repayAt
+    } else {
+        rawOccurAt
+    }
     // 材料也算改动：去掉了原来的哪张，或者新选了
     val materialsChanged = kept != record.materials.indices.toList() || uploader.items.isNotEmpty()
     val dirty = form.differsFrom(record, amountValid) || materialsChanged
+    LaunchedEffect(dirty) { onDirtyChange(dirty) }
     val (personMember, personTyped) = form.personChange(record)
     val personChanged = personMember != null || personTyped != null
     // 改完之后这个人叫什么（确认弹窗里用）
@@ -545,9 +574,6 @@ private fun TransferEditForm(
     val channelError = if (form.channelId == null) "请选择渠道" else null
     val amountError = if (!amountValid) "请填写大于 0 的金额，最多两位小数" else null
     val errors = listOfNotNull(personError, channelError, amountError)
-
-    // 返回键：有未保存的改动先问，没有就直接关（交给外层关闭页面）
-    BackHandler(enabled = dirty) { showDiscard = true }
 
     fun performSave() {
         scope.launch {
@@ -564,8 +590,6 @@ private fun TransferEditForm(
                     amount = amountText.takeIf { form.amount.trim() != formatMoney(record.amount) },
                     occurAt = occurAt.takeIf { it != record.occurAt },
                     settlement = settlement.takeIf { it != record.settlement },
-                    // 另一个状态原样带上：服务端据此区分新旧版 App，只传结算的话会按老语义把还款一起改了
-                    repayment = record.repayment,
                     imagePaths = materials.takeIf { it != record.materials },
                     // 改关联人：服务端会把这个人物名下的所有账单一起改
                     relatedMemberId = personMember,
@@ -720,8 +744,6 @@ private fun TransferEditForm(
         Spacer(Modifier.height(24.dp))
     }
 
-    DiscardConfirmDialog(show = showDiscard, onStay = { showDiscard = false }, onDiscard = onClose, what = "这次修改")
-
     if (showPersonConfirm) {
         AlertDialog(
             onDismissRequest = { showPersonConfirm = false },
@@ -771,7 +793,7 @@ private class RepayForm(record: RecordView) {
 private fun RepayEditForm(
     repo: OneRepository,
     record: RecordView,
-    onClose: () -> Unit,
+    onDirtyChange: (Boolean) -> Unit,
     onSaved: (RecordView) -> Unit,
     onSwitchEntry: (BillEntry) -> Unit,
     setBusy: (Boolean) -> Unit,
@@ -780,7 +802,6 @@ private fun RepayEditForm(
 ) {
     var form by remember(record.id) { mutableStateOf(RepayForm(record)) }
     var submitted by remember { mutableStateOf(false) }
-    var showDiscard by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
     val occurAt = record.occurAt ?: DateUtil.nowDateTimeString()
 
@@ -791,8 +812,11 @@ private fun RepayEditForm(
         else -> null
     }
     val remindPicked = if (form.remindOn) DateUtil.at(form.remindDate, form.remindHour, form.remindMinute) else null
-    val remindError = if (remindPicked != null && remindPicked <= DateUtil.nowDateTimeString()) "提醒时间需晚于当前时间" else null
+    // 仅当用户修改/新设了提醒时间时才要求晚于当前时间，避免历史已过期的提醒阻塞单独改还款状态或还款日
+    val remindChanged = remindPicked != record.repayRemindAt
+    val remindError = if (remindPicked != null && remindChanged && remindPicked <= DateUtil.nowDateTimeString()) "提醒时间需晚于当前时间" else null
     val dirty = form.differsFrom(record, remindPicked)
+    LaunchedEffect(dirty) { onDirtyChange(dirty) }
     val errors = listOfNotNull(repayError, remindError)
 
     /** 提醒时间回到「跟随还款时间」 */
@@ -803,9 +827,6 @@ private fun RepayEditForm(
         form.remindHour = h
         form.remindMinute = m
     }
-
-    // 返回键：有未保存的改动先问，没有就直接关（交给外层关闭页面）
-    BackHandler(enabled = dirty) { showDiscard = true }
 
     fun save() {
         submitted = true
@@ -828,8 +849,6 @@ private fun RepayEditForm(
                     repayRemindAt = remindPicked?.takeIf { it != record.repayRemindAt },
                     clearRepayRemind = (!form.remindOn && record.repayRemindAt != null).takeIf { it },
                     repayment = status.takeIf { it != record.repayment },
-                    // 另一个状态原样带上：服务端据此区分新旧版 App
-                    settlement = record.settlement,
                 )
                 val changed = body.repayAt != null || body.repayRemindAt != null || body.clearRepayRemind == true ||
                     body.repayment != null
@@ -906,8 +925,6 @@ private fun RepayEditForm(
         EntrySwitch("查看转账日条目") { onSwitchEntry(BillEntry.TRANSFER) }
         Spacer(Modifier.height(24.dp))
     }
-
-    DiscardConfirmDialog(show = showDiscard, onStay = { showDiscard = false }, onDiscard = onClose, what = "这次修改")
 }
 
 /** 这笔账的材料：待审核、转账日、还款日几个条目上都能看（一张一张排着，点开全屏看、能存相册） */

@@ -117,6 +117,7 @@ class ReviewAssignmentController(private val reviewAssignmentService: ReviewAssi
 class RetentionController(private val retentionService: RetentionService) {
 
     @GetMapping
+    @PreAuthorize("hasRole('ADMIN')")
     fun get(): ApiResponse<RetentionView> = ApiResponse.ok(retentionService.get())
 
     @PutMapping

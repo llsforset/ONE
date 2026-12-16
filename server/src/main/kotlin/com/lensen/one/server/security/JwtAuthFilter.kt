@@ -46,15 +46,20 @@ class JwtAuthFilter(
             return
         }
 
-        val token = request.getHeader("Authorization")
+        // 登录、注册、续签接口不解析旧的 Authorization 头，避免多账号切号/重登时把旧租户 ID 写入 TenantContext
+        val uri = request.requestURI
+        val skipToken = uri in PUBLIC_AUTH_PATHS
+
+        val token = if (skipToken) null else request.getHeader("Authorization")
             ?.takeIf { it.startsWith("Bearer ") }
             ?.substring(7)
 
         if (!token.isNullOrBlank()) {
             try {
                 val claims = jwtService.parseAccessToken(token)
+                val tokenVer = (claims["ver"] as? Number)?.toInt() ?: 0
                 val member = memberMapper.selectById(claims.subject.toLong())
-                if (member != null) {
+                if (member != null && member.tokenVersion == tokenVer) {
                     val auth = UsernamePasswordAuthenticationToken(
                         MemberPrincipal(member.id!!, member.tenantId, member.role.name, member.simpleView),
                         null,
@@ -82,5 +87,11 @@ class JwtAuthFilter(
     private companion object {
         /** 这次请求一开始认出来的登录身份，异步派发时沿用 */
         const val AUTH_ATTR = "com.lensen.one.auth"
+
+        val PUBLIC_AUTH_PATHS = setOf(
+            "/api/auth/login",
+            "/api/auth/register",
+            "/api/auth/refresh",
+        )
     }
 }

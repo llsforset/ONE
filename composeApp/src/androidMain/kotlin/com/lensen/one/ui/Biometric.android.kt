@@ -86,7 +86,11 @@ actual fun BiometricUnlock(trigger: Any?, title: String, onSuccess: () -> Unit, 
     }
     DisposableEffect(prompt) {
         onDispose {
-            if (showing) prompt?.cancelAuthentication()
+            if (showing) {
+                prompt?.cancelAuthentication()
+                showing = false
+                LockEvents.biometricShowing.value = false
+            }
         }
     }
 }

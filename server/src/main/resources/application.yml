@@ -25,6 +25,11 @@ spring:
     multipart:
       max-file-size: 5MB
       max-request-size: 6MB
+  task:
+    scheduling:
+      pool:
+        # 避免单线程调度器因 EMAS 网络耗时或清理任务饿死 30s SSE 心跳
+        size: 4
 
 server:
   port: ${SERVER_PORT:8080}
@@ -51,6 +56,9 @@ mybatis-plus:
 app:
   upload-dir: ${APP_UPLOAD_DIR:./uploads}
   update-dir: ${APP_UPDATE_DIR:./app-latest}
+  registration:
+    # 生产环境默认关闭自助注册（防陌生人无限建租户与刷上传）；本地开发和冒烟由 run-dev.sh 开启
+    enabled: ${APP_ALLOW_REGISTER:false}
   jwt:
     secret: ${JWT_SECRET}
     access-ttl-minutes: 15

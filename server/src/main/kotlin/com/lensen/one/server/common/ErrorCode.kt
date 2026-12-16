@@ -7,7 +7,6 @@ enum class ErrorCode(val code: Int, val status: HttpStatus, val message: String)
 
     BAD_REQUEST(40000, HttpStatus.BAD_REQUEST, "请求参数错误"),
     INVALID_JOIN_CODE(40001, HttpStatus.BAD_REQUEST, "加入码无效"),
-    NOT_TENANT_ADMIN(40300, HttpStatus.FORBIDDEN, "无权限"),
 
     UNAUTHORIZED(40100, HttpStatus.UNAUTHORIZED, "未登录或凭证已失效"),
     USERNAME_OR_PASSWORD_WRONG(40101, HttpStatus.BAD_REQUEST, "用户名或密码错误"),

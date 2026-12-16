@@ -27,11 +27,12 @@ expect object PushManager {
 
     /**
      * 登录后调用（每次启动带着会话进来、回到前台也算）：按这个账号的设置把推送的路数定下来，连接没在就建一条。
-     * - memberId = 现在登录着的是哪个成员（阿里云推送按账号推，要靠它）；「我是谁」还没拿到时是 null
+     * - memberId = 现在登录着的是哪个成员；「我是谁」还没拿到时是 null
+     * - pushAlias = 服务端分配的 128 位随机推送别名（替代可枚举的 memberId 用于 EMAS 绑定）
      * - sse = 这个账号在设置里打开了内置长连接推送；serverEmas = 服务器开了阿里云推送这一路。
      *   这几个传 null（调用方手上没有「我是谁」：Activity 回到前台、通知权限刚批下来）时，安卓从本机存的账号资料里找
      */
-    fun onLoggedIn(memberId: Long?, sse: Boolean? = null, serverEmas: Boolean? = null)
+    fun onLoggedIn(memberId: Long?, pushAlias: String? = null, sse: Boolean? = null, serverEmas: Boolean? = null)
 
     /** 退出登录、会话失效时调用：两条路都断开 */
     fun onLoggedOut()

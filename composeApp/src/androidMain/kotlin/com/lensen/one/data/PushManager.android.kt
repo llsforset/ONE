@@ -20,7 +20,7 @@ actual object PushManager {
 
     actual val supported: Boolean get() = true
 
-    actual fun onLoggedIn(memberId: Long?, sse: Boolean?, serverEmas: Boolean?) {
+    actual fun onLoggedIn(memberId: Long?, pushAlias: String?, sse: Boolean?, serverEmas: Boolean?) {
         // 已经退出登录了：两条路都断开（免得设备还绑在上一个账号上，继续收到 TA 的通知）
         val store = TokenStore()
         if (store.read() == null) {
@@ -31,6 +31,7 @@ actual object PushManager {
         val saved = store.currentAccount()?.member
         PushMode.apply(
             memberId = memberId ?: saved?.id,
+            pushAlias = pushAlias ?: saved?.pushAlias,
             sse = sse ?: (saved?.pushSse == true),
             serverEmas = serverEmas ?: (saved?.emasPush == true),
         )

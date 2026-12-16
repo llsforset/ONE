@@ -45,6 +45,9 @@ fun pushParam(key: String): String? = pushLocal.getProperty("one.push.$key")?.tr
 fun pushPair(first: String, second: String): Pair<String, String>? =
     pushParam(first)?.let { a -> pushParam(second)?.let { b -> a to b } }
 
+val emasAppKey = pushLocal.getProperty("one.emas.appKey")?.trim()?.takeIf { it.isNotEmpty() }
+val emasAppSecret = pushLocal.getProperty("one.emas.appSecret")?.trim()?.takeIf { it.isNotEmpty() }
+
 val pushHuaweiAppId = pushParam("huawei.appId")
 val pushHonorAppId = pushParam("honor.appId")
 val pushXiaomi = pushPair("xiaomi.appId", "xiaomi.appKey")
@@ -155,9 +158,11 @@ android {
         versionCode = 15
         versionName = "1.1.11"
 
-        // 厂商通道的参数编进 BuildConfig（App 启动时按它注册，见 push/VendorPush.kt）；
+        // EMAS 与厂商通道的参数编进 BuildConfig（来源于不入库的 local.properties，见 push/EmasPush.kt、push/VendorPush.kt）；
         // 华为、荣耀、vivo 的 SDK 是从清单的 meta-data 里读参数的，也从这里填进清单（没配是空的）
         fun quoted(value: String?) = "\"" + (value ?: "") + "\""
+        buildConfigField("String", "EMAS_APP_KEY", quoted(emasAppKey))
+        buildConfigField("String", "EMAS_APP_SECRET", quoted(emasAppSecret))
         buildConfigField("String", "PUSH_HUAWEI_APP_ID", quoted(pushHuaweiAppId))
         buildConfigField("String", "PUSH_HONOR_APP_ID", quoted(pushHonorAppId))
         buildConfigField("String", "PUSH_XIAOMI_APP_ID", quoted(pushXiaomi?.first))

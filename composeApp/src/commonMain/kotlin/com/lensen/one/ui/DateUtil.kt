@@ -23,8 +23,6 @@ object DateUtil {
 
     fun monthKey(date: LocalDate): String = "${date.year}-${date.monthNumber.pad()}"
 
-    fun monthKeyOf(year: Int, month: Int): String = "$year-${month.pad()}"
-
     fun addMonths(date: LocalDate, months: Int): LocalDate = date.plus(months, DateTimeUnit.MONTH)
 
     fun at(date: LocalDate, hour: Int = 9, minute: Int = 0): String =
@@ -43,8 +41,6 @@ object DateUtil {
         4, 6, 9, 11 -> 30
         else -> if (isLeapYear(year)) 29 else 28
     }
-
-    fun dayNumber(date: LocalDate): Int = date.dayOfMonth
 
     private fun format(date: LocalDate, hour: Int, minute: Int, second: Int): String =
         "${date.year}-${date.monthNumber.pad()}-${date.dayOfMonth.pad()} " +
@@ -74,7 +70,7 @@ object DateUtil {
     fun dateTime(iso: String): String = iso.take(16)
 
     /** 只要时刻：14:30 */
-    fun timeOf(iso: String?): String = iso?.take(16)?.takeLast(5) ?: ""
+    fun timeOf(iso: String?): String = if (iso != null && iso.length >= 16) iso.substring(11, 16) else ""
 
     /** 一段日期：2026-12-08 至 2027-01-09 */
     fun dayRange(fromIso: String, toIso: String): String = "${day(fromIso)} 至 ${day(toIso)}"
@@ -92,16 +88,17 @@ object DateUtil {
     /** 会话列表用：今天只显示时刻，昨天显示「昨天」，一周内显示星期，更早显示日期 */
     fun relativeTime(dateTime: String): String {
         val date = dateOf(dateTime) ?: return dateTime.take(16)
-        val days = (today().toEpochDays() - date.toEpochDays()).toInt()
+        val n = Clock.System.now().toLocalDateTime(tz)
+        val days = (n.date.toEpochDays() - date.toEpochDays()).toInt()
+        val hms = dateTime.substringAfter(' ', "").split(':')
+        val msgSec = (hms.getOrNull(0)?.toIntOrNull() ?: 99) * 3600 +
+            (hms.getOrNull(1)?.toIntOrNull() ?: 99) * 60 + (hms.getOrNull(2)?.toIntOrNull() ?: 0)
+        val nowSec = n.hour * 3600 + n.minute * 60 + n.second
+        val diffSec = days * 86_400 + (nowSec - msgSec)
         return when {
-            days == 0 -> {
-                // 不满一分钟说「刚刚」：刚发来、刚收到的消息
-                val hms = dateTime.substringAfter(' ', "").split(':')
-                val at = (hms.getOrNull(0)?.toIntOrNull() ?: 99) * 3600 +
-                    (hms.getOrNull(1)?.toIntOrNull() ?: 99) * 60 + (hms.getOrNull(2)?.toIntOrNull() ?: 99)
-                val n = Clock.System.now().toLocalDateTime(tz)
-                if (n.hour * 3600 + n.minute * 60 + n.second - at in 0..60) "刚刚" else dateTime.take(16).takeLast(5)
-            }
+            // 不满一分钟（容忍 2 分钟内设备与服务端时钟偏差，包含跨午夜）说「刚刚」
+            diffSec in -120..60 -> "刚刚"
+            days == 0 -> timeOf(dateTime).ifEmpty { dateTime.take(16) }
             days == 1 -> "昨天"
             days in 2..6 -> weekdayName(date)
             // 更早的都写 2026-12-08，不分今年往年

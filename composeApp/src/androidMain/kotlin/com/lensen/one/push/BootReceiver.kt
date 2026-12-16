@@ -18,6 +18,7 @@ class BootReceiver : BroadcastReceiver() {
         val member = store.currentAccount()?.member
         PushMode.apply(
             memberId = member?.id,
+            pushAlias = member?.pushAlias,
             sse = member?.pushSse == true,
             serverEmas = member?.emasPush == true,
             boot = goAsync(),

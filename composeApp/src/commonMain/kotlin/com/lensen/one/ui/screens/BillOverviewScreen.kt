@@ -183,8 +183,6 @@ private enum class Kind {
     BUCKET,
     /** 某个人（或所有人）当前还没还的那几笔，不分周期，平铺 */
     OUTSTANDING,
-    /** 这一期付的、对方还没还的，平铺 */
-    PERIOD_UNPAID,
 }
 
 private class Drill(
@@ -201,7 +199,7 @@ private class Drill(
 ) {
     /** 这一页是还款日条目（卡片带「标记已还」）还是转账日条目（卡片带「标记已结」） */
     val repayment: Boolean
-        get() = kind == Kind.OUTSTANDING || kind == Kind.PERIOD_UNPAID || (kind == Kind.BUCKET && bucket in repayBuckets)
+        get() = kind == Kind.OUTSTANDING || (kind == Kind.BUCKET && bucket in repayBuckets)
 
     /**
      * 聚合页能按什么分组：从某个人点进来是按天 / 按渠道；从收款方明细里点进来的是收款方，
@@ -234,7 +232,6 @@ private fun billsFor(d: Drill, bills: List<RecordView>): List<RecordView> =
                 Kind.AGGREGATE -> it.occurAt.inScope(d.period)
                 Kind.BUCKET -> it.inBucket(d.bucket, d.period)
                 Kind.OUTSTANDING -> it.repayment == "UNPAID"
-                Kind.PERIOD_UNPAID -> it.occurAt.inScope(d.period) && it.repayment == "UNPAID"
             }
     }
 
@@ -278,7 +275,6 @@ private fun Drill.headline(bills: List<RecordView>, showRepay: Boolean): String 
             (if (showRepay) " · 待还 ¥${formatAmount(statsOf(bills).unpaidCents)}" else "") +
             " · 点一行展开里面的账单"
         Kind.OUTSTANDING -> "共 ${bills.size} 笔 · ¥${formatAmount(cents)}"
-        Kind.PERIOD_UNPAID -> "这一期付的、对方还没还的：共 ${bills.size} 笔 · ¥${formatAmount(cents)}"
         // 某一类账：所有人的，或某个人的
         Kind.BUCKET -> "共 ${bills.size} 笔 · ¥${formatAmount(cents)} · 同一个关联人的合成一张卡，最新的在前"
     }
@@ -287,7 +283,6 @@ private fun Drill.headline(bills: List<RecordView>, showRepay: Boolean): String 
 private fun Drill.emptyText(): String = when (kind) {
     Kind.AGGREGATE -> if (period != null) "这一期没有账单" else "还没有账单"
     Kind.OUTSTANDING -> "都已还清"
-    Kind.PERIOD_UNPAID -> "这一期付的都还清了"
     Kind.BUCKET -> if (period != null) "这一期没有${bucket.label}的账单" else "总的没有${bucket.label}的账单"
 }
 
@@ -374,7 +369,7 @@ fun BillOverviewScreen(
     showMessage: (String) -> Unit,
     onSessionExpired: () -> Unit,
     onChanged: () -> Unit = {},
-    onOpenRecord: (Long) -> Unit,
+    onOpenRecord: (Long, BillEntry) -> Unit,
     /** 数据有变动（别人改了账、自己改了关联人）时重新取 */
     refreshTick: Int = 0,
 ) {
@@ -412,13 +407,10 @@ fun BillOverviewScreen(
     fun applied(list: List<RecordView>): List<RecordView> =
         if (overrides.isEmpty()) list else list.map { overrides[it.id] ?: it }
 
-    // 成员看不到还款状态：他还没还的那几笔另外问服务端要（点「待还」进去看的是哪几笔）
-    var memberUnpaid by remember { mutableStateOf<List<RecordView>>(emptyList()) }
-
     LaunchedEffect(loadTick, refreshTick) {
         try {
             loaded = repo.recordsAll()
-            if (!showRepay) memberUnpaid = repo.unpaidBills()
+            overrides = emptyMap()
             loadFailed = false
         } catch (e: CancellationException) {
             throw e
@@ -429,16 +421,14 @@ fun BillOverviewScreen(
         }
     }
 
-    // 管理员看全租户；成员只看自己名下的账
-    val scoped = remember(loaded, showRepay, ownPersonId, overrides) {
-        applied(loaded ?: emptyList()).filter { it.type == "BILL" && (showRepay || it.personId == ownPersonId) }
+    // 服务端 /api/records?all=true 已按权限过滤（管理员全租户、成员仅本人名下），前端不再按可能滞后的 ownPersonId 二次丢弃
+    val scoped = remember(loaded, overrides) {
+        applied(loaded ?: emptyList()).filter { it.type == "BILL" }
     }
     // 这一期的数在分页的每一页里各算各的（见下面的 HorizontalPager）；这里只算「总的」
     val all = remember(scoped) { summarize(scoped, null) }
     /** 还没还的那几笔：点明细表「总的」里的待还进去看 */
-    val unpaidBills = remember(scoped, memberUnpaid, overrides) {
-        if (showRepay) scoped.filter { it.repayment == "UNPAID" } else applied(memberUnpaid)
-    }
+    val unpaidBills = remember(scoped) { scoped.filter { it.repayment == "UNPAID" } }
 
     // 返回键：在点进去的那一页就回到总览，在总览就关掉总览（不然会直接退出 App）
     BackHandler(enabled = true) {
@@ -496,6 +486,8 @@ fun BillOverviewScreen(
         val personKey = row.key.takeUnless { byPayee }
         val payeeKey = row.key.takeIf { byPayee }
         return when {
+            bucket == null && row.stats.transferCount == 0 && row.stats.repayCount > 0 ->
+                Drill("${row.name} · 应还款", period?.label ?: allScope, Kind.BUCKET, Bucket.REPAY, period, personKey, payeeKey)
             bucket == null ->
                 Drill(row.name, period?.label ?: allScope, Kind.AGGREGATE, period = period, personKey = personKey, payeeKey = payeeKey)
             // 总的范围里「待还」就是手上还没还的那几笔，不分周期
@@ -754,13 +746,13 @@ fun BillOverviewScreen(
                                         page.total,
                                         all.total,
                                         showRepay,
-                                        onSummary = { allTime, unpaid ->
-                                            drill = if (unpaid) {
-                                                // 本期按还款日算待还款，不按付款日
+                                        onSummary = { allTime, repay ->
+                                            drill = if (repay) {
+                                                // 第二行「应还款」：本期看还款日落在本期的账单，总的看全部应还款账单
                                                 if (allTime) {
-                                                    Drill("总的待还款", allScope, Kind.OUTSTANDING)
+                                                    Drill("总的应还款", allScope, Kind.BUCKET, Bucket.REPAY, period = null)
                                                 } else {
-                                                    Drill("本期待还款", pagePeriod.label, Kind.BUCKET, Bucket.UNPAID, pagePeriod)
+                                                    Drill("本期应还款", pagePeriod.label, Kind.BUCKET, Bucket.REPAY, pagePeriod)
                                                 }
                                             } else {
                                                 Drill(
@@ -858,11 +850,12 @@ private fun BillCards(
     list: List<RecordView>,
     repayment: Boolean,
     isAdmin: Boolean,
-    onOpenRecord: (Long) -> Unit,
+    onOpenRecord: (Long, BillEntry) -> Unit,
     onToggle: (List<RecordView>) -> Unit,
     expanded: Boolean = false,
     onToggleExpand: () -> Unit = {},
 ) {
+    val entry = if (repayment) BillEntry.REPAY else BillEntry.TRANSFER
     fun approved(r: RecordView) = isAdmin && r.status == "APPROVED"
     if (list.size == 1) {
         val r = list.first()
@@ -872,7 +865,7 @@ private fun BillCards(
             // 这里都是已审核的账，徽章就不重复了，留给状态按钮的地方
             showStatus = r.status != "APPROVED",
             unpaidLabel = "待还款",
-            onClick = { onOpenRecord(r.id) },
+            onClick = { onOpenRecord(r.id, entry) },
             onToggle = if (approved(r)) ({ onToggle(listOf(r)) }) else null,
         )
     } else {
@@ -881,7 +874,7 @@ private fun BillCards(
             repayment = repayment,
             expanded = expanded,
             onToggleExpand = onToggleExpand,
-            onOpenRecord = { onOpenRecord(it.id) },
+            onOpenRecord = { onOpenRecord(it.id, entry) },
             onToggle = if (list.all { approved(it) }) ({ onToggle(list) }) else null,
             onToggleOne = { r -> if (approved(r)) onToggle(listOf(r)) },
             unpaidLabel = "待还款",
@@ -909,7 +902,7 @@ private fun DetailTitle(text: String, sub: String, scope: TableScope, onScope: (
 private const val ROW_WEIGHT = 0.8f
 
 /**
- * 顶上的汇总卡：两列「本期」「总的」，各是总付款和未还款（这期 / 一共付了多少、其中对方还没还的）。
+ * 顶上的汇总卡：两列「本期」「总的」，各是总付款和应还款（这期 / 一共付了多少、应还多少）。
  * 四个数都能点进去看是哪几笔。下面是本期的构成：转账的结算状态、应还款的还款状态
  */
 @Composable
@@ -917,7 +910,7 @@ private fun SummaryCard(
     current: BillStats,
     all: BillStats,
     showRepay: Boolean,
-    onSummary: (allTime: Boolean, unpaid: Boolean) -> Unit,
+    onSummary: (allTime: Boolean, repay: Boolean) -> Unit,
     onStatus: (Bucket) -> Unit,
 ) {
     val one = OnePalette.colors
@@ -943,13 +936,13 @@ private fun SummaryCard(
             if (showRepay) {
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                     Text(
-                        "总还款",
+                        "应还款",
                         style = MaterialTheme.typography.bodyMedium,
                         fontWeight = FontWeight.Medium,
                         modifier = Modifier.weight(ROW_WEIGHT),
                     )
-                    StatCell(null, current.unpaidCount, current.unpaidCents, Modifier.weight(1f)) { onSummary(false, true) }
-                    StatCell(null, all.unpaidCount, all.unpaidCents, Modifier.weight(1f)) { onSummary(true, true) }
+                    StatCell(null, current.repayCount, current.repayCents, Modifier.weight(1f)) { onSummary(false, true) }
+                    StatCell(null, all.repayCount, all.repayCents, Modifier.weight(1f)) { onSummary(true, true) }
                 }
                 HorizontalDivider()
                 // 结算状态属于转账日条目；还款状态属于还款日条目。四个状态格都能点进去看是哪几笔
@@ -1090,7 +1083,7 @@ private fun DetailRow(row: RowStats, showRepay: Boolean, scope: TableScope, onDr
         CountAmountCell(
             row.stats.transferCount,
             row.stats.transferCents,
-            if (showRepay) Modifier.weight(CELL_WEIGHT) else Modifier,
+            Modifier.weight(CELL_WEIGHT),
             amountColor = OnePalette.colors.billTransfer,
             onClick = openIf(row.stats.transferCount) { onDrill(if (scope == TableScope.PERIOD) Bucket.TRANSFER else null) },
         )

@@ -26,9 +26,18 @@ actual object MediaSaver {
         }
         val uri = resolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values)
             ?: return "保存失败，请稍后再试"
-        resolver.openOutputStream(uri)?.use { it.write(bytes) } ?: return "保存失败，请稍后再试"
-        if (Build.VERSION.SDK_INT >= 29) {
-            resolver.update(uri, ContentValues().apply { put(MediaStore.Images.Media.IS_PENDING, 0) }, null, null)
+        try {
+            val stream = resolver.openOutputStream(uri) ?: run {
+                resolver.delete(uri, null, null)
+                return "保存失败，请稍后再试"
+            }
+            stream.use { it.write(bytes) }
+            if (Build.VERSION.SDK_INT >= 29) {
+                resolver.update(uri, ContentValues().apply { put(MediaStore.Images.Media.IS_PENDING, 0) }, null, null)
+            }
+        } catch (e: Exception) {
+            runCatching { resolver.delete(uri, null, null) }
+            throw e
         }
         null
     } catch (_: SecurityException) {

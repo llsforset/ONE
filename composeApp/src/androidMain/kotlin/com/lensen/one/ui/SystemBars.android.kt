@@ -16,12 +16,16 @@ fun attachSystemBarsWindow(window: Window) {
     systemBarsWindow = window
 }
 
+fun detachSystemBarsWindow(window: Window) {
+    if (systemBarsWindow == window) systemBarsWindow = null
+}
+
 /** App 现在是深色还是浅色（退后台时的遮罩要配同样的底色） */
 fun appIsDark(): Boolean = appDark
 
 actual fun applySystemBarsTheme(dark: Boolean) {
     appDark = dark
-    setLightSystemBars(!dark)
+    if (darkCovers == 0) setLightSystemBars(!dark)
 }
 
 actual fun pushDarkSystemBars() {

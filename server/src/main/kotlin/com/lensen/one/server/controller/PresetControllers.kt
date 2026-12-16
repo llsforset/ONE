@@ -22,6 +22,7 @@ class ChannelController(private val presetService: PresetService) {
     fun list(): ApiResponse<List<PresetView>> = ApiResponse.ok(presetService.listChannels())
 
     @PostMapping
+    @PreAuthorize("hasRole('ADMIN')")
     fun create(@Valid @RequestBody req: PresetRequest): ApiResponse<PresetView> =
         ApiResponse.ok(presetService.createChannel(req.name))
 

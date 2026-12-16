@@ -85,9 +85,12 @@ class ChatCache(
     /** 这个会话的聊天记录被整个删过的话，删到了哪一条；没删过是 0 */
     fun clearedUpto(memberId: Long, conversationId: Long): Long = cleared(memberId)[conversationId] ?: 0L
 
-    /** 在列表里删掉一个会话的聊天记录：记下「删到了 [upToMessageId] 这一条」 */
-    fun clearConversation(memberId: Long, conversationId: Long, upToMessageId: Long) =
-        saveCleared(memberId, cleared(memberId) + (conversationId to upToMessageId))
+    /** 在列表里删掉一个会话的聊天记录：记下「删到了 [upToMessageId] 这一条」（只往前推，避免空预览时回退到 0） */
+    fun clearConversation(memberId: Long, conversationId: Long, upToMessageId: Long) {
+        val current = cleared(memberId)
+        val merged = maxOf(current[conversationId] ?: 0L, upToMessageId)
+        saveCleared(memberId, current + (conversationId to merged))
+    }
 
     /** 删掉的记录整个作废（假界面用：它的数据每次进来都重新生成，上一次在里面删掉的不算数，见 App 的启动流程） */
     fun forgetDeleted() = deleted.clear()

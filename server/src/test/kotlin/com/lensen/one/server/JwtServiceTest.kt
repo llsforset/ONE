@@ -22,16 +22,25 @@ class JwtServiceTest {
         id = 42
         tenantId = 7
         role = Role.ADMIN
+        tokenVersion = 3
     }
 
     @Test
-    fun `access token roundtrip keeps tenant and role`() {
+    fun `access token roundtrip keeps tenant role and version`() {
         val token = service().generateAccessToken(member())
         val claims = service().parseAccessToken(token)
 
         assertEquals("42", claims.subject)
         assertEquals(7, (claims["tid"] as Number).toInt())
         assertEquals("ADMIN", claims["role"])
+        assertEquals(3, (claims["ver"] as Number).toInt())
+    }
+
+    @Test
+    fun `short jwt secret is rejected on startup`() {
+        assertThrows(IllegalArgumentException::class.java) {
+            JwtService(JwtProperties(secret = "too-short", accessTtlMinutes = 15))
+        }
     }
 
     @Test

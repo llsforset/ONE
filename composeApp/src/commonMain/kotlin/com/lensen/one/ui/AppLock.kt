@@ -51,6 +51,8 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import com.lensen.one.data.PinHash
 import com.lensen.one.data.TokenStore
+import com.lensen.one.data.enableRecentsProtection
+import com.lensen.one.data.monotonicMillis
 import com.lensen.one.ui.screens.SettingLine
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -83,14 +85,28 @@ object AppLock {
 
     enum class Unlock { REAL, DECOY, WRONG }
 
-    /** 输入的密码是哪一个。比对哈希要算一阵，放在后台线程 */
+    /** 输入的密码是哪一个：恒定执行两轮完整哈希比对，消除是否设置保护密码及命中顺序的时间侧信道 */
     suspend fun check(store: TokenStore, pin: String): Unlock = withContext(Dispatchers.Default) {
+        val realOk = PinHash.verify(store.readLockPin(), pin)
+        val decoyOk = PinHash.verify(store.readDecoyPin(), pin)
         when {
-            PinHash.verify(store.readLockPin(), pin) -> Unlock.REAL
-            PinHash.verify(store.readDecoyPin(), pin) -> Unlock.DECOY
+            realOk -> Unlock.REAL
+            decoyOk -> Unlock.DECOY
             else -> Unlock.WRONG
         }
     }
+
+    /** 根据累计输错次数计算退避冷却时长（毫秒），防本机离线爆破 */
+    fun lockoutMillis(failures: Int): Long = when {
+        failures < 3 -> 0L
+        failures <= 4 -> 3_000L
+        failures == 5 -> 15_000L
+        failures == 6 -> 30_000L
+        failures == 7 -> 60_000L
+        else -> MAX_LOCKOUT_MS
+    }
+
+    const val MAX_LOCKOUT_MS = 300_000L
 
     /** 这个密码是不是解锁密码 / 保护密码（设置保护密码时不许和解锁密码一样） */
     suspend fun isPin(store: TokenStore, pin: String, decoy: Boolean): Boolean = withContext(Dispatchers.Default) {
@@ -129,13 +145,15 @@ object LockEvents {
     val biometricShowing = MutableStateFlow(false)
 
     fun left() {
-        leftAt = Clock.System.now().toEpochMilliseconds()
+        leftAt = monotonicMillis()
         covered.value = true
     }
 
     fun returned() {
-        val awayFor = Clock.System.now().toEpochMilliseconds() - leftAt
-        if (leftAt != 0L && awayFor >= LOCK_AFTER_MS) relock.tryEmit(Unit) else covered.value = false
+        val left = leftAt
+        leftAt = 0L
+        val awayFor = if (left == 0L) 0L else monotonicMillis() - left
+        if (left != 0L && awayFor >= LOCK_AFTER_MS) relock.tryEmit(Unit) else covered.value = false
     }
 
     /** 解锁之后撤掉遮罩 */
@@ -144,37 +162,74 @@ object LockEvents {
     }
 }
 
-/** 解锁页：输对解锁密码进真实界面，输对保护密码进假界面；指纹只进真实界面 */
+/** 解锁页：输对解锁密码进真实界面，输对保护密码进假界面；指纹只进真实界面；错误次数与冷却期持久化落盘 */
 @Composable
 fun LockScreen(store: TokenStore, onUnlocked: (AppLock.Unlock) -> Unit, onForgot: () -> Unit) {
     var input by remember { mutableStateOf("") }
     var error by remember { mutableStateOf<String?>(null) }
     var checking by remember { mutableStateOf(false) }
-    /** 连着输错的次数：越多等得越久，别人拿着手机也没法一下一下很快地试 */
-    var failures by remember { mutableIntStateOf(0) }
+    var confirmForgot by remember { mutableStateOf(false) }
+    // 从本机持久化存储恢复失败次数与冷却期（杀进程无法绕过；单调时钟防运行期改系统时间绕过）
+    var failures by remember { mutableIntStateOf(store.readLockFailures().coerceAtLeast(0)) }
+    var lockUntilMono by remember {
+        val nowEpoch = Clock.System.now().toEpochMilliseconds()
+        val persistedRem = (store.readLockUntilEpochMs() - nowEpoch).coerceIn(0L, AppLock.MAX_LOCKOUT_MS)
+        mutableStateOf(if (persistedRem > 0L) monotonicMillis() + persistedRem else 0L)
+    }
+    var remainingSec by remember { mutableIntStateOf(0) }
     var bioTick by remember { mutableIntStateOf(0) }
     val scope = rememberCoroutineScope()
     val currentOnUnlocked by rememberUpdatedState(onUnlocked)
     val canBio = store.readBioUnlock() && biometricAvailable()
 
+    LaunchedEffect(lockUntilMono) {
+        while (true) {
+            val remMs = lockUntilMono - monotonicMillis()
+            if (remMs <= 0L) {
+                remainingSec = 0
+                break
+            }
+            remainingSec = ((remMs + 999L) / 1000L).toInt()
+            delay(250)
+        }
+    }
+
     // 锁着的时候按返回没反应
     BackHandler(enabled = true) {}
 
+    fun clearBackoff() {
+        failures = 0
+        lockUntilMono = 0L
+        remainingSec = 0
+        store.writeLockFailures(0)
+        store.writeLockUntilEpochMs(0L)
+    }
+
     fun submit() {
         val pin = input.trim()
-        if (checking || pin.isEmpty()) return
+        if (checking || pin.isEmpty() || remainingSec > 0) return
         checking = true
         error = null
         scope.launch {
-            delay(400L * failures)
+            delay((300L * failures.coerceAtMost(3)))
             when (val result = AppLock.check(store, pin)) {
                 AppLock.Unlock.WRONG -> {
-                    failures++
+                    val next = failures + 1
+                    failures = next
+                    store.writeLockFailures(next)
+                    val waitMs = AppLock.lockoutMillis(next)
+                    if (waitMs > 0L) {
+                        lockUntilMono = monotonicMillis() + waitMs
+                        store.writeLockUntilEpochMs(Clock.System.now().toEpochMilliseconds() + waitMs)
+                    }
                     input = ""
-                    error = "密码不正确"
+                    error = if (waitMs > 0L) "密码不正确，请稍后再试" else "密码不正确"
                     checking = false
                 }
-                else -> currentOnUnlocked(result)
+                else -> {
+                    clearBackoff()
+                    currentOnUnlocked(result)
+                }
             }
         }
     }
@@ -189,7 +244,10 @@ fun LockScreen(store: TokenStore, onUnlocked: (AppLock.Unlock) -> Unit, onForgot
     BiometricUnlock(
         trigger = bioTick.takeIf { it > 0 },
         title = "解锁 ONE",
-        onSuccess = { currentOnUnlocked(AppLock.Unlock.REAL) },
+        onSuccess = {
+            clearBackoff()
+            currentOnUnlocked(AppLock.Unlock.REAL)
+        },
         onFail = { },
     )
 
@@ -219,19 +277,24 @@ fun LockScreen(store: TokenStore, onUnlocked: (AppLock.Unlock) -> Unit, onForgot
                 value = input,
                 onValueChange = { if (!checking) input = it },
                 label = "解锁密码",
-                isError = error != null,
+                isError = error != null || remainingSec > 0,
                 enabled = true,
                 onDone = { submit() },
                 autoFocus = true,
             )
+            val errText = if (remainingSec > 0) "尝试次数过多，请 ${remainingSec} 秒后再试" else error.orEmpty()
             Text(
-                error ?: "",
+                errText,
                 color = MaterialTheme.colorScheme.error,
                 style = MaterialTheme.typography.bodySmall,
                 modifier = Modifier.padding(top = 4.dp),
             )
             Spacer(Modifier.height(20.dp))
-            Button(onClick = { submit() }, enabled = !checking && input.isNotEmpty(), modifier = Modifier.fillMaxWidth().height(48.dp)) {
+            Button(
+                onClick = { submit() },
+                enabled = !checking && input.isNotEmpty() && remainingSec == 0,
+                modifier = Modifier.fillMaxWidth().height(48.dp),
+            ) {
                 Text("解锁")
             }
             if (canBio) {
@@ -243,8 +306,23 @@ fun LockScreen(store: TokenStore, onUnlocked: (AppLock.Unlock) -> Unit, onForgot
                 }
             }
             Spacer(Modifier.height(40.dp))
-            TextButton(onClick = onForgot) { Text("忘记密码？") }
+            TextButton(onClick = { confirmForgot = true }) { Text("忘记密码？") }
         }
+    }
+
+    if (confirmForgot) {
+        AlertDialog(
+            onDismissRequest = { confirmForgot = false },
+            title = { Text("忘记密码？") },
+            text = { Text("将退出本机全部已登录账号并清除解锁密码，重新登录后需要重新设置。服务器上的数据不受影响。") },
+            confirmButton = {
+                TextButton(onClick = {
+                    confirmForgot = false
+                    onForgot()
+                }) { Text("退出并重置") }
+            },
+            dismissButton = { TextButton(onClick = { confirmForgot = false }) { Text("取消") } },
+        )
     }
 }
 
@@ -287,6 +365,8 @@ fun LockSetup(store: TokenStore, onDone: () -> Unit) {
             else -> scope.launch {
                 saving = true
                 AppLock.savePin(store, pin)
+                // 首次设置应用锁后立刻关闭系统最近任务缩略图，不必等重启生效
+                enableRecentsProtection()
                 saving = false
                 error = null
                 step = 2
@@ -451,10 +531,13 @@ fun AppLockSettings(store: TokenStore, decoy: Boolean, showMessage: (String) -> 
         ChangePinDialog(
             title = "修改解锁密码",
             current = { AppLock.isPin(store, it, decoy) },
-            // 新密码不能和另一个密码相同（相同的话另一个就等于作废了）；假界面里不说原因
+            // 假界面里绝不比对真实解锁密码，防止通过改密弹窗做 Oracle 爆破真实密码或探测是否存在双密码；
+            // 真界面里才校验新密码不能与保护密码相同（且必须在验证完旧密码之后执行）
             reject = { candidate ->
-                if (AppLock.isPin(store, candidate, !decoy)) {
-                    if (decoy) "这个密码不能用，换一个" else "不能和保护密码相同"
+                if (decoy) {
+                    null
+                } else if (AppLock.isPin(store, candidate, decoy = true)) {
+                    "不能和保护密码相同"
                 } else {
                     null
                 }
@@ -489,6 +572,7 @@ private fun ChangePinDialog(
     var confirm by remember { mutableStateOf("") }
     var error by remember { mutableStateOf<String?>(null) }
     var saving by remember { mutableStateOf(false) }
+    var wrongOld by remember { mutableIntStateOf(0) }
     val scope = rememberCoroutineScope()
 
     fun save() {
@@ -504,11 +588,17 @@ private fun ChangePinDialog(
         }
         scope.launch {
             saving = true
-            val rejected = reject(pin)
-            when {
-                rejected != null -> error = rejected
-                !current(old) -> error = "当前密码不正确"
-                else -> {
+            if (wrongOld > 0) delay(500L * wrongOld.coerceAtMost(6))
+            // 先核对当前密码，再校验新密码限制，杜绝未授权的候选密码 Oracle
+            if (!current(old)) {
+                wrongOld++
+                error = "当前密码不正确"
+            } else {
+                wrongOld = 0
+                val rejected = reject(pin)
+                if (rejected != null) {
+                    error = rejected
+                } else {
                     onSave(pin)
                     onDismiss()
                 }

@@ -44,6 +44,7 @@ import com.lensen.one.data.MemberInfo
 import com.lensen.one.data.OneRepository
 import com.lensen.one.data.PresetView
 import com.lensen.one.data.RecordView
+import com.lensen.one.data.SessionExpiredException
 import com.lensen.one.data.isExpense
 import com.lensen.one.ui.AmountKeyboard
 import com.lensen.one.ui.DateField
@@ -82,6 +83,7 @@ private val AmountPattern = Regex("^\\d{1,10}(\\.\\d{1,2})?$")
 fun ReviewScreen(
     repo: OneRepository,
     member: MemberInfo,
+    hasBillView: Boolean = member.role == "ADMIN" || !member.simpleView,
     refreshTick: Int,
     setBusy: (Boolean) -> Unit,
     showMessage: (String) -> Unit,
@@ -112,8 +114,6 @@ fun ReviewScreen(
     onTabShown: (Int) -> Unit = {},
 ) {
     val isAdmin = member.role == "ADMIN"
-    /** 能不能用账目视图：管理员都能；成员要管理员给 TA 打开过。决定底部操作条里有没有「记一笔」 */
-    val hasBillView = isAdmin || !member.simpleView
     /** 0 = 待审核，1 = 已审核 */
     var tab by remember { mutableIntStateOf(0) }
     var pending by remember { mutableStateOf<List<RecordView>>(emptyList()) }
@@ -237,6 +237,8 @@ fun ReviewScreen(
                         load()
                     } catch (e: CancellationException) {
                         throw e
+                    } catch (_: SessionExpiredException) {
+                        onSessionExpired()
                     } catch (_: Exception) {
                         showMessage("刷新失败，请检查网络")
                     } finally {
@@ -344,7 +346,6 @@ fun ReviewScreen(
                     scope.launch {
                         safeCall(setBusy, showMessage, onSessionExpired) {
                             repo.approveExpense(id)
-                            load()
                             showMessage("已通过，待结算")
                             onChanged()
                         }

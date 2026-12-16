@@ -91,6 +91,8 @@ data class MemberInfo(
     val pushSse: Boolean = false,
     /** 服务器有没有开阿里云推送这一路（配置了才会是 true）。App 按它决定能不能用阿里云推送，没开就用自己的长连接 */
     val emasPush: Boolean = false,
+    /** 128-bit 随机推送别名：客户端绑定 EMAS 时使用，防枚举自增 memberId 窃听 */
+    val pushAlias: String? = null,
 )
 
 /** 「我 → 通知与推送」里开 / 关内置的长连接推送 */
@@ -142,12 +144,8 @@ data class RecordRequest(
     /** 未来账的提醒时间；不填则默认为发生时间 */
     @field:Future(message = "提醒时间必须是未来时间")
     val remindAt: LocalDateTime? = null,
-    /** 第一张材料（选填，上传后的路径）。旧版 App 只传这一张；新版 App 传下面的 imagePaths */
-    val imagePath: String? = null,
-    /** 全部材料（选填）：新版 App 传这一份，传了就以它为准；最多 9 张 */
+    /** 全部材料（选填，最多 9 张） */
     val imagePaths: List<String>? = null,
-    /** 早期版本的备注。现在的账单、报销单都不填，收着只为老版 App 的请求能过校验 */
-    @field:Size(max = 255) val remark: String? = null,
 )
 
 data class ApproveRequest(
@@ -164,6 +162,7 @@ data class ApproveRequest(
     val channelId: Long? = null,
     @field:Digits(integer = 10, fraction = 2, message = "金额最多 10 位整数、2 位小数")
     @field:DecimalMin(value = "0.01", message = "金额必须大于 0")
+    @field:DecimalMax(value = "99999999.99", message = "金额超出范围")
     val amount: BigDecimal? = null,
     @field:Future(message = "提醒时间必须是未来时间")
     val remindAt: LocalDateTime? = null,
@@ -175,10 +174,12 @@ data class RejectRequest(
     val reason: String,
 )
 
-/** 管理员修改已审核账单（PUT /api/records/{id}）：不传的字段保持不变；金额必须大于 0，在 RecordService 里校验 */
+/** 管理员修改已审核账单（PUT /api/records/{id}）：不传的字段保持不变；结算和还款相互独立 */
 data class RecordUpdateRequest(
     val channelId: Long? = null,
     @field:Digits(integer = 10, fraction = 2, message = "金额最多 10 位整数、2 位小数")
+    @field:DecimalMin(value = "0.01", message = "金额必须大于 0")
+    @field:DecimalMax(value = "99999999.99", message = "金额超出范围")
     val amount: BigDecimal? = null,
     val occurAt: LocalDateTime? = null,
     val repayAt: LocalDateTime? = null,
@@ -186,14 +187,11 @@ data class RecordUpdateRequest(
     @field:Future(message = "提醒时间必须是未来时间")
     val repayRemindAt: LocalDateTime? = null,
     val clearRepayRemind: Boolean = false,
-    /** SETTLED / UNSETTLED（转账日条目）。只传它、不传 repayment = 旧版 App 的老语义：结算和还款一起改 */
+    /** SETTLED / UNSETTLED（转账日条目），与 repayment 相互独立 */
     val settlement: String? = null,
-    /** REPAID / UNPAID（还款日条目）。新版 App 改结算状态时会把 repayment 原样带上，两个状态才各管各的 */
+    /** REPAID / UNPAID（还款日条目），与 settlement 相互独立 */
     val repayment: String? = null,
-    /** 换材料（旧版 App 用的）：换成这一张；不能与 removeImage 同时提交 */
-    val imagePath: String? = null,
-    val removeImage: Boolean = false,
-    /** 改材料（新版 App 用的）：传改完之后的整份清单（全删掉就传空清单），不传 = 不动 */
+    /** 改材料：传改完之后的整份清单（全删掉就传空清单），不传 = 不动 */
     val imagePaths: List<String>? = null,
     /** 改关联人：挂到这个账号的人物下（带下面的 personName 时以账号为准）。改的是这个人物名下的所有账单，见 RecordService.changePerson */
     val relatedMemberId: Long? = null,
@@ -232,8 +230,6 @@ data class RecordView(
     /** 收款方（手输）；没填为 null */
     val payee: String? = null,
     val rejectReason: String?,
-    /** 第一张材料；没有材料为 null（旧版 App 只认这个字段） */
-    val imagePath: String?,
     /** 全部材料（按顺序）；没有材料为空 */
     val imagePaths: List<String> = emptyList(),
     val submittedByMemberId: Long,
@@ -247,20 +243,6 @@ data class RecordView(
     val approvedByRealName: String? = null,
     val createdAt: LocalDateTime,
 )
-
-/** 某个人当前还没还的账：已审核 + 未还款，不分月份（和结算状态无关） */
-data class OutstandingView(
-    val personId: Long?,
-    val personName: String,
-    val count: Int,
-    val amount: BigDecimal,
-    /** 其中还款日已经过了还没还的笔数 */
-    val overdueCount: Int,
-)
-
-data class RejectBody(val reason: String)
-
-data class SettlementBody(val settled: Boolean)
 
 data class MemberBrief(
     val id: Long,

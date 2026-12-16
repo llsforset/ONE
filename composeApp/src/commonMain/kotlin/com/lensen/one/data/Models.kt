@@ -34,6 +34,8 @@ data class MemberInfo(
     val pushSse: Boolean = false,
     /** 服务器开没开阿里云推送这一路（配置了才是 true）。没开的话 App 直接用自己的长连接 */
     val emasPush: Boolean = false,
+    /** 推送别名（128 位随机十六进制，替代可枚举的 memberId 用于 EMAS 绑定） */
+    val pushAlias: String? = null,
 )
 
 @Serializable
@@ -98,8 +100,6 @@ data class RecordView(
     /** 收款方（手输，选填）；没填为 null，界面上显示「无」 */
     val payee: String? = null,
     val rejectReason: String? = null,
-    /** 第一张材料；没有材料为 null */
-    val imagePath: String? = null,
     /** 全部材料（按顺序）；没有材料为空 */
     val imagePaths: List<String> = emptyList(),
     val submittedByMemberId: Long,
@@ -115,11 +115,11 @@ data class RecordView(
 /** 报销单：类目（title）+ 金额 + 日期，提交后审核，通过后待结算。没有关联人、渠道、还款这些 */
 val RecordView.isExpense: Boolean get() = type == "EXPENSE"
 
-/** 这笔账的全部材料（按顺序）。老服务端只返回第一张 imagePath，那就按它算 */
-val RecordView.materials: List<String> get() = imagePaths.ifEmpty { listOfNotNull(imagePath) }
+/** 这笔账的全部材料（按顺序） */
+val RecordView.materials: List<String> get() = imagePaths
 
 /** 这笔账有没有材料（列表卡片上的「有材料」用它） */
-val RecordView.hasMaterial: Boolean get() = imagePath != null || imagePaths.isNotEmpty()
+val RecordView.hasMaterial: Boolean get() = imagePaths.isNotEmpty()
 
 @Serializable
 data class ConversationView(
@@ -189,16 +189,6 @@ data class PayeeView(
 data class LoginBody(val username: String, val password: String)
 
 @Serializable
-data class RegisterBody(
-    val username: String,
-    val password: String,
-    val displayName: String,
-    val mode: String,
-    val joinCode: String? = null,
-    val tenantName: String? = null,
-)
-
-@Serializable
 data class RefreshBody(val refreshToken: String)
 
 @Serializable
@@ -217,8 +207,6 @@ data class CreateRecordBody(
     val repayAt: String? = null,
     /** 单独设置的还款提醒时间（管理员直接添加时选填）：到还款时间本来就会提醒一次，填了就在这个时间另外再提醒一次 */
     val repayRemindAt: String? = null,
-    /** 第一张材料（上传后的路径）：旧服务端只认这一张 */
-    val imagePath: String? = null,
     /** 全部材料（上传后的路径，按顺序）；没有材料不带 */
     val imagePaths: List<String>? = null,
     /** 收款方（手输，选填） */
@@ -233,11 +221,8 @@ data class ApproveBody(
     val repayAt: String? = null,
     /** 单独设置的还款提醒时间（选填）：到还款时间本来就会提醒一次，填了就在这个时间另外再提醒一次 */
     val repayRemindAt: String? = null,
-    /** 不填则沿用提交时绑定的账号 */
-    val personId: Long? = null,
     val channelId: Long? = null,
     val amount: String? = null,
-    val remindAt: String? = null,
 )
 
 @Serializable
@@ -253,9 +238,9 @@ data class UpdateBillBody(
     /** 单独设置的还款提醒时间；clearRepayRemind=true 表示关掉它（只留到还款时间那一次提醒），两者互斥 */
     val repayRemindAt: String? = null,
     val clearRepayRemind: Boolean? = null,
-    /** SETTLED / UNSETTLED（转账日条目）。改它时要把 repayment 原样带上，服务端才按「两个状态各管各的」处理 */
+    /** SETTLED / UNSETTLED（转账日条目） */
     val settlement: String? = null,
-    /** REPAID / UNPAID（还款日条目）。改它时同理带上 settlement */
+    /** REPAID / UNPAID（还款日条目），与结算状态相互独立 */
     val repayment: String? = null,
     /** 改材料：传改完之后的整份清单（已上传后的路径，全删掉就传空清单）；不传 = 不动 */
     val imagePaths: List<String>? = null,
@@ -369,6 +354,7 @@ data class AppUpdateInfo(
     val versionName: String = "",
     val versionCode: Int = 0,
     val url: String = "",
+    val sha256: String? = null,
 )
 
 /** 业务异常：code 对应服务端错误码 */

@@ -55,7 +55,7 @@ class GlobalExceptionHandler {
 
     @ExceptionHandler(MaxUploadSizeExceededException::class)
     fun handleUploadTooLarge(e: MaxUploadSizeExceededException): ResponseEntity<ApiResponse<Unit>> =
-        of(ErrorCode.BAD_REQUEST, "图片不能超过 5MB")
+        of(ErrorCode.BAD_REQUEST, "文件不能超过 5MB")
 
     @ExceptionHandler(DataIntegrityViolationException::class)
     fun handleIntegrity(e: DataIntegrityViolationException): ResponseEntity<ApiResponse<Unit>> {

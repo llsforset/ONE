@@ -22,10 +22,19 @@ expect class TokenStore() {
     /** 退出登录：只去掉当前这个账号，登录过的别的账号还在 */
     fun clear()
 
+    /** 清空所有已保存账号（忘记解锁密码重置时用） */
+    fun clearAll()
+
+    /** 移除指定账号（仅移除该 key，绝不误清用户刚切换的新账号） */
+    fun clearAccount(key: String)
+
     // ---------- 多账号 ----------
 
     /** 登录过的账号，最近用的在前 */
     fun accounts(): List<SavedAccount>
+
+    /** 按 key 查账号 */
+    fun account(key: String): SavedAccount?
 
     /** 现在用的是哪个账号（[SavedAccount.key]）；null = 没有当前账号 */
     fun currentAccountKey(): String?
@@ -44,6 +53,9 @@ expect class TokenStore() {
 
     /** 替某个账号换令牌（当前账号走 [write]，这里给别的账号用） */
     fun updateTokens(key: String, session: StoredSession)
+
+    /** CAS 更新指定账号令牌 */
+    fun updateTokensIfMatches(key: String, oldRefreshToken: String, session: StoredSession): Boolean
     /** 主题模式：SYSTEM=跟随系统 / LIGHT / DARK；null = 没设置过（按跟随系统） */
     fun readThemeMode(): String?
     fun writeThemeMode(mode: String)
@@ -78,6 +90,12 @@ expect class TokenStore() {
     /** 假数据的随机种子：每次进假界面看到的都是同一批数据 */
     fun readDecoySeed(): Long?
     fun writeDecoySeed(seed: Long)
+
+    /** 应用锁连续输错次数与冷却截止时间（持久化，防止杀进程重置绕过） */
+    fun readLockFailures(): Int
+    fun writeLockFailures(count: Int)
+    fun readLockUntilEpochMs(): Long
+    fun writeLockUntilEpochMs(untilMs: Long)
 
     /** 上次打开时 App 的版本号：装了新版第一次打开时弹更新公告；null = 这个版本之前还没记过 */
     fun readLastVersionCode(): Int?

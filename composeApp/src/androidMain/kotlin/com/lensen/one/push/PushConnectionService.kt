@@ -82,6 +82,7 @@ class PushConnectionService : Service() {
 
     private var loop: Job? = null
     private var loopKey: String? = null
+    @Volatile private var lastEventId: String? = null
     private var watcher: Job? = null
     private val current = AtomicReference<EventSource?>(null)
     private var networkCallback: ConnectivityManager.NetworkCallback? = null
@@ -130,11 +131,15 @@ class PushConnectionService : Service() {
         val accountKey = tokenStore.currentAccountKey()
         if (loop?.isActive != true) {
             loopKey = accountKey
+            lastEventId = null
             loop = scope.launch { runLoop() }
         } else if (loopKey != accountKey) {
+            // 换了账号：彻底重启循环并清空上一个账号的 Last-Event-ID
             loopKey = accountKey
+            lastEventId = null
             current.get()?.cancel()
-            networkBack.trySend(Unit)
+            loop?.cancel()
+            loop = scope.launch { runLoop() }
         }
         if (watcher?.isActive != true) {
             watcher = scope.launch {
@@ -154,6 +159,11 @@ class PushConnectionService : Service() {
     override fun onDestroy() {
         current.get()?.cancel()
         scope.cancel()
+        runCatching { api.close() }
+        runCatching {
+            http.dispatcher.executorService.shutdown()
+            http.connectionPool.evictAll()
+        }
         networkCallback?.let { callback ->
             runCatching { getSystemService(ConnectivityManager::class.java)?.unregisterNetworkCallback(callback) }
         }
@@ -206,10 +216,11 @@ class PushConnectionService : Service() {
     private suspend fun connect(session: StoredSession, catchUp: Boolean): Boolean =
         suspendCancellableCoroutine { cont ->
             val opened = AtomicBoolean(false)
-            val request = Request.Builder()
+            val reqBuilder = Request.Builder()
                 .url(session.baseUrl.trimEnd('/') + "/api/push/stream")
                 .header("Authorization", "Bearer ${session.accessToken}")
-                .build()
+            lastEventId?.let { reqBuilder.header("Last-Event-ID", it) }
+            val request = reqBuilder.build()
             val listener = object : EventSourceListener() {
                 override fun onOpen(eventSource: EventSource, response: Response) {
                     opened.set(true)
@@ -219,10 +230,11 @@ class PushConnectionService : Service() {
 
                 override fun onEvent(eventSource: EventSource, id: String?, type: String?, data: String) {
                     // 心跳是注释行，OkHttp 读到就丢了，不会走到这里
+                    id?.takeIf { it.isNotBlank() }?.let { lastEventId = it }
                     if (type != "notice") return
                     val notice = runCatching { json.decodeFromString<PushNotice>(data) }.getOrNull() ?: return
-                    if (notice.isRecordsSync) AppLog.d("push", "records changed") // 数据变了：界面重新拉
-                    else AppLog.d("push", "notice: ${notice.title} / ${notice.content} / conversation=${notice.conversationId}")
+                    if (notice.isRecordsSync) AppLog.d("push", "records changed")
+                    else AppLog.d("push", "notice: conversation=${notice.conversationId}")
                     handle(notice)
                 }
 

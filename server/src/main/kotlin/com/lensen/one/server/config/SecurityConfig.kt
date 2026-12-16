@@ -7,7 +7,6 @@ import com.lensen.one.server.security.JwtAuthFilter
 import jakarta.servlet.http.HttpServletResponse
 import org.springframework.context.annotation.Bean
 import org.springframework.context.annotation.Configuration
-import org.springframework.http.HttpStatus
 import org.springframework.http.MediaType
 import org.springframework.security.config.annotation.method.configuration.EnableMethodSecurity
 import org.springframework.security.config.annotation.web.builders.HttpSecurity
@@ -36,8 +35,19 @@ class SecurityConfig(
             .csrf { it.disable() }
             .cors { it.disable() }
             .sessionManagement { it.sessionCreationPolicy(SessionCreationPolicy.STATELESS) }
+            .headers { h ->
+                h.contentTypeOptions { }
+                h.frameOptions { it.deny() }
+            }
             .authorizeHttpRequests {
-                it.requestMatchers("/api/auth/**", "/actuator/health", "/api/app/**").permitAll()
+                it.requestMatchers(
+                    "/api/auth/register",
+                    "/api/auth/login",
+                    "/api/auth/refresh",
+                    "/api/auth/logout",
+                    "/actuator/health",
+                    "/api/app/**",
+                ).permitAll()
                     .anyRequest().authenticated()
             }
             .exceptionHandling {

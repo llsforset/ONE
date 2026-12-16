@@ -36,5 +36,9 @@ class Member {
     var idProtected: Boolean = false
     var failedAttempts: Int = 0
     var lockedUntil: LocalDateTime? = null
+    /** 令牌版本：改密/改角色/检测到令牌盗用时递增，旧 Access Token 立即失效 */
+    var tokenVersion: Int = 0
+    /** 128-bit 不可预测随机推送别名：EMAS 按它推而不是按自增 memberId，防枚举窃听 */
+    var pushAlias: String? = null
     var createdAt: LocalDateTime? = null
 }

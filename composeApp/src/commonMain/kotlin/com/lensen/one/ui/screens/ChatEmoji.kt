@@ -41,21 +41,37 @@ internal val CHAT_EMOJIS: List<String> = listOf(
  */
 internal fun dropLastEmoji(text: String): String {
     var i = text.length
-    // 先去掉结尾的变体选择符、肤色修饰符
-    while (i > 0 && text[i - 1].isEmojiModifier()) i--
     if (i == 0) return ""
-    // 再去掉主体：辅助平面字符是两个 char（高低代理）
-    i--
-    if (i > 0 && text[i - 1].isHighSurrogate() && text[i].isLowSurrogate()) i--
-    // 前面还用零宽连接符连着别的 emoji：连着的一起删
-    while (i >= 2 && text[i - 1] == '\u200D') {
-        i--
-        while (i > 0 && text[i - 1].isEmojiModifier()) i--
-        if (i == 0) return ""
+    // 跳过结尾的变体选择符（FE0E/FE0F）、键帽组合符（20E3）以及 UTF-16 代理对表示的肤色修饰符（U+1F3FB..U+1F3FF）
+    fun skipTrailingModifiers() {
+        while (i > 0) {
+            when {
+                text[i - 1] == '\uFE0F' || text[i - 1] == '\uFE0E' || text[i - 1] == '\u20E3' -> i--
+                i >= 2 && text[i - 2] == '\uD83C' && text[i - 1] in '\uDFFB'..'\uDFFF' -> i -= 2
+                else -> break
+            }
+        }
+    }
+    fun dropCodePoint() {
+        if (i <= 0) return
         i--
         if (i > 0 && text[i - 1].isHighSurrogate() && text[i].isLowSurrogate()) i--
     }
+    skipTrailingModifiers()
+    if (i == 0) return ""
+    // 国旗由两个区域指示符（U+1F1E6..U+1F1FF）组成，一次删掉成对的两个码点
+    if (i >= 4 && text[i - 2] == '\uD83C' && text[i - 1] in '\uDDE6'..'\uDDFF' &&
+        text[i - 4] == '\uD83C' && text[i - 3] in '\uDDE6'..'\uDDFF'
+    ) {
+        return text.take(i - 4)
+    }
+    dropCodePoint()
+    // 前面用零宽连接符（ZWJ）连着别的 emoji：连着的一起删
+    while (i >= 2 && text[i - 1] == '\u200D') {
+        i--
+        skipTrailingModifiers()
+        if (i == 0) return ""
+        dropCodePoint()
+    }
     return text.take(i)
 }
-
-private fun Char.isEmojiModifier(): Boolean = this == '\uFE0F' || this == '\uFE0E' || code in 0x1F3FB..0x1F3FF

@@ -26,18 +26,17 @@ import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
-import kotlinx.serialization.json.Json
 import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.decodeFromJsonElement
 import kotlin.time.Clock
-
 
 /**
  * API 客户端：
  * - 自动带 Bearer Token
- * - 401 时自动用 refreshToken 续签并重放一次原请求；续签被服务端拒绝才算登录失效，抛 SessionExpiredException
+ * - 401 时按请求发起时快照的 accountKey 续签并重放一次，避免多账号切换期间误清/误写其他账号的令牌
+ * - 续签与多账号后台保活共用同一把全进程 [refreshMutex]，杜绝并发刷新触发服务端令牌被盗全吊销
  * - 业务错误（code != 0）统一抛 ApiException
- * - 请求体为 @Serializable DTO，在调用侧（inline、reified）序列化为 JSON 字符串发送
  */
 class ApiClient(
     val tokenStore: TokenStore,
@@ -61,6 +60,10 @@ class ApiClient(
             socketTimeoutMillis = 30_000
         }
         expectSuccess = false
+    }
+
+    fun close() {
+        runCatching { client.close() }
     }
 
     suspend inline fun <reified T> get(path: String): ApiEnvelope<T> =
@@ -95,13 +98,13 @@ class ApiClient(
         bodyText: String?,
         responseType: TypeInfo,
     ): ApiEnvelope<T> {
-        val response = authorized("$httpMethod $path") { token -> execute(httpMethod, path, bodyText, token) }
+        val response = authorized("$httpMethod $path") { token, url -> execute(httpMethod, url, path, bodyText, token) }
         val envelope = try {
             response.body<ApiEnvelope<T>>(typeInfo = responseType)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            AppLog.d("net", "parse-fail [$path] ${e::class.simpleName}: ${e.message}")
+            AppLog.d("net", "parse-fail [$path] ${e::class.simpleName}")
             throw ApiException(50000, "服务返回了无法解析的内容")
         }
         if (envelope.code != 0) throw ApiException(envelope.code, envelope.message)
@@ -111,9 +114,9 @@ class ApiClient(
     /** 下载二进制（账目截图、安装包），同样支持 401 续签重试 */
     suspend fun fetchBytes(path: String): ByteArray {
         if (useDecoy) return DecoyBackend.bytes(path)
-        val response = authorized("GET $path") { token ->
+        val response = authorized("GET $path") { token, url ->
             with(client) {
-                get(baseUrl + path) {
+                get(url + path) {
                     token?.let { header("Authorization", "Bearer $it") }
                 }
             }
@@ -124,9 +127,9 @@ class ApiClient(
 
     suspend fun uploadImage(bytes: ByteArray, fileName: String, mime: String): UploadView {
         if (useDecoy) return UploadView("decoy/$fileName", mime).also { DecoyBackend.keepUpload(it.path, bytes) }
-        val response = authorized("POST /api/uploads") { token ->
+        val response = authorized("POST /api/uploads") { token, url ->
             with(client) {
-                post(baseUrl + "/api/uploads") {
+                post(url + "/api/uploads") {
                     token?.let { header("Authorization", "Bearer $it") }
                     setBody(
                         MultiPartFormDataContent(
@@ -150,40 +153,68 @@ class ApiClient(
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            AppLog.d("net", "upload-parse-fail ${e::class.simpleName}: ${e.message}")
+            AppLog.d("net", "upload-parse-fail ${e::class.simpleName}")
             throw ApiException(50000, "上传返回无法解析的内容")
         }
         if (envelope.code != 0) throw ApiException(envelope.code, envelope.message)
         return envelope.data ?: throw ApiException(50000, "上传结果为空")
     }
 
+    /** 尽力通知服务端吊销 refreshToken（失败不影响本地退出） */
+    suspend fun logoutSession(session: StoredSession) {
+        if (useDecoy) return
+        val url = session.baseUrl.trimEnd('/')
+        if (REQUIRE_HTTPS && !url.startsWith("https://")) return
+        runCatching {
+            with(client) {
+                post(url + "/api/auth/logout") {
+                    header("Authorization", "Bearer ${session.accessToken}")
+                    contentType(ContentType.Application.Json)
+                    setBody(json.encodeToString(RefreshBody.serializer(), RefreshBody(session.refreshToken)))
+                }
+            }
+        }
+    }
+
     // ---------- 会话 ----------
 
-    private enum class RefreshResult { OK, EXPIRED, UNAVAILABLE }
+    private enum class RefreshResult { OK, EXPIRED, UNAVAILABLE, SWITCHED }
+
+    private fun checkTransportSecurity(url: String) {
+        if (REQUIRE_HTTPS && !url.startsWith("https://")) {
+            throw ApiException(40000, "安全连接仅支持 HTTPS")
+        }
+    }
 
     /**
-     * 带会话执行一次请求；返回 401 时续签一次并重试。
-     * 请求进行中页面被切走（协程被取消）属于正常情况，原样抛出取消，不当作失败。
+     * 带会话执行一次请求；返回 401 时按发起时快照的 accountKey 续签一次并重试。
+     * 请求进行中页面被切走或账号被切换属于正常情况，取消本次请求且绝不误伤新账号。
      */
-    private suspend fun authorized(tag: String, request: suspend (accessToken: String?) -> HttpResponse): HttpResponse {
+    private suspend fun authorized(
+        tag: String,
+        request: suspend (accessToken: String?, url: String) -> HttpResponse,
+    ): HttpResponse {
         var retried = false
         while (true) {
-            val used = tokenStore.read()?.accessToken
+            val accountKey = tokenStore.currentAccountKey()
+            val session = tokenStore.read()
+            val targetUrl = (session?.baseUrl ?: baseUrl).trimEnd('/')
+            checkTransportSecurity(targetUrl)
+            val used = session?.accessToken
             val response = try {
-                request(used)
+                request(used, targetUrl)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                AppLog.d("net", "request-fail [$tag] ${e::class.simpleName}: ${e.message}")
+                AppLog.d("net", "request-fail [$tag] ${e::class.simpleName}")
                 throw e
             }
             if (response.status.value != 401 || retried) return response
-            when (refreshMutex.withLock { refreshSession(used) }) {
+            if (accountKey == null) throw SessionExpiredException()
+            when (refreshMutex.withLock { refreshSession(accountKey, used) }) {
                 RefreshResult.OK -> retried = true
-                RefreshResult.EXPIRED -> {
-                    tokenStore.clear()
-                    throw SessionExpiredException()
-                }
+                RefreshResult.SWITCHED -> throw CancellationException("account switched")
+                RefreshResult.EXPIRED -> throw SessionExpiredException()
                 // 网络/服务端暂时不可用：会话保留，本次请求按失败处理
                 RefreshResult.UNAVAILABLE -> throw ApiException(50301, "网络异常，请检查网络")
             }
@@ -193,29 +224,39 @@ class ApiClient(
     /**
      * 用 refreshToken 换新令牌，必须在 [refreshMutex] 内调用。
      * - 等锁期间已被别的请求续过：直接用新令牌重试
-     * - 续期不可被调用方取消：服务端一旦轮换旧令牌，新令牌必须落盘，
-     *   否则下次拿旧令牌来续会被判定为令牌被盗，全部登录被吊销
-     * - 只有服务端明确拒绝（401/403）才算登录失效；网络异常不等于登录失效
+     * - 续期不可被调用方取消：服务端一旦轮换旧令牌，新令牌必须落盘
+     * - 仅操作发起请求时的 [accountKey]，不会误清或误写用户切到的另一个账号
      */
-    private suspend fun refreshSession(staleAccessToken: String?): RefreshResult {
-        val current = tokenStore.read() ?: return RefreshResult.EXPIRED
-        if (current.accessToken != staleAccessToken) return RefreshResult.OK
+    private suspend fun refreshSession(accountKey: String, staleAccessToken: String?): RefreshResult {
+        val account = tokenStore.account(accountKey)
+            ?: return if (tokenStore.currentAccountKey() == null) RefreshResult.EXPIRED else RefreshResult.SWITCHED
+        if (account.accessToken != staleAccessToken) {
+            return if (tokenStore.currentAccountKey() == accountKey) RefreshResult.OK else RefreshResult.SWITCHED
+        }
+        val targetUrl = account.baseUrl.trimEnd('/')
+        checkTransportSecurity(targetUrl)
         return withContext(NonCancellable) {
-            val response = requestRefresh(baseUrl, current.refreshToken) ?: return@withContext RefreshResult.UNAVAILABLE
+            val response = requestRefresh(targetUrl, account.refreshToken) ?: return@withContext RefreshResult.UNAVAILABLE
             when {
                 response.status.value == 200 -> {
                     val tokens = runCatching { response.body<ApiEnvelope<TokenResponse>>().data }.getOrNull()
                     if (tokens == null) {
-                        AppLog.d("net", "refresh-fail: 响应缺少数据")
+                        AppLog.d("net", "refresh-fail: missing data")
                         RefreshResult.UNAVAILABLE
                     } else {
-                        tokenStore.write(StoredSession(tokens.accessToken, tokens.refreshToken, baseUrl))
-                        RefreshResult.OK
+                        tokenStore.updateTokensIfMatches(
+                            accountKey,
+                            account.refreshToken,
+                            StoredSession(tokens.accessToken, tokens.refreshToken, targetUrl),
+                        )
+                        if (tokenStore.currentAccountKey() == accountKey) RefreshResult.OK else RefreshResult.SWITCHED
                     }
                 }
                 response.status.value == 401 || response.status.value == 403 -> {
                     AppLog.d("net", "refresh-rejected: http ${response.status.value}")
-                    RefreshResult.EXPIRED
+                    val wasCurrent = tokenStore.currentAccountKey() == accountKey
+                    tokenStore.clearAccount(accountKey)
+                    if (wasCurrent) RefreshResult.EXPIRED else RefreshResult.SWITCHED
                 }
                 else -> {
                     AppLog.d("net", "refresh-fail: http ${response.status.value}")
@@ -227,8 +268,10 @@ class ApiClient(
 
     /** 拿一个续签令牌去问服务端换新的。网络不通返回 null（取消原样抛出，不算失败） */
     private suspend fun requestRefresh(url: String, refreshToken: String): HttpResponse? = try {
+        val cleanUrl = url.trimEnd('/')
+        checkTransportSecurity(cleanUrl)
         with(client) {
-            post(url + "/api/auth/refresh") {
+            post(cleanUrl + "/api/auth/refresh") {
                 contentType(ContentType.Application.Json)
                 setBody(json.encodeToString(RefreshBody.serializer(), RefreshBody(refreshToken)))
             }
@@ -236,55 +279,55 @@ class ApiClient(
     } catch (e: CancellationException) {
         throw e
     } catch (e: Exception) {
-        AppLog.d("net", "refresh-fail ${e::class.simpleName}: ${e.message}")
+        AppLog.d("net", "refresh-fail ${e::class.simpleName}")
         null
     }
 
     /**
-     * 别的登录过的账号，替它们把续签令牌续一下（多账号）：续签令牌 7 天不用就过期，过期了切过去得重新输密码。
-     * 打开 App、当前账号确认正常之后调一次；[KEEP_ALIVE_AFTER_MS] 之内续过的不管。
-     * 续不上也无所谓（过期了切过去的时候按「登录已过期」处理）。
-     * 和当前账号的续签一样：服务端换过一次之后旧令牌就不能再用了，拿到新令牌先落盘再做别的；
-     * 同一个账号绝对不能两边同时拿同一个旧令牌去续（服务端会当成令牌被盗），所以整个过一把锁、续之前重读一遍
+     * 替其他已登录账号续签令牌（多账号保活）：与当前账号续签共用同一把全进程 [refreshMutex]，
+     * 避免用户刚切过去时两边并发拿同一个旧令牌去续签触发被盗吊销。
      */
-    suspend fun keepOtherAccountsAlive() = keepAliveMutex.withLock {
+    suspend fun keepOtherAccountsAlive() = refreshMutex.withLock {
         val currentKey = tokenStore.currentAccountKey()
         val now = Clock.System.now().toEpochMilliseconds()
         for (seen in tokenStore.accounts()) {
             if (seen.key == currentKey || now - seen.refreshedAt < KEEP_ALIVE_AFTER_MS) continue
             withContext(NonCancellable) {
-                // 排在后面的可能刚刚被续过：以现在的为准
-                val account = tokenStore.accounts().firstOrNull { it.key == seen.key } ?: return@withContext
-                if (now - account.refreshedAt < KEEP_ALIVE_AFTER_MS) return@withContext
+                val account = tokenStore.account(seen.key) ?: return@withContext
+                if (account.key == tokenStore.currentAccountKey() || now - account.refreshedAt < KEEP_ALIVE_AFTER_MS) return@withContext
                 val response = requestRefresh(account.baseUrl, account.refreshToken) ?: return@withContext
                 val tokens = runCatching { response.body<ApiEnvelope<TokenResponse>>().data }.getOrNull()
-                if (tokens != null) tokenStore.updateTokens(account.key, StoredSession(tokens.accessToken, tokens.refreshToken, account.baseUrl))
+                if (tokens != null) {
+                    tokenStore.updateTokensIfMatches(
+                        account.key,
+                        account.refreshToken,
+                        StoredSession(tokens.accessToken, tokens.refreshToken, account.baseUrl),
+                    )
+                }
             }
         }
     }
 
-    private suspend fun execute(httpMethod: HttpMethod, path: String, bodyText: String?, accessToken: String?): HttpResponse =
-        with(client) {
-            request(baseUrl + path) {
-                this.method = httpMethod
-                accessToken?.let { header("Authorization", "Bearer $it") }
-                if (bodyText != null) {
-                    contentType(ContentType.Application.Json)
-                    setBody(bodyText)
-                }
+    private suspend fun execute(
+        httpMethod: HttpMethod,
+        url: String,
+        path: String,
+        bodyText: String?,
+        accessToken: String?,
+    ): HttpResponse = with(client) {
+        request(url + path) {
+            this.method = httpMethod
+            accessToken?.let { header("Authorization", "Bearer $it") }
+            if (bodyText != null) {
+                contentType(ContentType.Application.Json)
+                setBody(bodyText)
             }
         }
+    }
 
     companion object {
-        /**
-         * 续签的锁必须全 App 共用，不能每个 ApiClient 各拿一把：界面和长连接服务各有一个 ApiClient，
-         * 各锁各的会同时拿同一个旧令牌去续签，服务端把第二次当成「令牌被盗」，吊销这个账号的全部登录。
-         * 共用一把锁时，后来的等前者续完，直接用新令牌重试
-         */
+        /** 全 App 共用的续签锁（界面、长连接服务、多账号后台保活全部串行过这一把锁） */
         private val refreshMutex = Mutex()
-
-        /** 替别的账号续签的锁（见 [keepOtherAccountsAlive]）：两处同时去续同一个账号，同样会被当成令牌被盗 */
-        private val keepAliveMutex = Mutex()
 
         /** 别的账号的续签令牌隔这么久没换过才替它续（服务端 7 天过期） */
         private const val KEEP_ALIVE_AFTER_MS = 4 * 24 * 60 * 60 * 1000L

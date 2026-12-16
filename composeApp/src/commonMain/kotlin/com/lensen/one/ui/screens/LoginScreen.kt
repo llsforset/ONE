@@ -97,11 +97,6 @@ fun LoginScreen(
     // 登录页不在 Scaffold 里，得自己铺主题背景：不铺的话深色模式下透出窗口的浅色底，状态栏的白字也看不见
     Surface(modifier = Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
         Box(Modifier.fillMaxSize()) {
-            if (onCancel != null) {
-                IconButton(onClick = onCancel, modifier = Modifier.statusBarsPadding()) {
-                    Icon(Icons.AutoMirrored.Outlined.ArrowBack, contentDescription = "返回")
-                }
-            }
             // 整块内容竖向居中；键盘弹出时在剩余空间里居中（窗口不再被系统上移，得自己让位），小屏放不下可以滚。
             // 滚动容器里 Arrangement.Center 不起作用，所以要给内容一个「至少一屏高」的下限。
             // 这一屏的高度必须在滚动容器**外面**量：放在里面量到的是无限大，下限等于没设，内容就贴顶了
@@ -199,6 +194,15 @@ fun LoginScreen(
                             )
                         }
                     }
+                }
+            }
+            // 返回按钮放在滚动容器之后，避免被全屏 BoxWithConstraints 挡住点击事件
+            if (onCancel != null) {
+                IconButton(
+                    onClick = onCancel,
+                    modifier = Modifier.align(Alignment.TopStart).statusBarsPadding(),
+                ) {
+                    Icon(Icons.AutoMirrored.Outlined.ArrowBack, contentDescription = "返回")
                 }
             }
             LoadingOverlay(busy)

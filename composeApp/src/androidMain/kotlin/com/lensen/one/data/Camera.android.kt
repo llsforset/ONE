@@ -135,8 +135,12 @@ actual fun CameraCapture(onPhoto: (ByteArray) -> Unit, onClose: () -> Unit, onUn
                     return@LaunchedEffect
                 }
                 canFlip = hasBack && hasFront
-                if (!hasBack) {
+                if (!hasBack && lensFacing == CameraSelector.LENS_FACING_BACK) {
                     lensFacing = CameraSelector.LENS_FACING_FRONT
+                    return@LaunchedEffect
+                }
+                if (!hasFront && lensFacing == CameraSelector.LENS_FACING_FRONT) {
+                    lensFacing = CameraSelector.LENS_FACING_BACK
                     return@LaunchedEffect
                 }
                 val preview = Preview.Builder().build().also { it.setSurfaceProvider(previewView.surfaceProvider) }

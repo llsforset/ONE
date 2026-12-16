@@ -28,11 +28,12 @@ class ReviewAssignmentService(
         val members = memberMapper.selectList(
             QueryWrapper<Member>().eq("tenant_id", tenantId).orderByAsc("id")
         )
+        val memberById = members.associateBy { it.id!! }
         val assignments = reviewAssignmentMapper.selectList(QueryWrapper<ReviewAssignment>())
             .associate { it.memberId to it.adminId }
         return members.map { m ->
-            val adminId = assignments[m.id]
-            val admin = adminId?.let { memberMapper.selectById(it) }
+            val adminId = assignments[m.id]?.takeIf { memberById[it]?.role == com.lensen.one.server.entity.Role.ADMIN }
+            val admin = adminId?.let { memberById[it] }
             ReviewAssignmentView(
                 memberId = m.id!!,
                 memberName = m.displayName,

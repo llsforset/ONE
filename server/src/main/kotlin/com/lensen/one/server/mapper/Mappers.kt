@@ -1,6 +1,7 @@
 package com.lensen.one.server.mapper
 
 import com.baomidou.mybatisplus.core.mapper.BaseMapper
+import org.apache.ibatis.annotations.Select
 import com.lensen.one.server.entity.Channel
 import com.lensen.one.server.entity.Conversation
 import com.lensen.one.server.entity.ConversationRead
@@ -16,7 +17,11 @@ import com.lensen.one.server.entity.RetentionConfig
 import com.lensen.one.server.entity.ReviewAssignment
 import com.lensen.one.server.entity.Tenant
 
-interface TenantMapper : BaseMapper<Tenant>
+interface TenantMapper : BaseMapper<Tenant> {
+    /** 串行化本租户的管理员变更操作（防止并发降级/删除导致租户变为 0 管理员） */
+    @Select("SELECT id FROM tenant WHERE id = #{id} FOR UPDATE")
+    fun lockById(id: Long): Long?
+}
 
 interface MemberMapper : BaseMapper<Member>
 
