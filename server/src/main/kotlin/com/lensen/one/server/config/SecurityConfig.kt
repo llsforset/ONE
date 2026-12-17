@@ -4,6 +4,7 @@ import com.fasterxml.jackson.databind.ObjectMapper
 import com.lensen.one.server.common.ApiResponse
 import com.lensen.one.server.common.ErrorCode
 import com.lensen.one.server.security.JwtAuthFilter
+import jakarta.servlet.DispatcherType
 import jakarta.servlet.http.HttpServletResponse
 import org.springframework.context.annotation.Bean
 import org.springframework.context.annotation.Configuration
@@ -40,14 +41,16 @@ class SecurityConfig(
                 h.frameOptions { it.deny() }
             }
             .authorizeHttpRequests {
-                it.requestMatchers(
-                    "/api/auth/register",
-                    "/api/auth/login",
-                    "/api/auth/refresh",
-                    "/api/auth/logout",
-                    "/actuator/health",
-                    "/api/app/**",
-                ).permitAll()
+                // SSE 长连接超时/断连后容器触发 ASYNC/ERROR 内部派发时已无新请求上下文；外部请求恒为 REQUEST，不受影响
+                it.dispatcherTypeMatchers(DispatcherType.ASYNC, DispatcherType.ERROR).permitAll()
+                    .requestMatchers(
+                        "/api/auth/register",
+                        "/api/auth/login",
+                        "/api/auth/refresh",
+                        "/api/auth/logout",
+                        "/actuator/health",
+                        "/api/app/**",
+                    ).permitAll()
                     .anyRequest().authenticated()
             }
             .exceptionHandling {
