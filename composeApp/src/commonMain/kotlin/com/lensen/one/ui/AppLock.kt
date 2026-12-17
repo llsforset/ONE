@@ -138,6 +138,9 @@ object LockEvents {
     /** 界面上盖着一层遮罩：刚退到后台、或者锁屏开着 */
     val covered = MutableStateFlow(false)
 
+    /** 当前是否处于锁屏状态（供 Camera、异步 AlertDialog 同步避让） */
+    val locked = MutableStateFlow(false)
+
     /** 回到前台、离开得太久了：App 收到就把界面锁上（遮罩留着，锁屏在上面） */
     val relock = MutableSharedFlow<Unit>(extraBufferCapacity = 1)
 
@@ -332,7 +335,8 @@ fun LockScreen(store: TokenStore, onUnlocked: (AppLock.Unlock) -> Unit, onForgot
  */
 @Composable
 fun LockSetup(store: TokenStore, onDone: () -> Unit) {
-    var step by remember { mutableIntStateOf(1) }
+    // 若第 1 步已保存后因后台超时重锁，解锁后直接回到第 2 步，不重复要求设置解锁密码
+    var step by remember { mutableIntStateOf(if (store.readLockPin() != null) 2 else 1) }
     var pin by remember { mutableStateOf("") }
     var confirm by remember { mutableStateOf("") }
     var decoy by remember { mutableStateOf("") }
@@ -555,6 +559,16 @@ fun AppLockSettings(store: TokenStore, decoy: Boolean, showMessage: (String) -> 
     }
 }
 
+/** 进程级改密/保护密码旧密码错误退避计数，避免关窗重开重置延迟 */
+private object PinDialogBackoff {
+    var failures = 0
+    suspend fun waitIfNeeded() {
+        if (failures > 0) delay((500L * failures).coerceAtMost(10_000L))
+    }
+    fun recordFailure() { failures = (failures + 1).coerceAtMost(20) }
+    fun reset() { failures = 0 }
+}
+
 /**
  * 改密码的弹窗：先输当前密码，再输两遍新密码。
  * reject：新密码不许用的时候返回一句原因（用不了另一个密码相同的）；能用返回 null
@@ -572,7 +586,6 @@ private fun ChangePinDialog(
     var confirm by remember { mutableStateOf("") }
     var error by remember { mutableStateOf<String?>(null) }
     var saving by remember { mutableStateOf(false) }
-    var wrongOld by remember { mutableIntStateOf(0) }
     val scope = rememberCoroutineScope()
 
     fun save() {
@@ -588,13 +601,13 @@ private fun ChangePinDialog(
         }
         scope.launch {
             saving = true
-            if (wrongOld > 0) delay(500L * wrongOld.coerceAtMost(6))
+            PinDialogBackoff.waitIfNeeded()
             // 先核对当前密码，再校验新密码限制，杜绝未授权的候选密码 Oracle
             if (!current(old)) {
-                wrongOld++
+                PinDialogBackoff.recordFailure()
                 error = "当前密码不正确"
             } else {
-                wrongOld = 0
+                PinDialogBackoff.reset()
                 val rejected = reject(pin)
                 if (rejected != null) {
                     error = rejected
@@ -625,9 +638,10 @@ private fun ChangePinDialog(
     )
 }
 
-/** 设 / 改保护密码的弹窗；已经设过的可以在这里取消 */
+/** 设 / 改 / 取消保护密码的弹窗：操作前必须先验证当前真实解锁密码，消除 Oracle 与未授权删改 */
 @Composable
 private fun DecoyPinDialog(store: TokenStore, onDismiss: () -> Unit, showMessage: (String) -> Unit) {
+    var currentReal by remember { mutableStateOf("") }
     var pin by remember { mutableStateOf("") }
     var confirm by remember { mutableStateOf("") }
     var error by remember { mutableStateOf<String?>(null) }
@@ -636,16 +650,30 @@ private fun DecoyPinDialog(store: TokenStore, onDismiss: () -> Unit, showMessage
     val hadOne = remember { store.readDecoyPin() != null }
 
     fun save() {
+        if (saving) return
+        if (currentReal.isEmpty()) {
+            error = "请先输入当前解锁密码"
+            return
+        }
         val problem = AppLock.pinProblem(pin)
         when {
             problem != null -> error = problem
             pin != confirm -> error = "两次输入的不一样"
             else -> scope.launch {
                 saving = true
-                if (AppLock.isPin(store, pin, decoy = false)) error = "保护密码不能和解锁密码相同" else {
-                    AppLock.saveDecoyPin(store, pin)
-                    showMessage("保护密码已保存")
-                    onDismiss()
+                PinDialogBackoff.waitIfNeeded()
+                if (!AppLock.isPin(store, currentReal, decoy = false)) {
+                    PinDialogBackoff.recordFailure()
+                    error = "当前解锁密码不正确"
+                } else {
+                    PinDialogBackoff.reset()
+                    if (pin == currentReal) {
+                        error = "保护密码不能和解锁密码相同"
+                    } else {
+                        AppLock.saveDecoyPin(store, pin)
+                        showMessage("保护密码已保存")
+                        onDismiss()
+                    }
                 }
                 saving = false
             }
@@ -663,7 +691,9 @@ private fun DecoyPinDialog(store: TokenStore, onDismiss: () -> Unit, showMessage
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
                 Spacer(Modifier.height(12.dp))
-                PinField(value = pin, onValueChange = { pin = it; error = null }, label = "保护密码（4–8 位数字）", isError = error != null, enabled = !saving, onDone = { }, autoFocus = true)
+                PinField(value = currentReal, onValueChange = { currentReal = it; error = null }, label = "当前解锁密码", isError = error != null, enabled = !saving, onDone = { }, autoFocus = true)
+                Spacer(Modifier.height(10.dp))
+                PinField(value = pin, onValueChange = { pin = it; error = null }, label = "保护密码（4–8 位数字）", isError = error != null, enabled = !saving, onDone = { }, autoFocus = false)
                 Spacer(Modifier.height(10.dp))
                 PinField(value = confirm, onValueChange = { confirm = it; error = null }, label = "再输一次", isError = error != null, enabled = !saving, onDone = { save() }, autoFocus = false)
                 ErrorLine(error)
@@ -672,8 +702,20 @@ private fun DecoyPinDialog(store: TokenStore, onDismiss: () -> Unit, showMessage
         confirmButton = { TextButton(onClick = { save() }, enabled = !saving) { Text("保存") } },
         dismissButton = {
             if (hadOne) TextButton(enabled = !saving, onClick = {
+                if (currentReal.isEmpty()) {
+                    error = "取消前请先输入当前解锁密码"
+                    return@TextButton
+                }
                 scope.launch {
                     saving = true
+                    PinDialogBackoff.waitIfNeeded()
+                    if (!AppLock.isPin(store, currentReal, decoy = false)) {
+                        PinDialogBackoff.recordFailure()
+                        error = "当前解锁密码不正确"
+                        saving = false
+                        return@launch
+                    }
+                    PinDialogBackoff.reset()
                     AppLock.saveDecoyPin(store, null)
                     showMessage("已取消保护密码")
                     onDismiss()

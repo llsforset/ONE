@@ -29,6 +29,12 @@ class PushRouter(
         aliyun?.let { add(it) }
     }
 
+    /** 实时同步信号始终包含 realtime：即使 provider=emas，开启了内置 SSE 的成员也能收到同步信号（未建连的纯 EMAS 成员零开销） */
+    private val syncTargets: List<PushService> = buildList {
+        add(realtime)
+        aliyun?.let { add(it) }
+    }
+
     override fun sendToMember(member: Member, title: String, content: String, clickData: Map<String, String>): Boolean {
         if (member.pushSse) return realtime.sendToMember(member, title, content, clickData)
         // 不再用 any 短路：避免半开 SSE 连接误报 true 吞掉通知且跳过 EMAS
@@ -48,13 +54,18 @@ class PushRouter(
     }
 
     override fun recordsChanged(tenantId: Long, memberIds: Collection<Long>, includeAdmins: Boolean) =
-        targets.forEach { it.recordsChanged(tenantId, memberIds, includeAdmins) }
+        syncTargets.forEach { it.recordsChanged(tenantId, memberIds, includeAdmins) }
 
     override fun feedbackAdded(tenantId: Long, memberIds: Collection<Long>) =
-        targets.forEach { it.feedbackAdded(tenantId, memberIds) }
+        syncTargets.forEach { it.feedbackAdded(tenantId, memberIds) }
 
     override fun memberChanged(tenantId: Long, memberId: Long) =
-        targets.forEach { it.memberChanged(tenantId, memberId) }
+        memberChanged(tenantId, memberId, forceEmas = false)
+
+    fun memberChanged(tenantId: Long, memberId: Long, forceEmas: Boolean) {
+        realtime.memberChanged(tenantId, memberId)
+        aliyun?.memberChanged(tenantId, memberId, forceEmas)
+    }
 
     fun memberChangedOverRealtime(tenantId: Long, memberId: Long) = realtime.memberChanged(tenantId, memberId)
 

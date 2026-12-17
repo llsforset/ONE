@@ -446,9 +446,11 @@ fun BillOverviewScreen(
      */
     fun toggleSettled(items: List<RecordView>) {
         val target = items.any { it.settlement != "SETTLED" }
+        val toChange = items.filter { (it.settlement == "SETTLED") != target }
+        if (toChange.isEmpty()) return
         scope.launch {
             safeCall(setBusy, showMessage, onSessionExpired) {
-                items.forEach { r ->
+                toChange.forEach { r ->
                     val updated = repo.setSettled(r, target)
                     overrides = overrides + (updated.id to updated)
                 }
@@ -462,9 +464,11 @@ fun BillOverviewScreen(
     /** 直接切换还款状态；结算状态不受影响。还了之后这笔账就不算在「待还」里了。合并卡同上 */
     fun toggleRepaid(items: List<RecordView>) {
         val target = items.any { it.repayment != "REPAID" }
+        val toChange = items.filter { (it.repayment == "REPAID") != target }
+        if (toChange.isEmpty()) return
         scope.launch {
             safeCall(setBusy, showMessage, onSessionExpired) {
-                items.forEach { r ->
+                toChange.forEach { r ->
                     val updated = repo.setRepaid(r, target)
                     overrides = overrides + (updated.id to updated)
                 }
@@ -875,8 +879,8 @@ private fun BillCards(
             expanded = expanded,
             onToggleExpand = onToggleExpand,
             onOpenRecord = { onOpenRecord(it.id, entry) },
-            onToggle = if (list.all { approved(it) }) ({ onToggle(list) }) else null,
-            onToggleOne = { r -> if (approved(r)) onToggle(listOf(r)) },
+            onToggle = if (isAdmin && list.all { approved(it) }) ({ onToggle(list) }) else null,
+            onToggleOne = if (isAdmin) ({ r -> if (approved(r)) onToggle(listOf(r)) }) else null,
             unpaidLabel = "待还款",
         )
     }

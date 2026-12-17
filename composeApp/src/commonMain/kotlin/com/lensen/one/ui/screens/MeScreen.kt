@@ -45,6 +45,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -68,6 +69,7 @@ import com.lensen.one.data.SessionExpiredException
 import com.lensen.one.data.TokenStore
 import com.lensen.one.ui.FieldError
 import com.lensen.one.ui.FontScale
+import com.lensen.one.ui.LockEvents
 import com.lensen.one.ui.OnePalette
 import com.lensen.one.ui.PasswordField
 import com.lensen.one.ui.ThemeMode
@@ -412,22 +414,24 @@ fun MeScreen(
         )
     }
 
-    // 自己点「检查更新」看到的：只有「下载并安装」和「取消」
-    updateDialog?.let { info ->
-        UpdateDialog(
-            versionName = info.versionName,
-            onLater = { updateDialog = null },
-            onDownload = {
-                updateDialog = null
-                scope.launch {
-                    safeCall(setBusy, showMessage, onSessionExpired) {
-                        val bytes = repo.downloadApk()
-                        ApkInstaller.install(bytes, info.sha256)
-                        showMessage("下载完成，请在系统弹窗中确认安装")
+    // 自己点「检查更新」看到的：锁屏期间不挂载，避免异步返回的弹窗叠在锁屏 Dialog 之上
+    val locked by LockEvents.locked.collectAsState()
+    if (!locked) {
+        updateDialog?.let { info ->
+            UpdateDialog(
+                versionName = info.versionName,
+                onLater = { updateDialog = null },
+                onDownload = {
+                    updateDialog = null
+                    scope.launch {
+                        safeCall(setBusy, showMessage, onSessionExpired) {
+                            ApkInstaller.downloadAndInstall(repo.apkDownloadUrl(), info.sha256)
+                            showMessage("下载完成，请在系统弹窗中确认安装")
+                        }
                     }
-                }
-            },
-        )
+                },
+            )
+        }
     }
 }
 

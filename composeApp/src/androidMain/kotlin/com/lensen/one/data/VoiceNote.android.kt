@@ -81,8 +81,13 @@ actual class VoiceRecorder {
             // 几乎没录到数据就停，或者录满后系统已经停过：stop 会抛，下面按文件里有没有东西判断
         }
         runCatching { r.release() }
-        val bytes = target?.takeIf { it.length() > 0 }?.readBytes()
-        target?.delete()
+        val bytes = try {
+            target?.takeIf { it.length() > 0 }?.readBytes()
+        } catch (_: Exception) {
+            null
+        } finally {
+            target?.delete()
+        }
         return bytes?.let { RecordedVoice(it, seconds) }
     }
 }
@@ -91,7 +96,6 @@ actual class VoicePlayer {
     private var player: MediaPlayer? = null
     private var playingFile: File? = null
     private var onEnd: (() -> Unit)? = null
-    private val main = Handler(Looper.getMainLooper())
 
     actual fun play(bytes: ByteArray, onEnd: () -> Unit) {
         stop()

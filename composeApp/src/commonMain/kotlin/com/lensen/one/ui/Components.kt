@@ -182,9 +182,12 @@ fun CoroutineScope.quietCall(
     block: suspend () -> Unit,
 ) = launch { safeCall(setBusy = {}, showMessage, onSessionExpired) { block() } }
 
+private val dialogCallGate = kotlinx.coroutines.sync.Mutex()
+
 /**
  * 弹窗里的操作：和 safeCall 一样包一层，但失败原因交给 onError 显示在弹窗里——
  * 底部提示条会被弹窗盖住，走 showMessage 的话用户点了按钮看不到任何反应。
+ * 内置非阻塞互斥锁：AlertDialog 渲染在 LoadingOverlay 窗口之上，连点确认按钮时直接忽略重入调用。
  */
 suspend fun dialogCall(
     setBusy: (Boolean) -> Unit,
@@ -192,6 +195,7 @@ suspend fun dialogCall(
     onSessionExpired: () -> Unit,
     block: suspend () -> Unit,
 ) {
+    if (!dialogCallGate.tryLock()) return
     setBusy(true)
     try {
         block()
@@ -208,6 +212,7 @@ suspend fun dialogCall(
         onError("网络异常，请检查网络")
     } finally {
         setBusy(false)
+        dialogCallGate.unlock()
     }
 }
 

@@ -6,8 +6,8 @@ import com.lensen.one.server.entity.RefreshToken
 import com.lensen.one.server.mapper.MemberMapper
 import com.lensen.one.server.mapper.RefreshTokenMapper
 import org.springframework.stereotype.Component
-import org.springframework.transaction.annotation.Propagation
 import org.springframework.transaction.annotation.Transactional
+import java.security.SecureRandom
 import java.time.LocalDateTime
 
 @Component
@@ -15,37 +15,49 @@ class RefreshTokenService(
     private val refreshTokenMapper: RefreshTokenMapper,
     private val memberMapper: MemberMapper,
 ) {
+    private val secureRandom = SecureRandom()
 
     /**
-     * 独立新事务（REQUIRES_NEW）：检测到已作废令牌被复用时立即吊销该成员全部刷新令牌，
-     * 并递增 token_version 立即失效全部已签发的访问令牌（不受调用方事务随后回滚的影响）。
+     * 检测到已作废令牌被复用时，立即吊销该成员全部刷新令牌、递增 token_version 失效全部 JWT，
+     * 并轮换 push_alias 阻止已泄露设备继续接收 EMAS 推送。
+     * 注意：调用方（AuthService.refresh）不再持外层事务，避免 HikariCP 双连接自锁。
      */
-    @Transactional(propagation = Propagation.REQUIRES_NEW)
+    @Transactional
     fun revokeAllFor(memberId: Long) {
+        val newAlias = generatePushAlias()
         refreshTokenMapper.update(
             null,
             UpdateWrapper<RefreshToken>().eq("member_id", memberId).set("revoked", true),
         )
         memberMapper.update(
             null,
-            UpdateWrapper<Member>().eq("id", memberId).setSql("token_version = token_version + 1"),
+            UpdateWrapper<Member>()
+                .eq("id", memberId)
+                .setSql("token_version = token_version + 1")
+                .set("push_alias", newAlias),
         )
     }
 
     /**
-     * 独立新事务（REQUIRES_NEW）：登录密码错误时持久化失败次数与锁定截止时间，
-     * 不受外层 login() 抛出 ApiException 导致的事务回滚影响。
+     * 登录密码错误时原子递增失败次数并在达到上限时锁定账号。
+     * MySQL UPDATE SET 按从左到右求值，先自增 failed_attempts，再按新值判断是否写入 locked_until。
      */
-    @Transactional(propagation = Propagation.REQUIRES_NEW)
+    @Transactional
     fun recordLoginFailure(memberId: Long, maxAttempts: Int, lockMinutes: Long) {
-        val member = memberMapper.selectById(memberId) ?: return
-        val next = member.failedAttempts + 1
-        val wrap = UpdateWrapper<Member>()
-            .eq("id", memberId)
-            .set("failed_attempts", next)
-        if (next >= maxAttempts) {
-            wrap.set("locked_until", LocalDateTime.now().plusMinutes(lockMinutes))
-        }
-        memberMapper.update(null, wrap)
+        val lockUntil = LocalDateTime.now().plusMinutes(lockMinutes)
+        memberMapper.update(
+            null,
+            UpdateWrapper<Member>()
+                .eq("id", memberId)
+                .setSql("failed_attempts = failed_attempts + 1")
+                .setSql("locked_until = IF(failed_attempts >= {0}, {1}, locked_until)", maxAttempts, lockUntil),
+        )
+    }
+
+    /** 生成 128-bit 不可预测随机推送别名（32 位十六进制） */
+    fun generatePushAlias(): String {
+        val bytes = ByteArray(16)
+        secureRandom.nextBytes(bytes)
+        return bytes.joinToString("") { "%02x".format(it) }
     }
 }

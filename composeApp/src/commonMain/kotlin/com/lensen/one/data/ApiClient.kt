@@ -111,7 +111,14 @@ class ApiClient(
         return envelope
     }
 
-    /** 下载二进制（账目截图、安装包），同样支持 401 续签重试 */
+    fun resolveUrl(path: String): String {
+        val session = tokenStore.read()
+        val targetUrl = (session?.baseUrl ?: baseUrl).trimEnd('/')
+        checkTransportSecurity(targetUrl)
+        return targetUrl + path
+    }
+
+    /** 下载二进制（账目截图、聊天媒体），同样支持 401 续签重试 */
     suspend fun fetchBytes(path: String): ByteArray {
         if (useDecoy) return DecoyBackend.bytes(path)
         val response = authorized("GET $path") { token, url ->
@@ -194,10 +201,14 @@ class ApiClient(
         tag: String,
         request: suspend (accessToken: String?, url: String) -> HttpResponse,
     ): HttpResponse {
+        val isPublicLogin = tag == "POST /api/auth/login" || tag == "POST /api/auth/register"
         var retried = false
         while (true) {
-            val accountKey = tokenStore.currentAccountKey()
-            val session = tokenStore.read()
+            val (accountKey, session) = if (isPublicLogin) {
+                null to null
+            } else {
+                withAccountLock { tokenStore.currentAccountKey() to tokenStore.read() }
+            }
             val targetUrl = (session?.baseUrl ?: baseUrl).trimEnd('/')
             checkTransportSecurity(targetUrl)
             val used = session?.accessToken
@@ -211,7 +222,7 @@ class ApiClient(
             }
             if (response.status.value != 401 || retried) return response
             if (accountKey == null) throw SessionExpiredException()
-            when (refreshMutex.withLock { refreshSession(accountKey, used) }) {
+            when (mutexFor(accountKey).withLock { refreshSession(accountKey, used) }) {
                 RefreshResult.OK -> retried = true
                 RefreshResult.SWITCHED -> throw CancellationException("account switched")
                 RefreshResult.EXPIRED -> throw SessionExpiredException()
@@ -284,25 +295,27 @@ class ApiClient(
     }
 
     /**
-     * 替其他已登录账号续签令牌（多账号保活）：与当前账号续签共用同一把全进程 [refreshMutex]，
-     * 避免用户刚切过去时两边并发拿同一个旧令牌去续签触发被盗吊销。
+     * 替其他已登录账号续签令牌（多账号保活）：按 accountKey 分粒度加锁，
+     * 避免某个沉睡账号服务器超时阻塞当前活跃账号的 401 续签与 SSE 重连。
      */
-    suspend fun keepOtherAccountsAlive() = refreshMutex.withLock {
+    suspend fun keepOtherAccountsAlive() {
         val currentKey = tokenStore.currentAccountKey()
         val now = Clock.System.now().toEpochMilliseconds()
         for (seen in tokenStore.accounts()) {
             if (seen.key == currentKey || now - seen.refreshedAt < KEEP_ALIVE_AFTER_MS) continue
-            withContext(NonCancellable) {
-                val account = tokenStore.account(seen.key) ?: return@withContext
-                if (account.key == tokenStore.currentAccountKey() || now - account.refreshedAt < KEEP_ALIVE_AFTER_MS) return@withContext
-                val response = requestRefresh(account.baseUrl, account.refreshToken) ?: return@withContext
-                val tokens = runCatching { response.body<ApiEnvelope<TokenResponse>>().data }.getOrNull()
-                if (tokens != null) {
-                    tokenStore.updateTokensIfMatches(
-                        account.key,
-                        account.refreshToken,
-                        StoredSession(tokens.accessToken, tokens.refreshToken, account.baseUrl),
-                    )
+            mutexFor(seen.key).withLock {
+                withContext(NonCancellable) {
+                    val account = tokenStore.account(seen.key) ?: return@withContext
+                    if (account.key == tokenStore.currentAccountKey() || now - account.refreshedAt < KEEP_ALIVE_AFTER_MS) return@withContext
+                    val response = requestRefresh(account.baseUrl, account.refreshToken) ?: return@withContext
+                    val tokens = runCatching { response.body<ApiEnvelope<TokenResponse>>().data }.getOrNull()
+                    if (tokens != null) {
+                        tokenStore.updateTokensIfMatches(
+                            account.key,
+                            account.refreshToken,
+                            StoredSession(tokens.accessToken, tokens.refreshToken, account.baseUrl),
+                        )
+                    }
                 }
             }
         }
@@ -326,8 +339,12 @@ class ApiClient(
     }
 
     companion object {
-        /** 全 App 共用的续签锁（界面、长连接服务、多账号后台保活全部串行过这一把锁） */
-        private val refreshMutex = Mutex()
+        /** 按 accountKey 分粒度的续签锁（界面、长连接、后台保活对同一账号串行，不同账号互不阻塞） */
+        private val refreshMutexes = mutableMapOf<String, Mutex>()
+
+        private fun mutexFor(accountKey: String): Mutex = withAccountLock {
+            refreshMutexes.getOrPut(accountKey) { Mutex() }
+        }
 
         /** 别的账号的续签令牌隔这么久没换过才替它续（服务端 7 天过期） */
         private const val KEEP_ALIVE_AFTER_MS = 4 * 24 * 60 * 60 * 1000L

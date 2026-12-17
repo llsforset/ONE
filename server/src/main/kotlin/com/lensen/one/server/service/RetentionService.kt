@@ -13,6 +13,7 @@ import com.lensen.one.server.entity.Settlement
 import com.lensen.one.server.mapper.RecordMapper
 import com.lensen.one.server.mapper.RetentionConfigMapper
 import com.lensen.one.server.security.SecurityUtils
+import org.springframework.dao.DuplicateKeyException
 import org.springframework.stereotype.Service
 import org.springframework.transaction.annotation.Transactional
 import java.time.LocalDateTime
@@ -65,10 +66,18 @@ class RetentionService(
         }
         val existing = retentionConfigMapper.selectList(QueryWrapper<RetentionConfig>()).firstOrNull()
         if (existing == null) {
-            retentionConfigMapper.insert(RetentionConfig().apply {
-                this.months = months
-                updatedBy = SecurityUtils.memberId()
-            })
+            try {
+                retentionConfigMapper.insert(RetentionConfig().apply {
+                    this.months = months
+                    updatedBy = SecurityUtils.memberId()
+                })
+            } catch (_: DuplicateKeyException) {
+                retentionConfigMapper.selectList(QueryWrapper<RetentionConfig>()).firstOrNull()?.let { row ->
+                    row.months = months
+                    row.updatedBy = SecurityUtils.memberId()
+                    retentionConfigMapper.updateById(row)
+                }
+            }
         } else {
             existing.months = months
             existing.updatedBy = SecurityUtils.memberId()

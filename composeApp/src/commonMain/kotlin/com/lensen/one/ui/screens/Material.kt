@@ -134,15 +134,26 @@ class MaterialUploader(
      * 加进几张。already = 这笔账上已经有的张数（改账单时原来留下的那几张也算），总共不能超过 [MAX_MATERIALS]；
      * 多出来的不收，提示一句
      */
+    private val uploadJobs = mutableMapOf<MaterialItem, kotlinx.coroutines.Job>()
+
     fun add(picks: List<PickedImage>, already: Int) {
         val room = (MAX_MATERIALS - already - items.size).coerceAtLeast(0)
         if (picks.size > room) showMessage("材料最多 $MAX_MATERIALS 张")
         val added = picks.take(room).map { MaterialItem(it) }
         items.addAll(added)
-        scope.launch { added.forEach { upload(it) } }
+        added.forEach { item ->
+            uploadJobs[item] = scope.launch {
+                try {
+                    upload(item)
+                } finally {
+                    uploadJobs.remove(item)
+                }
+            }
+        }
     }
 
     fun remove(item: MaterialItem) {
+        uploadJobs.remove(item)?.cancel()
         items.remove(item)
     }
 
@@ -150,7 +161,14 @@ class MaterialUploader(
     fun retry(item: MaterialItem) {
         if (item.state != UploadState.FAILED) return
         item.state = UploadState.UPLOADING
-        scope.launch { upload(item) }
+        uploadJobs.remove(item)?.cancel()
+        uploadJobs[item] = scope.launch {
+            try {
+                upload(item)
+            } finally {
+                uploadJobs.remove(item)
+            }
+        }
     }
 
     /** 现在能不能保存：还有材料在传、或者有没传上去的，都不让保存（返回的原因给用户看）；能保存是 null */
@@ -525,6 +543,7 @@ fun FullScreenImage(bitmap: ImageBitmap, bytes: ByteArray?, fileName: String, on
     }
 
     fun save() {
+        if (saving) return
         val data = bytes ?: return
         saving = true
         scope.launch {

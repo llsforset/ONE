@@ -25,6 +25,8 @@
     <application
         android:name=".OneApp"
         android:allowBackup="false"
+        android:dataExtractionRules="@xml/data_extraction_rules"
+        android:fullBackupContent="@xml/backup_rules"
         android:icon="@mipmap/ic_launcher"
         android:label="@string/app_name"
         android:supportsRtl="true"
@@ -106,9 +108,16 @@
         <!-- 厂商通道的通知被点了先进这里（阿里云 SDK 要的「辅助弹窗」中转页，见 PushPopupActivity），
              解析完再交给 EmasMessageReceiver 的 onNotificationOpened。
              类名要和服务器推送时填的 AndroidPopupActivity 一致；scheme / host / path 也是阿里云规定的 -->
+        <!-- 非导出内部通知跳转页：PendingIntent 跨进程有效且第三方应用无法拉起 -->
+        <activity
+            android:name=".push.NotificationTrampolineActivity"
+            android:exported="false"
+            android:excludeFromRecents="true"
+            android:theme="@android:style/Theme.Translucent.NoTitleBar" />
+
         <activity
             android:name="com.lensen.one.push.PushPopupActivity"
-            android:exported="true"
+            android:exported="${pushPopupExported}"
             android:excludeFromRecents="true"
             android:launchMode="singleTask"
             android:theme="@android:style/Theme.Translucent.NoTitleBar">

@@ -2,6 +2,7 @@ package com.lensen.one.data
 
 import android.content.Context
 import android.content.SharedPreferences
+import android.os.Looper
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 import android.util.Base64
@@ -17,10 +18,41 @@ actual class TokenStore actual constructor() {
         applicationContext.getSharedPreferences("one_session", Context.MODE_PRIVATE)
 
     // 会话 JSON 使用 Android Keystore AES-256-GCM 透明加密落盘（前缀 enc1:）；
-    // 升级后首次读取老版本明文 JSON 会无缝兼容，并在下次写入时自动升级为密文（不丢现有登录态）。
+    // 升级后首次读取老版本明文 JSON 会无缝兼容并在下次写入时自动升级为密文（不丢现有登录态）。
+    // 搭配进程级 raw->plain 缓存（已在 withAccountLock 内串行），避免 Compose 重组期间在主线程重复触发 Keystore Binder IPC。
     private val store = AccountStore(
-        load = { prefs.getString(KEY_ACCOUNTS, null)?.let(SessionCipher::decrypt) },
-        save = { text -> prefs.edit().putString(KEY_ACCOUNTS, SessionCipher.encrypt(text)).apply() },
+        load = {
+            val raw = prefs.getString(KEY_ACCOUNTS, null)
+            if (raw == null) {
+                cachedAccountsRaw = null
+                cachedAccountsPlain = null
+                null
+            } else if (raw == cachedAccountsRaw) {
+                cachedAccountsPlain
+            } else {
+                val plain = when (val res = SessionCipher.decryptStrict(raw)) {
+                    is DecryptResult.Ok -> res.plain
+                    is DecryptResult.Failed -> AccountStore.CORRUPT_SENTINEL
+                }
+                if (plain != AccountStore.CORRUPT_SENTINEL) {
+                    cachedAccountsRaw = raw
+                    cachedAccountsPlain = plain
+                }
+                plain
+            }
+        },
+        save = { text ->
+            val encoded = SessionCipher.encryptStrict(text)
+            if (encoded != null) {
+                cachedAccountsRaw = encoded
+                cachedAccountsPlain = text
+                val editor = prefs.edit().putString(KEY_ACCOUNTS, encoded)
+                // 非主线程（如 401 刷新续签）同步 commit 落盘，防止崩溃丢失刚轮换的 refreshToken
+                if (Looper.myLooper() != Looper.getMainLooper()) editor.commit() else editor.apply()
+            } else {
+                AppLog.d("store", "refused to write plaintext session (Keystore unavailable)")
+            }
+        },
         legacy = {
             val access = prefs.getString(KEY_ACCESS, null)
             val refresh = prefs.getString(KEY_REFRESH, null)
@@ -95,13 +127,31 @@ actual class TokenStore actual constructor() {
     actual fun writeIgnoredUpdateVersion(versionCode: Int?) =
         prefs.edit().apply { if (versionCode == null) remove(KEY_IGNORED_UPDATE) else putInt(KEY_IGNORED_UPDATE, versionCode) }.apply()
 
-    actual fun readLockPin(): String? = prefs.getString(KEY_LOCK_PIN, null)
+    actual fun readLockPin(): String? = readProtected(KEY_LOCK_PIN)
 
-    actual fun writeLockPin(hash: String?) = prefs.edit().putString(KEY_LOCK_PIN, hash).apply()
+    actual fun writeLockPin(hash: String?) = writeProtected(KEY_LOCK_PIN, hash)
 
-    actual fun readDecoyPin(): String? = prefs.getString(KEY_DECOY_PIN, null)
+    actual fun readDecoyPin(): String? = readProtected(KEY_DECOY_PIN)
 
-    actual fun writeDecoyPin(hash: String?) = prefs.edit().putString(KEY_DECOY_PIN, hash).apply()
+    actual fun writeDecoyPin(hash: String?) = writeProtected(KEY_DECOY_PIN, hash)
+
+    private fun readProtected(key: String): String? {
+        val raw = prefs.getString(key, null) ?: return null
+        return when (val res = SessionCipher.decryptStrict(raw)) {
+            is DecryptResult.Ok -> res.plain
+            is DecryptResult.Failed -> null
+        }
+    }
+
+    private fun writeProtected(key: String, value: String?) {
+        val editor = prefs.edit()
+        if (value == null) {
+            editor.remove(key).apply()
+            return
+        }
+        val encoded = SessionCipher.encryptStrict(value) ?: value
+        editor.putString(key, encoded).apply()
+    }
 
     actual fun readBioUnlock(): Boolean = prefs.getBoolean(KEY_BIO_UNLOCK, false)
 
@@ -153,22 +203,43 @@ actual class TokenStore actual constructor() {
         /** Android Application 上下文，由 OneApp / MainActivity 注入 */
         @Volatile
         lateinit var applicationContext: Context
+
+        /** 进程级密文→明文缓存（仅在 AccountStore 的 withAccountLock 临界区内读写） */
+        @Volatile private var cachedAccountsRaw: String? = null
+        @Volatile private var cachedAccountsPlain: String? = null
     }
 }
 
+internal sealed class DecryptResult {
+    data class Ok(val plain: String) : DecryptResult()
+    data object Failed : DecryptResult()
+}
+
 /**
- * 基于 Android Keystore 的 AES-256-GCM 会话加解密器：
- * - 密文带 "enc1:" 前缀，明文自动向后兼容（升级不断登录态）
- * - 密钥由系统硬件/TEE 保管，永不离开 Keystore
+ * 基于 Android Keystore 的 AES-256-GCM 加解密器（TokenStore 与 LocalCache 共用）：
+ * - 密文带 "enc1:" 前缀，老明文自动向后兼容（升级不断登录态）
+ * - 密钥损坏/失效时删除并重建重试一次；绝不静默降级为明文落盘
  */
-private object SessionCipher {
+internal object SessionCipher {
     private const val PREFIX = "enc1:"
     private const val ALIAS = "one_session_key_v1"
     private const val TRANSFORMATION = "AES/GCM/NoPadding"
     private const val IV_BYTES = 12
     private const val TAG_BITS = 128
+    private val keyLock = Any()
 
-    fun encrypt(plain: String): String = runCatching {
+    fun encryptStrict(plain: String): String? {
+        runCatching { encryptOnce(plain) }.getOrNull()?.let { return it }
+        // 首次失败（如密钥被 ROM 失效/损坏）：重建密钥后再试一次
+        return runCatching {
+            synchronized(keyLock) { deleteKey() }
+            encryptOnce(plain)
+        }.onFailure {
+            AppLog.d("store", "encrypt failed after key rebuild: ${it::class.simpleName}")
+        }.getOrNull()
+    }
+
+    private fun encryptOnce(plain: String): String {
         val cipher = Cipher.getInstance(TRANSFORMATION)
         cipher.init(Cipher.ENCRYPT_MODE, getOrCreateKey())
         val iv = cipher.iv
@@ -176,30 +247,26 @@ private object SessionCipher {
         val combined = ByteArray(iv.size + ct.size)
         iv.copyInto(combined, 0)
         ct.copyInto(combined, iv.size)
-        PREFIX + Base64.encodeToString(combined, Base64.NO_WRAP)
-    }.getOrElse {
-        // 极端 ROM 的 Keystore 故障时降级保留，不丢失用户登录态
-        AppLog.d("store", "encrypt fallback: ${it::class.simpleName}")
-        plain
+        return PREFIX + Base64.encodeToString(combined, Base64.NO_WRAP)
     }
 
-    fun decrypt(raw: String): String? {
-        if (!raw.startsWith(PREFIX)) return raw
+    fun decryptStrict(raw: String): DecryptResult {
+        if (!raw.startsWith(PREFIX)) return DecryptResult.Ok(raw)
         return runCatching {
             val combined = Base64.decode(raw.removePrefix(PREFIX), Base64.NO_WRAP)
-            if (combined.size <= IV_BYTES) return null
+            if (combined.size <= IV_BYTES) return DecryptResult.Failed
             val iv = combined.copyOfRange(0, IV_BYTES)
             val ct = combined.copyOfRange(IV_BYTES, combined.size)
             val cipher = Cipher.getInstance(TRANSFORMATION)
             cipher.init(Cipher.DECRYPT_MODE, getOrCreateKey(), GCMParameterSpec(TAG_BITS, iv))
-            cipher.doFinal(ct).decodeToString()
+            DecryptResult.Ok(cipher.doFinal(ct).decodeToString())
         }.getOrElse {
             AppLog.d("store", "decrypt failed: ${it::class.simpleName}")
-            null
+            DecryptResult.Failed
         }
     }
 
-    private fun getOrCreateKey(): SecretKey {
+    private fun getOrCreateKey(): SecretKey = synchronized(keyLock) {
         val ks = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
         (ks.getKey(ALIAS, null) as? SecretKey)?.let { return it }
         val gen = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, "AndroidKeyStore")
@@ -211,6 +278,13 @@ private object SessionCipher {
                 .setRandomizedEncryptionRequired(true)
                 .build()
         )
-        return gen.generateKey()
+        gen.generateKey()
+    }
+
+    private fun deleteKey() {
+        runCatching {
+            val ks = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
+            if (ks.containsAlias(ALIAS)) ks.deleteEntry(ALIAS)
+        }
     }
 }

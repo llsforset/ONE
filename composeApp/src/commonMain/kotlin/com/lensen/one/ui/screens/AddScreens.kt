@@ -140,17 +140,9 @@ private fun RepayReminderHint(text: String) {
     )
 }
 
-/** 打开了「单独设置还款提醒」时提醒时间必须是未来时间，否则抛业务提示 */
-internal fun resolveRepayRemindAt(on: Boolean, date: LocalDate, hour: Int, minute: Int): String? {
-    if (!on) return null
-    val picked = DateUtil.at(date, hour, minute)
-    if (picked <= DateUtil.nowDateTimeString()) throw IllegalStateException("提醒时间需晚于当前时间")
-    return picked
-}
-
 /** 当前时刻的小时 / 分钟（服务端格式字符串 yyyy-MM-dd HH:mm:ss） */
-private fun currentHour() = DateUtil.nowDateTimeString().substring(11, 13).toInt()
-private fun currentMinute() = DateUtil.nowDateTimeString().substring(14, 16).toInt()
+private fun currentHour() = DateUtil.hourOf(DateUtil.nowDateTimeString()) ?: 12
+private fun currentMinute() = DateUtil.minuteOf(DateUtil.nowDateTimeString()) ?: 0
 
 /** 还款只到日期：几点几分没有意义，统一记在中午 12 点 */
 private const val REPAY_HOUR = 12
@@ -167,7 +159,7 @@ internal fun repayAtOf(date: LocalDate, occurAt: String): String {
 /** 还款时间里的时和分（提醒的默认值跟着它走）：和 repayAtOf 同一套规则 */
 internal fun repayTimeOf(date: LocalDate, occurAt: String): Pair<Int, Int> {
     val at = repayAtOf(date, occurAt)
-    return at.substring(11, 13).toInt() to at.substring(14, 16).toInt()
+    return (DateUtil.hourOf(at) ?: REPAY_HOUR) to (DateUtil.minuteOf(at) ?: 0)
 }
 
 /** 表单底部那一列：键盘弹出时视口让到键盘上方，内容放不下可以滚 */
@@ -291,7 +283,10 @@ fun AddBillScreen(
     // 返回键：有内容先问，没内容直接关
     BackHandler { requestClose() }
 
+    var submitting by remember { mutableStateOf(false) }
+
     fun submit() {
+        if (submitting) return
         submitted = true
         if (errors.isNotEmpty()) {
             showMessage(if (errors.size == 1) errors.first() else "有 ${errors.size} 处还没填对，已标红")
@@ -303,21 +298,26 @@ fun AddBillScreen(
             return
         }
         scope.launch {
-            safeCall(setBusy, showMessage, onSessionExpired) {
-                val cid = channelId!!
-                // 材料选了就已经传好了
-                val images = uploader.uploaded
-                val payee = payeeText.trim().takeIf { it.isNotEmpty() }
-                if (isAdmin) {
-                    repo.addBillDirect(
-                        relatedMemberId, personText.trim(), cid, amount, occurAt,
-                        repayAtOf(repayDate!!, occurAt), images, repayRemindAt = remindPicked, payee = payee,
-                    )
-                    onDone("已记一笔")
-                } else {
-                    repo.submitBill(cid, amount, occurAt, images, payee)
-                    onDone("已提交审核，通过后记入日历")
+            submitting = true
+            try {
+                safeCall(setBusy, showMessage, onSessionExpired) {
+                    val cid = channelId!!
+                    // 材料选了就已经传好了
+                    val images = uploader.uploaded
+                    val payee = payeeText.trim().takeIf { it.isNotEmpty() }
+                    if (isAdmin) {
+                        repo.addBillDirect(
+                            relatedMemberId, personText.trim(), cid, amount, occurAt,
+                            repayAtOf(repayDate!!, occurAt), images, repayRemindAt = remindPicked, payee = payee,
+                        )
+                        onDone("已记一笔")
+                    } else {
+                        repo.submitBill(cid, amount, occurAt, images, payee)
+                        onDone("已提交审核，通过后记入日历")
+                    }
                 }
+            } finally {
+                submitting = false
             }
         }
     }
@@ -478,7 +478,8 @@ fun AddExpenseScreen(
 ) {
     var title by remember { mutableStateOf("") }
     var amountText by remember { mutableStateOf("") }
-    var date by remember { mutableStateOf(initialDate ?: DateUtil.today()) }
+    val defaultDate = remember(initialDate) { initialDate ?: DateUtil.today() }
+    var date by remember { mutableStateOf(defaultDate) }
     var submitted by remember { mutableStateOf(false) }
     var showDiscard by remember { mutableStateOf(false) }
     val uploader = rememberMaterialUploader(repo, showMessage, onSessionExpired)
@@ -489,17 +490,20 @@ fun AddExpenseScreen(
     val initHour = remember { currentHour() }
     val initMinute = remember { currentMinute() }
     val amount = amountText.trim()
-    val amountValid = Regex("^\\d{1,10}(\\.\\d{1,2})?$").matches(amount) && (amount.toDoubleOrNull() ?: 0.0) > 0
+    val amountValid = Regex("^\\d{1,8}(\\.\\d{1,2})?$").matches(amount) && (amount.toDoubleOrNull() ?: 0.0) > 0
     val titleError = if (title.isBlank()) "请填写报销事由" else null
-    val amountError = if (!amountValid) "请填写大于 0 的金额，最多两位小数" else null
-    val dirty = title.isNotBlank() || amountText.isNotEmpty() || uploader.items.isNotEmpty() || date != DateUtil.today()
+    val amountError = if (!amountValid) "请填写大于 0 的金额（上限 99999999.99，最多两位小数）" else null
+    val dirty = title.isNotBlank() || amountText.isNotEmpty() || uploader.items.isNotEmpty() || date != defaultDate
 
     fun requestClose() {
         if (dirty) showDiscard = true else onClose()
     }
     BackHandler { requestClose() }
 
+    var submitting by remember { mutableStateOf(false) }
+
     fun submit() {
+        if (submitting) return
         submitted = true
         val errors = listOfNotNull(titleError, amountError)
         if (errors.isNotEmpty()) {
@@ -508,9 +512,14 @@ fun AddExpenseScreen(
         }
         uploader.blockedReason?.let { showMessage(it); return }
         scope.launch {
-            safeCall(setBusy, showMessage, onSessionExpired) {
-                repo.submitExpense(title.trim(), amount, DateUtil.at(date, initHour, initMinute), uploader.uploaded)
-                onDone("报销单已提交，等待审核")
+            submitting = true
+            try {
+                safeCall(setBusy, showMessage, onSessionExpired) {
+                    repo.submitExpense(title.trim(), amount, DateUtil.at(date, initHour, initMinute), uploader.uploaded)
+                    onDone("报销单已提交，等待审核")
+                }
+            } finally {
+                submitting = false
             }
         }
     }

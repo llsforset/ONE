@@ -83,6 +83,20 @@ object DateUtil {
     fun dateOf(dateTime: String): LocalDate? =
         runCatching { LocalDate.parse(dateTime.take(10)) }.getOrNull()
 
+    /** 安全读取小时（0..23），格式不完整返回 null */
+    fun hourOf(dateTime: String?): Int? =
+        dateTime?.takeIf { it.length >= 13 }?.substring(11, 13)?.toIntOrNull()?.takeIf { it in 0..23 }
+
+    /** 安全读取分钟（0..59），格式不完整返回 null */
+    fun minuteOf(dateTime: String?): Int? =
+        dateTime?.takeIf { it.length >= 16 }?.substring(14, 16)?.toIntOrNull()?.takeIf { it in 0..59 }
+
+    /** 安全读取 HH:mm:ss，不足时返回默认 12:00:00 */
+    fun hmsOf(dateTime: String?): String =
+        dateTime?.takeIf { it.length >= 19 }?.substring(11, 19)
+            ?: dateTime?.takeIf { it.length >= 16 }?.let { it.substring(11, 16) + ":00" }
+            ?: "12:00:00"
+
     // ---------- 聊天里的时间显示 ----------
 
     /** 会话列表用：今天只显示时刻，昨天显示「昨天」，一周内显示星期，更早显示日期 */

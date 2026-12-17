@@ -5,7 +5,9 @@ package com.lensen.one.data
  * 拿到手机里文件的人也只能一下一下地试。计算放在后台线程做（见调用方）
  */
 object PinHash {
-    private const val ROUNDS = 20_000
+    private const val LEGACY_ROUNDS = 20_000
+    private const val ROUNDS = 100_000
+    private const val V2_PREFIX = "v2\$"
     private const val SALT_BYTES = 16
     private const val MAX_PIN_BYTES = 55 - SALT_BYTES
     private val DUMMY_SALT = ByteArray(SALT_BYTES)
@@ -14,37 +16,40 @@ object PinHash {
         val pinBytes = pin.encodeToByteArray()
         require(pinBytes.size <= MAX_PIN_BYTES) { "PIN 过长" }
         val salt = secureRandomBytes(SALT_BYTES)
-        return salt.toHex() + "$" + stretch(salt, pinBytes).toHex()
+        return V2_PREFIX + salt.toHex() + "\$" + stretch(salt, pinBytes, ROUNDS).toHex()
     }
 
     fun verify(stored: String?, pin: String): Boolean {
         val pinBytes = pin.encodeToByteArray()
         if (stored == null || pinBytes.size > MAX_PIN_BYTES) {
-            dummyStretch(pinBytes)
+            dummyStretch(pinBytes, ROUNDS)
             return false
         }
-        val sep = stored.indexOf('$')
-        if (sep <= 0 || sep >= stored.length - 1) {
-            dummyStretch(pinBytes)
+        val isV2 = stored.startsWith(V2_PREFIX)
+        val body = if (isV2) stored.removePrefix(V2_PREFIX) else stored
+        val rounds = if (isV2) ROUNDS else LEGACY_ROUNDS
+        val sep = body.indexOf('$')
+        if (sep <= 0 || sep >= body.length - 1) {
+            dummyStretch(pinBytes, rounds)
             return false
         }
-        val salt = stored.substring(0, sep).hexToBytesOrNull()
-        val expected = stored.substring(sep + 1).hexToBytesOrNull()
+        val salt = body.substring(0, sep).hexToBytesOrNull()
+        val expected = body.substring(sep + 1).hexToBytesOrNull()
         if (salt == null || expected == null || salt.size + pinBytes.size > 55) {
-            dummyStretch(pinBytes)
+            dummyStretch(pinBytes, rounds)
             return false
         }
-        return constantTimeEquals(stretch(salt, pinBytes), expected)
+        return constantTimeEquals(stretch(salt, pinBytes, rounds), expected)
     }
 
     /** 恒定耗时占位哈希：即便未设置保护密码或提前命中解锁密码，也跑满相同轮数，避免侧信道时间差 */
-    private fun dummyStretch(pinBytes: ByteArray) {
-        stretch(DUMMY_SALT, pinBytes.copyOf(pinBytes.size.coerceAtMost(MAX_PIN_BYTES)))
+    private fun dummyStretch(pinBytes: ByteArray, rounds: Int) {
+        stretch(DUMMY_SALT, pinBytes.copyOf(pinBytes.size.coerceAtMost(MAX_PIN_BYTES)), rounds)
     }
 
-    private fun stretch(salt: ByteArray, pinBytes: ByteArray): ByteArray {
+    private fun stretch(salt: ByteArray, pinBytes: ByteArray, rounds: Int): ByteArray {
         var value = Sha256.digest(salt + pinBytes)
-        repeat(ROUNDS) { value = Sha256.digest(value) }
+        repeat(rounds) { value = Sha256.digest(value) }
         return value
     }
 

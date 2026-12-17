@@ -16,6 +16,7 @@ import jakarta.validation.Valid
 import org.springframework.core.io.FileSystemResource
 import org.springframework.http.MediaType
 import org.springframework.http.ResponseEntity
+import org.springframework.security.access.prepost.PreAuthorize
 import org.springframework.web.bind.annotation.DeleteMapping
 import org.springframework.web.bind.annotation.GetMapping
 import org.springframework.web.bind.annotation.PathVariable
@@ -96,16 +97,19 @@ class RecordController(
 
     /** 管理员修改已审核账单/报销单 */
     @PutMapping("/{id}")
+    @PreAuthorize("hasRole('ADMIN')")
     fun update(@PathVariable id: Long, @Valid @RequestBody req: RecordUpdateRequest): ApiResponse<RecordView> =
         ApiResponse.ok(recordService.update(id, req))
 
     /** 审批通过（管理员）：补日期并可修正内容 */
     @PostMapping("/{id}/approve")
+    @PreAuthorize("hasRole('ADMIN')")
     fun approve(@PathVariable id: Long, @Valid @RequestBody req: ApproveRequest): ApiResponse<RecordView> =
         ApiResponse.ok(recordService.approve(id, req))
 
     /** 驳回（管理员）：填写原因 */
     @PostMapping("/{id}/reject")
+    @PreAuthorize("hasRole('ADMIN')")
     fun reject(@PathVariable id: Long, @Valid @RequestBody req: RejectRequest): ApiResponse<RecordView> =
         ApiResponse.ok(recordService.reject(id, req.reason))
 

@@ -1,16 +1,25 @@
 package com.lensen.one.server.push
 
 import com.fasterxml.jackson.databind.ObjectMapper
+import com.lensen.one.server.common.ApiException
+import com.lensen.one.server.common.ErrorCode
 import com.lensen.one.server.dto.PushNotice
 import com.lensen.one.server.entity.Member
+import com.lensen.one.server.entity.Role
+import com.lensen.one.server.mapper.MemberMapper
+import jakarta.annotation.PreDestroy
 import org.slf4j.LoggerFactory
 import org.springframework.http.MediaType
 import org.springframework.scheduling.annotation.Scheduled
 import org.springframework.stereotype.Service
 import org.springframework.web.servlet.mvc.method.annotation.SseEmitter
 import java.util.ArrayDeque
+import java.util.concurrent.ArrayBlockingQueue
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.ThreadPoolExecutor
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
 
 /**
@@ -23,16 +32,34 @@ import java.util.concurrent.atomic.AtomicLong
  *    客户端断线重连携带 Last-Event-ID 时自动补发断线/半开期间被吞的通知
  */
 @Service
-class RealtimePushService(private val objectMapper: ObjectMapper) : PushService {
+class RealtimePushService(
+    private val objectMapper: ObjectMapper,
+    private val memberMapper: MemberMapper? = null,
+) : PushService {
 
     private val log = LoggerFactory.getLogger(RealtimePushService::class.java)
     private val eventSeq = AtomicLong(0L)
+    private val totalSessions = AtomicInteger(0)
+
+    /** 有界异步发送池：防止慢 TCP 客户端阻塞业务 HTTP 线程或心跳线程，队列满时丢弃并记录日志 */
+    private val sendExecutor = ThreadPoolExecutor(
+        2,
+        4,
+        60L,
+        TimeUnit.SECONDS,
+        ArrayBlockingQueue(512),
+        { r -> Thread(r, "sse-send").apply { isDaemon = true } },
+    ) { _, _ -> log.warn("SSE 异步发送队列已满（512），丢弃一条推送") }
+
+    @PreDestroy
+    fun shutdown() = sendExecutor.shutdownNow()
 
     private class Session(
         val emitter: SseEmitter,
         val memberId: Long,
         val tenantId: Long,
         val admin: Boolean,
+        val tokenVersion: Int,
         val createdAt: Long = System.currentTimeMillis(),
     ) {
         val sendLock = Any()
@@ -65,6 +92,20 @@ class RealtimePushService(private val objectMapper: ObjectMapper) : PushService 
         return delivered > 0
     }
 
+    override fun sendToMemberAsync(member: Member, title: String, content: String, clickData: Map<String, String>) {
+        val memberId = member.id ?: return
+        val payload = objectMapper.writeValueAsString(
+            PushNotice(title = title, content = content, conversationId = clickData["conversationId"]),
+        )
+        val eventId = eventSeq.incrementAndGet()
+        rememberEvent(memberId, BufferedEvent(eventId, payload, System.currentTimeMillis()))
+        val list = sessions[memberId]?.toList().orEmpty()
+        if (list.isEmpty()) return
+        sendExecutor.execute {
+            runCatching { list.forEach { send(memberId, it, payload, eventId) } }
+        }
+    }
+
     override fun recordsChanged(tenantId: Long, memberIds: Collection<Long>, includeAdmins: Boolean) =
         dataChanged(tenantId, memberIds.toSet(), includeAdmins)
 
@@ -75,22 +116,31 @@ class RealtimePushService(private val objectMapper: ObjectMapper) : PushService 
         val payload = objectMapper.writeValueAsString(
             PushNotice(type = PushNotice.TYPE_RECORDS, title = "", content = "", me = true),
         )
-        sessions[memberId]?.toList().orEmpty().forEach { session ->
-            if (session.tenantId == tenantId) send(memberId, session, payload, eventId = null)
+        val targets = sessions[memberId]?.toList().orEmpty().filter { it.tenantId == tenantId }
+        if (targets.isEmpty()) return
+        sendExecutor.execute {
+            runCatching { targets.forEach { send(memberId, it, payload, eventId = null) } }
         }
     }
 
     private fun dataChanged(tenantId: Long, memberIds: Set<Long>, includeAdmins: Boolean) {
         val payload = objectMapper.writeValueAsString(PushNotice(type = PushNotice.TYPE_RECORDS, title = "", content = ""))
-        var delivered = 0
-        sessions.forEach { (memberId, set) ->
-            set.toList().forEach { session ->
-                if (session.tenantId == tenantId && ((includeAdmins && session.admin) || memberId in memberIds)) {
-                    if (send(memberId, session, payload, eventId = null)) delivered++
+        val targets = buildList {
+            sessions.forEach { (memberId, set) ->
+                set.toList().forEach { session ->
+                    if (session.tenantId == tenantId && ((includeAdmins && session.admin) || memberId in memberIds)) {
+                        add(memberId to session)
+                    }
                 }
             }
         }
-        if (delivered > 0) log.debug("数据变动通知：tenantId={} 送达 {} 条连接", tenantId, delivered)
+        if (targets.isEmpty()) return
+        sendExecutor.execute {
+            runCatching {
+                val delivered = targets.count { (memberId, session) -> send(memberId, session, payload, eventId = null) }
+                if (delivered > 0) log.debug("数据变动通知：tenantId={} 送达 {} 条连接", tenantId, delivered)
+            }
+        }
     }
 
     /** 主动摘掉并关闭该成员的全部长连接（关闭内置推送、改密、改角色、退出登录、删号时调用） */
@@ -103,9 +153,12 @@ class RealtimePushService(private val objectMapper: ObjectMapper) : PushService 
     }
 
     /** App 建立长连接时调；传入 lastEventId 时自动重放断线期间错过的短期通知 */
-    fun open(memberId: Long, tenantId: Long, admin: Boolean, lastEventId: Long? = null): SseEmitter {
-        val emitter = SseEmitter(0L)
-        val session = Session(emitter, memberId, tenantId, admin)
+    fun open(memberId: Long, tenantId: Long, admin: Boolean, tokenVersion: Int = 0, lastEventId: Long? = null): SseEmitter {
+        if (totalSessions.get() >= MAX_GLOBAL_SESSIONS) {
+            throw ApiException(ErrorCode.TOO_MANY_ATTEMPTS, "当前连接数已达上限，请稍后再试")
+        }
+        val emitter = SseEmitter(SESSION_TIMEOUT_MS)
+        val session = Session(emitter, memberId, tenantId, admin, tokenVersion)
         var evicted: Session? = null
         val emitters = sessions.compute(memberId) { _, existing ->
             val set = existing ?: ConcurrentHashMap.newKeySet()
@@ -116,17 +169,26 @@ class RealtimePushService(private val objectMapper: ObjectMapper) : PushService 
             set.add(session)
             set
         }!!
-        evicted?.let { old ->
-            if (old.closed.compareAndSet(false, true)) runCatching { old.emitter.complete() }
-        }
-        log.info("长连接建立：memberId={}，现在 {} 条", memberId, emitters.size)
+        totalSessions.incrementAndGet()
+        evicted?.let { old -> closeSession(old) }
+        log.info("长连接建立：memberId={}，现在 {} 条（全局 {} 条）", memberId, emitters.size, totalSessions.get())
         val cleanup = Runnable { remove(memberId, session) }
         emitter.onCompletion(cleanup)
         emitter.onTimeout(cleanup)
         emitter.onError { cleanup.run() }
 
-        synchronized(session.sendLock) {
-            runCatching { emitter.send(SseEmitter.event().comment("connected")) }
+        // 二次核验成员状态：封堵 JwtAuthFilter 与 sessions.compute 之间恰好发生改密/降权/删号的窗口
+        if (!isSessionStillValid(session)) {
+            remove(memberId, session)
+            return emitter
+        }
+
+        val initOk = synchronized(session.sendLock) {
+            runCatching { emitter.send(SseEmitter.event().comment("connected")) }.isSuccess
+        }
+        if (!initOk) {
+            remove(memberId, session)
+            return emitter
         }
         // 断线重连补发：回放 id > lastEventId 且未过期的通知，防止 TCP 半开期间吞通知
         if (lastEventId != null && lastEventId > 0L) {
@@ -141,26 +203,49 @@ class RealtimePushService(private val objectMapper: ObjectMapper) : PushService 
         return emitter
     }
 
-    /** 心跳：每 30 秒给每条连接发一行注释，顺带清理过期事件缓冲 */
+    /** 心跳：每 30 秒核验成员有效性并异步发送 ping，顺带清理过期事件缓冲 */
     @Scheduled(fixedDelay = 30_000)
     fun heartbeat() {
+        val memberIds = sessions.keys.toList()
+        val mapper = memberMapper
+        val liveMembers = if (mapper != null && memberIds.isNotEmpty()) {
+            runCatching { mapper.selectBatchIds(memberIds).associateBy { it.id!! } }.getOrNull()
+        } else null
+
         var alive = 0
         sessions.forEach { (memberId, set) ->
             set.toList().forEach { session ->
-                val ok = synchronized(session.sendLock) {
-                    if (session.closed.get()) return@synchronized false
-                    try {
-                        session.emitter.send(SseEmitter.event().comment("ping"))
-                        true
-                    } catch (_: Exception) {
-                        false
+                if (liveMembers != null) {
+                    val m = liveMembers[memberId]
+                    val valid = m != null && m.tokenVersion == session.tokenVersion &&
+                        m.tenantId == session.tenantId && (m.role == Role.ADMIN) == session.admin
+                    if (!valid) {
+                        remove(memberId, session)
+                        return@forEach
                     }
                 }
-                if (ok) alive++ else remove(memberId, session)
+                if (!session.closed.get()) {
+                    alive++
+                    sendExecutor.execute {
+                        val ok = synchronized(session.sendLock) {
+                            if (session.closed.get()) return@synchronized false
+                            runCatching { session.emitter.send(SseEmitter.event().comment("ping")) }.isSuccess
+                        }
+                        if (!ok) remove(memberId, session)
+                    }
+                }
             }
         }
         pruneRecentEvents()
         if (alive > 0) log.debug("长连接心跳：{} 条连接在线", alive)
+    }
+
+    private fun isSessionStillValid(session: Session): Boolean {
+        val mapper = memberMapper ?: return true
+        val m = runCatching { mapper.selectById(session.memberId) }.getOrNull() ?: return false
+        return m.tokenVersion == session.tokenVersion &&
+            m.tenantId == session.tenantId &&
+            (m.role == Role.ADMIN) == session.admin
     }
 
     private fun send(memberId: Long, session: Session, payload: String, eventId: Long?): Boolean {
@@ -185,43 +270,53 @@ class RealtimePushService(private val objectMapper: ObjectMapper) : PushService 
             set.remove(session)
             if (set.isEmpty()) null else set
         }
+        closeSession(session)
+    }
+
+    private fun closeSession(session: Session) {
         if (session.closed.compareAndSet(false, true)) {
+            totalSessions.updateAndGet { (it - 1).coerceAtLeast(0) }
             runCatching { session.emitter.complete() }
         }
     }
 
     private fun rememberEvent(memberId: Long, event: BufferedEvent) {
-        val deque = recentEvents.computeIfAbsent(memberId) { ArrayDeque() }
-        synchronized(deque) {
-            deque.addLast(event)
-            while (deque.size > RECENT_MAX) deque.removeFirst()
+        recentEvents.compute(memberId) { _, existing ->
+            val deque = existing ?: ArrayDeque()
+            // 离线定时提醒每分钟重试时去重相邻相同载荷，避免重连时连弹 3 条重复通知
+            if (deque.peekLast()?.payload != event.payload) {
+                deque.addLast(event)
+                while (deque.size > RECENT_MAX) deque.removeFirst()
+            }
+            deque
         }
     }
 
     private fun missedEvents(memberId: Long, afterId: Long): List<BufferedEvent> {
-        val deque = recentEvents[memberId] ?: return emptyList()
         val cutoff = System.currentTimeMillis() - RECENT_TTL_MS
-        synchronized(deque) {
+        var result: List<BufferedEvent> = emptyList()
+        recentEvents.computeIfPresent(memberId) { _, deque ->
             while (deque.isNotEmpty() && deque.first().atMs < cutoff) deque.removeFirst()
-            return deque.filter { it.id > afterId }
+            result = deque.filter { it.id > afterId }
+            if (deque.isEmpty()) null else deque
         }
+        return result
     }
 
     private fun pruneRecentEvents() {
         val cutoff = System.currentTimeMillis() - RECENT_TTL_MS
-        val it = recentEvents.entries.iterator()
-        while (it.hasNext()) {
-            val deque = it.next().value
-            val empty = synchronized(deque) {
+        recentEvents.keys.toList().forEach { key ->
+            recentEvents.computeIfPresent(key) { _, deque ->
                 while (deque.isNotEmpty() && deque.first().atMs < cutoff) deque.removeFirst()
-                deque.isEmpty()
+                if (deque.isEmpty()) null else deque
             }
-            if (empty) it.remove()
         }
     }
 
     private companion object {
         const val MAX_SESSIONS_PER_MEMBER = 5
+        const val MAX_GLOBAL_SESSIONS = 2_000
+        const val SESSION_TIMEOUT_MS = 30 * 60 * 1000L
         const val RECENT_MAX = 32
         const val RECENT_TTL_MS = 3 * 60 * 1000L
     }

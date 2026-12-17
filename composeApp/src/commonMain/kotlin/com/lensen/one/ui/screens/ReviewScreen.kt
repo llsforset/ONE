@@ -284,8 +284,8 @@ fun ReviewScreen(
                                             approveDate = record.occurAt
                                                 ?.let { runCatching { LocalDate.parse(it.take(10)) }.getOrNull() }
                                                 ?: DateUtil.today()
-                                            approveHour = record.occurAt?.substring(11, 13)?.toIntOrNull() ?: now.substring(11, 13).toInt()
-                                            approveMinute = record.occurAt?.substring(14, 16)?.toIntOrNull() ?: now.substring(14, 16).toInt()
+                                            approveHour = DateUtil.hourOf(record.occurAt) ?: (DateUtil.hourOf(now) ?: 12)
+                                            approveMinute = DateUtil.minuteOf(record.occurAt) ?: (DateUtil.minuteOf(now) ?: 0)
                                             repayDate = null
                                             repayRemindOn = false
                                             repayRemindCustomized = false

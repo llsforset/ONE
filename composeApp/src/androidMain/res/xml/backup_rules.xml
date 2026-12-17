@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<full-backup-content>
+    <exclude domain="sharedpref" path="one_session.xml" />
+    <exclude domain="sharedpref" path="one_cache.xml" />
+    <exclude domain="sharedpref" path="one_chat_deleted.xml" />
+    <exclude domain="sharedpref" path="one_chat_decoy_deleted.xml" />
+</full-backup-content>

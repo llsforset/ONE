@@ -40,6 +40,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -109,24 +110,36 @@ actual fun CameraCapture(onPhoto: (ByteArray) -> Unit, onClose: () -> Unit, onUn
 
         DisposableEffect(Unit) {
             val future = ProcessCameraProvider.getInstance(context)
+            var disposed = false
             future.addListener({
+                if (disposed || future.isCancelled) return@addListener
                 try {
                     provider = future.get()
+                } catch (_: java.util.concurrent.CancellationException) {
+                    // 页面提前关闭导致取消，不算错误
                 } catch (e: Exception) {
-                    AppLog.d("camera", "init failed: ${e::class.simpleName}: ${e.message}")
-                    onUnavailable("相机打不开，请重试")
+                    if (!disposed) {
+                        AppLog.d("camera", "init failed: ${e::class.simpleName}: ${e.message}")
+                        onUnavailable("相机打不开，请重试")
+                    }
                 }
             }, mainExecutor)
             onDispose {
+                disposed = true
                 future.cancel(false)
                 provider?.unbindAll()
             }
         }
 
-        // 取景和拍照绑到页面上；换了前后摄像头就重新绑一次
-        LaunchedEffect(provider, lensFacing) {
+        // 锁屏时立即解绑相机，避免重回前台后在锁屏背后恢复预览；解锁或换前后摄像头再重绑
+        val screenLocked by com.lensen.one.ui.LockEvents.locked.collectAsState()
+        LaunchedEffect(provider, lensFacing, screenLocked) {
             val cameras = provider ?: return@LaunchedEffect
             ready = false
+            if (screenLocked) {
+                cameras.unbindAll()
+                return@LaunchedEffect
+            }
             try {
                 val hasBack = cameras.hasCamera(CameraSelector.DEFAULT_BACK_CAMERA)
                 val hasFront = cameras.hasCamera(CameraSelector.DEFAULT_FRONT_CAMERA)

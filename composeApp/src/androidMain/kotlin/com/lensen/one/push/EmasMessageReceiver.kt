@@ -55,13 +55,11 @@ class EmasMessageReceiver : MessageReceiver() {
     override fun onNotificationOpened(context: Context, title: String?, summary: String?, extraMap: Map<String, String>?) {
         val conversationId = extraMap?.get(EXTRA_CONVERSATION)?.toLongOrNull()
         AppLog.d("emas", "notice opened, conversation=$conversationId")
-        // 无论是否带会话 ID（包括审核提醒、还款提醒），都把主界面拉到前台；会话跳转交由 MainActivity.handleIntent 统一校验与消费
+        if (conversationId != null && conversationId > 0L) {
+            PushEvents.openConversation.value = conversationId
+        }
         val intent = Intent(context, MainActivity::class.java).apply {
-            flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
-            putExtra(MainActivity.EXTRA_NONCE, MainActivity.intentNonce)
-            if (conversationId != null && conversationId > 0L) {
-                putExtra(MainActivity.EXTRA_CONVERSATION_ID, conversationId)
-            }
+            flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP
         }
         runCatching { context.startActivity(intent) }
     }
@@ -69,7 +67,7 @@ class EmasMessageReceiver : MessageReceiver() {
     /** 用户在通知栏把通知划掉了：没有要跟着做的事（接口要求实现这个回调） */
     override fun onNotificationRemoved(context: Context, messageId: String?) = Unit
 
-    /** App 在前台、正开着这个会话看：页面自己会刷新，不用再弹系统通知 */
+    /** App 在前台、未锁屏、且正开着这个会话看：页面自己会刷新，不用再弹系统通知 */
     private fun viewing(notice: PushNotice): Boolean = MainActivity.foreground &&
         notice.conversationId?.toLongOrNull()?.let { it == PushEvents.visibleConversation.value } == true
 

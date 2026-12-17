@@ -58,6 +58,8 @@ class AccountStore(
     private val clearLegacy: () -> Unit,
 ) {
     private val json = Json { ignoreUnknownKeys = true }
+    /** Keystore 瞬态解密失败标志：为 true 时拒绝由后台写回覆盖磁盘密文，仅显式 clearAll() 或新登录解除 */
+    private var readCorrupt = false
 
     /** 当前账号的会话；没有当前账号返回 null */
     fun read(): StoredSession? = withAccountLock {
@@ -88,6 +90,7 @@ class AccountStore(
 
     /** 忘记密码清空本机所有已保存账号 */
     fun clearAll() = withAccountLock {
+        readCorrupt = false
         save(StoredAccounts())
     }
 
@@ -113,6 +116,7 @@ class AccountStore(
 
     private fun openLocked(session: StoredSession, username: String): SavedAccount {
         val state = decoded()
+        readCorrupt = false
         val name = username.trim()
         val at = now()
         val same = state.accounts.firstOrNull {
@@ -171,7 +175,12 @@ class AccountStore(
     /** 现在存的是什么。第一次用的时候把旧版那一份会话认成一个账号（资料等「我是谁」回来再补上） */
     private fun decoded(): StoredAccounts {
         val raw = load() ?: return migrate() ?: StoredAccounts()
+        if (raw == CORRUPT_SENTINEL) {
+            readCorrupt = true
+            return StoredAccounts()
+        }
         val state = runCatching { json.decodeFromString<StoredAccounts>(raw) }.getOrNull() ?: return StoredAccounts()
+        readCorrupt = false
         val accounts = state.accounts.map { account ->
             val url = httpsBaseUrl(account.baseUrl)
             if (url == account.baseUrl) account else account.copy(baseUrl = url)
@@ -191,13 +200,18 @@ class AccountStore(
         return state
     }
 
-    private fun save(state: StoredAccounts) = save(json.encodeToString(state))
+    private fun save(state: StoredAccounts) {
+        if (readCorrupt) return
+        save(json.encodeToString(state))
+    }
 
     private fun now(): Long = Clock.System.now().toEpochMilliseconds()
 
     private fun newKey(): String = Random.nextLong().toULong().toString(16)
 
-    private companion object {
+    internal companion object {
+        /** 哨兵值：底层密文解密失败（区别于「尚未存储」null），防止误覆写已有登录态 */
+        const val CORRUPT_SENTINEL = "\u0000ONE_DECRYPT_FAILED"
         const val TOUCH_EVERY_MS = 60_000L
 
         /** 线上曾经用明文 443。换成 IP 证书之后，已登录的账号自动改走 HTTPS，不用重新登录 */

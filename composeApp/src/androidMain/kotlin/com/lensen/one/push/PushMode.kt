@@ -113,18 +113,21 @@ internal object PushMode {
             armWatchdog()
             return
         }
-        // 走长连接：不绑阿里云的账号
+        // 走长连接：不绑阿里云的账号；仅在前台服务启动成功时才上报 PushPath.SSE
         EmasPush.onAccount(null)
-        if (_path.value != PushPath.SSE) setPath(PushPath.SSE)
-        startConnection(context)
+        if (startConnection(context)) {
+            if (_path.value != PushPath.SSE) setPath(PushPath.SSE)
+        } else {
+            if (_path.value != PushPath.NONE) setPath(PushPath.NONE)
+        }
         finishBoot()
     }
 
-    private fun startConnection(context: android.content.Context) {
+    private fun startConnection(context: android.content.Context): Boolean =
         // 系统此刻不允许起前台服务的话，App 下次到前台会再启动它
         runCatching { PushConnectionService.start(context) }
             .onFailure { AppLog.d(TAG, "connection service not started: ${it.javaClass.simpleName}") }
-    }
+            .isSuccess
 
     /** 注册迟迟不回（没网、被系统拦）：等这么久还没注册上就先改走长连接 */
     private fun armWatchdog() {

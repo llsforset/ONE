@@ -10,3 +10,7 @@ internal actual fun secureRandomBytes(size: Int): ByteArray = ByteArray(size) { 
 internal actual fun monotonicMillis(): Long = Clock.System.now().toEpochMilliseconds()
 
 internal actual fun enableRecentsProtection() = Unit
+
+internal actual fun setScreenSecure(secure: Boolean) = Unit
+
+internal actual fun cancelAllNotifications() = Unit

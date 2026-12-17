@@ -8,14 +8,13 @@ import android.os.Handler
 import android.os.Looper
 import android.view.View
 import android.view.ViewGroup
+import android.view.WindowManager
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.fragment.app.FragmentActivity
-import com.lensen.one.data.AppLog
 import com.lensen.one.data.PushEvents
 import com.lensen.one.data.PushManager
 import com.lensen.one.data.TokenStore
-import com.lensen.one.data.secureRandomBytes
 import com.lensen.one.ui.LockEvents
 import com.lensen.one.ui.appIsDark
 import com.lensen.one.ui.ThemeMode
@@ -32,14 +31,8 @@ class MainActivity : FragmentActivity() {
     private val mainHandler = Handler(Looper.getMainLooper())
 
     companion object {
-        /** 点系统通知进 App 时，Intent 里带的要打开的会话 id（见 PushNotifications） */
+        /** 点系统通知进 App 时，非导出中转页 NotificationTrampolineActivity 读取的会话 id */
         const val EXTRA_CONVERSATION_ID = "conversationId"
-
-        /** 内部通知跳转校验令牌，防止第三方应用伪造 Intent 注入 conversationId */
-        const val EXTRA_NONCE = "internalNonce"
-
-        /** 本进程随机生成的内部跳转令牌 */
-        internal val intentNonce: String = secureRandomBytes(16).joinToString("") { "%02x".format(it) }
 
         /** 主界面「再按一次返回退出」时要关掉的那个页面 */
         private var current: MainActivity? = null
@@ -64,6 +57,18 @@ class MainActivity : FragmentActivity() {
                 act.runOnUiThread { act.setRecentsScreenshotEnabled(false) }
             }
         }
+
+        /** 密码输入页临时开关 FLAG_SECURE，防截屏/录屏与低版本最近任务缩略图泄露 */
+        fun setScreenSecure(secure: Boolean) {
+            val act = current ?: return
+            act.runOnUiThread {
+                if (secure) {
+                    act.window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+                } else {
+                    act.window.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
+                }
+            }
+        }
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -82,8 +87,6 @@ class MainActivity : FragmentActivity() {
         (window.decorView as ViewGroup).addView(
             cover, ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
         )
-        // 冷启动时带着系统通知里的参数进来
-        handleIntent(intent)
         setContent {
             App()
         }
@@ -127,27 +130,16 @@ class MainActivity : FragmentActivity() {
     }
 
     override fun onDestroy() {
+        mainHandler.removeCallbacksAndMessages(null)
         detachSystemBarsWindow(window)
         if (current == this) current = null
         super.onDestroy()
     }
 
-    /** App 已经在运行时点了系统通知（launchMode=singleTask，不会新建页面）：看通知里带没带要打开的会话 */
+    /** App 已经在运行时被拉起（launchMode=singleTask）；不接受外部 Intent 的 conversationId，仅经非导出 NotificationTrampolineActivity 写入 PushEvents */
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
-        handleIntent(intent)
-    }
-
-    /** 仅接受本进程发出的内部通知 Intent（校验 nonce），防止外部应用伪造 conversationId */
-    private fun handleIntent(intent: Intent?) {
-        if (intent == null) return
-        val nonce = intent.getStringExtra(EXTRA_NONCE)
-        val conversationId = intent.getLongExtra(EXTRA_CONVERSATION_ID, 0L)
-        intent.removeExtra(EXTRA_NONCE)
-        intent.removeExtra(EXTRA_CONVERSATION_ID)
-        if (nonce != intentNonce || conversationId <= 0L) return
-        PushEvents.openConversation.value = conversationId
     }
 
     /** 启动瞬间的深浅色：跟随系统时先看系统当前是不是深色，进 Compose 后由 App 里的 LaunchedEffect 接管 */

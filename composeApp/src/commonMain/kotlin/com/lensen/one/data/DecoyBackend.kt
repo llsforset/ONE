@@ -269,6 +269,11 @@ private class DecoyWorld(val seed: Long, identity: MemberInfo?) {
                     ok(ProfileView(me.displayName, me.chatId))
                 }
                 "password" -> ok(Unit)
+                "push-sse" -> {
+                    me = me.copy(pushSse = decode<PushSseBody>(body).sse)
+                    ok(me)
+                }
+                "logout" -> ok(Unit)
                 "refresh" -> ok(TokenResponse("decoy-access", "decoy-refresh", me))
                 else -> unknown(method, path)
             }
@@ -317,7 +322,7 @@ private class DecoyWorld(val seed: Long, identity: MemberInfo?) {
                     ok(created)
                 }
                 // 用户 ID 保护名单：假界面里名单是空的，加也加不进去（和真服务器「不存在」一个说法），看不出什么
-                seg.size == 3 && seg[2] == "id-protection" -> when (method) {
+                seg.size >= 3 && seg[2] == "id-protection" -> when (method) {
                     HttpMethod.Get -> ok(emptyList<ProtectedIdView>())
                     HttpMethod.Post -> throw ApiException(40401, "该用户 ID 不存在")
                     else -> ok(Unit)

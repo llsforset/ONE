@@ -82,7 +82,7 @@ class MemberController(private val memberService: MemberService) {
     /** 加进名单，按用户 ID */
     @PostMapping("/id-protection")
     @PreAuthorize("hasRole('ADMIN')")
-    fun protectId(@RequestBody req: ChatIdBody): ApiResponse<ProtectedIdView> =
+    fun protectId(@Valid @RequestBody req: ChatIdBody): ApiResponse<ProtectedIdView> =
         ApiResponse.ok(memberService.protectId(req.chatId))
 
     /** 从名单里拿掉 */

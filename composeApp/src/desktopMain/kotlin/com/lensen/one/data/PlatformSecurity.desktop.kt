@@ -9,3 +9,7 @@ internal actual fun secureRandomBytes(size: Int): ByteArray = ByteArray(size).al
 internal actual fun monotonicMillis(): Long = System.nanoTime() / 1_000_000L
 
 internal actual fun enableRecentsProtection() = Unit
+
+internal actual fun setScreenSecure(secure: Boolean) = Unit
+
+internal actual fun cancelAllNotifications() = Unit

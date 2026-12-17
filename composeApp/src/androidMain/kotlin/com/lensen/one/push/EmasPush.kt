@@ -47,8 +47,9 @@ object EmasPush {
     /** 这台设备应该绑到哪个随机推送别名上。null = 不绑 */
     private var wantAccount: String? = null
 
-    /** 当前已绑定的推送别名 */
+    /** 当前已绑定的推送别名；"__UNKNOWN__" 表示上次解绑失败待重试 */
     private var boundAccount: String? = null
+    private var unbindRetries = 0
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     private var watcher: Job? = null
@@ -94,6 +95,7 @@ object EmasPush {
             return
         }
         wantAccount = clean
+        unbindRetries = 0
         if (wantAccount != null) ensureRegistered()
         syncAccount()
     }
@@ -137,11 +139,12 @@ object EmasPush {
 
         if (current != null) {
             syncInFlight = true
-            boundAccount = null
             push.unbindAccount(object : CommonCallback {
                 override fun onSuccess(response: String?) {
                     mainHandler.post {
                         syncInFlight = false
+                        boundAccount = null
+                        unbindRetries = 0
                         syncAccount()
                     }
                 }
@@ -150,7 +153,11 @@ object EmasPush {
                     mainHandler.post {
                         syncInFlight = false
                         AppLog.d(TAG, "unbind failed: $errorCode")
-                        syncAccount()
+                        // 失败时不清空 boundAccount，退避重试最多 5 次（或等下次 onAccount 再触发）
+                        if (unbindRetries < 5) {
+                            unbindRetries++
+                            mainHandler.postDelayed({ syncAccount() }, 3_000L shl (unbindRetries - 1).coerceAtMost(4))
+                        }
                     }
                 }
             })

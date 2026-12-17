@@ -17,6 +17,7 @@ import com.lensen.one.server.mapper.MemberMapper
 import com.lensen.one.server.mapper.MessageMapper
 import com.lensen.one.server.push.PushService
 import com.lensen.one.server.push.pushAfterCommit
+import com.lensen.one.server.security.LoginRateLimiter
 import com.lensen.one.server.security.SecurityUtils
 import org.springframework.dao.DuplicateKeyException
 import org.springframework.stereotype.Service
@@ -35,16 +36,19 @@ class ChatService(
     private val memberMapper: MemberMapper,
     private val pushService: PushService,
     private val fileStorageService: FileStorageService,
+    private val rateLimiter: LoginRateLimiter,
 ) {
 
     /** 会话列表（按最近消息时间倒序），带未读数 = 对方发来、在我已读位置之后的消息 */
     fun conversations(): List<ConversationView> {
         val me = SecurityUtils.memberId()
+        val tenantId = SecurityUtils.principal().tenantId
         val isAdmin = SecurityUtils.isAdmin()
         val convs = conversationMapper.selectList(
             QueryWrapper<Conversation>()
                 .and { w -> w.eq("member_low", me).or().eq("member_high", me) }
                 .orderByDesc("created_at")
+                .last("LIMIT $CONV_LIMIT")
         )
         if (convs.isEmpty()) return emptyList()
         val convIds = convs.mapNotNull { it.id }
@@ -66,20 +70,11 @@ class ChatService(
             messageMapper.selectBatchIds(lastMsgIds.values.distinct()).associateBy { it.id!! }
         val lastMessages = lastMsgIds.mapValues { (_, mid) -> lastByMsgId[mid] }
 
-        val readOf = conversationReadMapper.selectList(QueryWrapper<ConversationRead>().eq("member_id", me))
-            .associate { it.conversationId to it.lastReadId }
-        val unreadOf = convs.associate { conv ->
-            val cid = conv.id!!
-            val maxId = lastMsgIds[cid] ?: 0L
-            val since = readOf[cid] ?: 0L
-            // 快速跳过：没有任何消息，或已读水位已覆盖该会话最后一条消息，无需再查 COUNT
-            cid to if (maxId <= since) 0 else (messageMapper.selectCount(
-                QueryWrapper<Message>()
-                    .eq("conversation_id", cid)
-                    .ne("sender_id", me)
-                    .gt("id", since)
-            ) ?: 0L).toInt()
-        }
+        val unreadOf = messageMapper.countUnreadByMember(tenantId, me).mapNotNull { row ->
+            val cid = (row["cid"] as? Number)?.toLong() ?: return@mapNotNull null
+            val cnt = (row["cnt"] as? Number)?.toInt() ?: return@mapNotNull null
+            cid to cnt
+        }.toMap()
 
         return convs.map { conv ->
             val peerId = if (conv.memberLow == me) conv.memberHigh else conv.memberLow
@@ -144,6 +139,7 @@ class ChatService(
     @Transactional
     fun getOrCreateConversation(peerChatIdRaw: String): ConversationView {
         val me = SecurityUtils.memberId()
+        rateLimiter.checkChatConversationAllowed(me)
         val peerChatId = peerChatIdRaw.trim().uppercase()
         val notFound = ApiException(ErrorCode.NOT_FOUND, "该用户 ID 不存在")
         val peer = memberMapper.selectOne(
@@ -182,16 +178,26 @@ class ChatService(
         )
     }
 
-    /** 拉取消息（增量：sinceId 之后的内容）；校验自己是会话参与者 */
+    /** 拉取消息（sinceId<=0 取最新 [MSG_LIMIT] 条；sinceId>0 取其后最多 [MSG_LIMIT] 条）；校验自己是会话参与者 */
     fun messages(conversationId: Long, sinceId: Long): List<MessageView> {
         val me = SecurityUtils.memberId()
         val conv = requireParticipant(conversationId, me)
-        val rows = messageMapper.selectList(
-            QueryWrapper<Message>()
-                .eq("conversation_id", conv.id!!)
-                .gt("id", sinceId)
-                .orderByAsc("id")
-        )
+        val rows = if (sinceId <= 0L) {
+            messageMapper.selectList(
+                QueryWrapper<Message>()
+                    .eq("conversation_id", conv.id!!)
+                    .orderByDesc("id")
+                    .last("LIMIT $MSG_LIMIT")
+            ).asReversed()
+        } else {
+            messageMapper.selectList(
+                QueryWrapper<Message>()
+                    .eq("conversation_id", conv.id!!)
+                    .gt("id", sinceId)
+                    .orderByAsc("id")
+                    .last("LIMIT $MSG_LIMIT")
+            )
+        }
         return rows.map { toView(it, me) }
     }
 
@@ -199,6 +205,7 @@ class ChatService(
     @Transactional
     fun send(conversationId: Long, req: SendMessageBody): MessageView {
         val me = SecurityUtils.memberId()
+        rateLimiter.checkWriteAllowed(me)
         val tenantId = SecurityUtils.principal().tenantId
         val conv = requireParticipant(conversationId, me)
         val peerId = if (conv.memberLow == me) conv.memberHigh else conv.memberLow
@@ -222,7 +229,6 @@ class ChatService(
                 kind = if (isVoice) MediaKind.VOICE else MediaKind.IMAGE,
                 notFoundMsg = if (isVoice) "语音不存在，请重新发送" else "图片不存在，请重新发送",
             )
-            path
         } else null
         val audioSec = if (isVoice) {
             (req.audioSec ?: throw ApiException(ErrorCode.BAD_REQUEST, "语音消息缺少时长"))
@@ -317,5 +323,7 @@ class ChatService(
         const val QUOTE_MAX = 200
         const val MAX_DIM = 20_000
         const val VOICE_MAX_SEC = 60
+        const val CONV_LIMIT = 200
+        const val MSG_LIMIT = 500
     }
 }

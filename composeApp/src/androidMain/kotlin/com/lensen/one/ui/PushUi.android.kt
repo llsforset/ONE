@@ -85,10 +85,24 @@ actual fun NotificationSettingItem(onChanged: () -> Unit) {
                 text = "没开启。新消息、还款提醒不会弹出通知，点这里去开启",
                 warn = true,
             ) {
-                opener.launch(
-                    Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS)
-                        .putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName),
-                )
+                runCatching {
+                    val intent = if (Build.VERSION.SDK_INT >= 26) {
+                        Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS)
+                            .putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName)
+                    } else {
+                        Intent("android.settings.APP_NOTIFICATION_SETTINGS")
+                            .putExtra("app_package", context.packageName)
+                            .putExtra("app_uid", context.applicationInfo.uid)
+                    }
+                    opener.launch(intent)
+                }.onFailure {
+                    runCatching {
+                        opener.launch(
+                            Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS)
+                                .setData(Uri.parse("package:${context.packageName}")),
+                        )
+                    }
+                }
             }
         }
         if (!unrestricted) {

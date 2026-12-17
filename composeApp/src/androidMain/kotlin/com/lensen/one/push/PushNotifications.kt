@@ -14,6 +14,7 @@ import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.ContextCompat
 import com.lensen.one.MainActivity
 import com.lensen.one.R
+import com.lensen.one.data.DecoyBackend
 import com.lensen.one.data.PushNotice
 import java.util.concurrent.atomic.AtomicInteger
 
@@ -70,10 +71,10 @@ object PushNotifications {
         if (!granted || !manager.areNotificationsEnabled()) return
 
         val conversationId = notice.conversationId?.toLongOrNull()
-        val open = Intent(context, MainActivity::class.java).apply {
+        // 经非导出 NotificationTrampolineActivity 跳转：跨进程存活且第三方应用无法伪造拉起
+        val open = Intent(context, NotificationTrampolineActivity::class.java).apply {
             flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
-            putExtra(MainActivity.EXTRA_NONCE, MainActivity.intentNonce)
-            if (conversationId != null) {
+            if (conversationId != null && conversationId > 0L) {
                 putExtra(MainActivity.EXTRA_CONVERSATION_ID, conversationId)
                 // 每个会话一个独立的 PendingIntent：这个通知里的会话 id 不会被别的会话的通知顶掉
                 data = Uri.parse("one://conversation/$conversationId")
@@ -81,11 +82,15 @@ object PushNotifications {
         }
         val id = if (conversationId != null) conversationIdOf(conversationId) else ID_PLAIN_BASE + plainIds.incrementAndGet()
         val pending = PendingIntent.getActivity(context, id, open, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
+        // 假界面（阴阳模式）下统一脱敏，避免弹出真实发件人姓名或「账单（人物 · 渠道 · ¥金额）」露馅
+        val inDecoy = DecoyBackend.active
+        val title = if (inDecoy) "ONE 新消息" else notice.title
+        val content = if (inDecoy) "你有一条新消息" else notice.content
         val notification = NotificationCompat.Builder(context, CHANNEL_NOTICE)
             .setSmallIcon(R.drawable.ic_stat_one)
-            .setContentTitle(notice.title)
-            .setContentText(notice.content)
-            .setStyle(NotificationCompat.BigTextStyle().bigText(notice.content))
+            .setContentTitle(title)
+            .setContentText(content)
+            .setStyle(NotificationCompat.BigTextStyle().bigText(content))
             .setAutoCancel(true)
             .setPriority(NotificationCompat.PRIORITY_HIGH)
             .setCategory(NotificationCompat.CATEGORY_MESSAGE)

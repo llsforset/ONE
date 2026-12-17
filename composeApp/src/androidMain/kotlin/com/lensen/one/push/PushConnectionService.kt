@@ -18,6 +18,7 @@ import com.lensen.one.data.ConversationView
 import com.lensen.one.data.MemberInfo
 import com.lensen.one.data.PushEvents
 import com.lensen.one.data.PushNotice
+import com.lensen.one.data.REQUIRE_HTTPS
 import com.lensen.one.data.SessionExpiredException
 import com.lensen.one.data.StoredSession
 import com.lensen.one.data.TokenStore
@@ -64,16 +65,18 @@ class PushConnectionService : Service() {
      * 每次连接前用它把令牌续成有效的（访问令牌 15 分钟过期，连上以后连接本身不再需要令牌）。
      * 直连真服务器：在阴阳（假）界面里别的接口都转给假数据，这里续签、补看未读要的是真的
      */
-    private val api by lazy { ApiClient(tokenStore, realOnly = true) }
+    private val apiDelegate = lazy { ApiClient(tokenStore, realOnly = true) }
+    private val api by apiDelegate
 
     /** 读超时兼做断线检测：服务器每 30 秒发一次心跳，70 秒什么都收不到就认为连接已经死了 */
-    private val http by lazy {
+    private val httpDelegate = lazy {
         OkHttpClient.Builder()
             .connectTimeout(15, TimeUnit.SECONDS)
             .readTimeout(70, TimeUnit.SECONDS)
             .writeTimeout(15, TimeUnit.SECONDS)
             .build()
     }
+    private val http by httpDelegate
 
     private val json = Json { ignoreUnknownKeys = true }
 
@@ -114,9 +117,9 @@ class PushConnectionService : Service() {
             } else {
                 startForeground(PushNotifications.ID_ONGOING, notification)
             }
-        } catch (e: IllegalStateException) {
-            // 系统此刻不允许起这种前台服务：这次不连了，App 下次到前台会再启动它
-            AppLog.d("push", "start foreground rejected: $e")
+        } catch (e: RuntimeException) {
+            // 系统此刻不允许起这种前台服务（IllegalStateException / SecurityException 等）：这次不连了，App 下次到前台会再启动它
+            AppLog.d("push", "start foreground rejected: ${e::class.simpleName}")
             stopSelf()
             return START_NOT_STICKY
         }
@@ -159,10 +162,12 @@ class PushConnectionService : Service() {
     override fun onDestroy() {
         current.get()?.cancel()
         scope.cancel()
-        runCatching { api.close() }
-        runCatching {
-            http.dispatcher.executorService.shutdown()
-            http.connectionPool.evictAll()
+        if (apiDelegate.isInitialized()) runCatching { api.close() }
+        if (httpDelegate.isInitialized()) {
+            runCatching {
+                http.dispatcher.executorService.shutdown()
+                http.connectionPool.evictAll()
+            }
         }
         networkCallback?.let { callback ->
             runCatching { getSystemService(ConnectivityManager::class.java)?.unregisterNetworkCallback(callback) }
@@ -176,10 +181,18 @@ class PushConnectionService : Service() {
         var failures = 0
         // 上一条连接是连上之后才断的：中间可能漏了通知，下一条连上后补看一次未读
         var catchUp = false
+        var disconnectedAtMs = 0L
         while (currentCoroutineContext().isActive) {
             val session = prepareSession() ?: break
-            val opened = connect(session, catchUp)
+            val cleanBase = session.baseUrl.trimEnd('/')
+            if (REQUIRE_HTTPS && !cleanBase.startsWith("https://")) {
+                AppLog.d("push", "refused non-HTTPS SSE endpoint, stopping service")
+                break
+            }
+            val longGap = disconnectedAtMs > 0L && (System.currentTimeMillis() - disconnectedAtMs) > 150_000L
+            val opened = connect(session, catchUp, showCatchUpBanner = longGap || lastEventId == null)
             catchUp = opened
+            if (opened) disconnectedAtMs = System.currentTimeMillis()
             failures = if (opened) 0 else failures + 1
             // 重连间隔逐次加长（3 秒起、最长 1 分钟），带一点随机量：服务器重启后所有 App 不会在同一秒涌进来
             val wait = (BACKOFF_MIN_MS shl failures.coerceAtMost(5)).coerceAtMost(BACKOFF_MAX_MS)
@@ -213,22 +226,29 @@ class PushConnectionService : Service() {
     }
 
     /** 连一次：挂起到连接断开为止。返回连上过没有。catchUp = 连上后补看一次未读 */
-    private suspend fun connect(session: StoredSession, catchUp: Boolean): Boolean =
+    private suspend fun connect(session: StoredSession, catchUp: Boolean, showCatchUpBanner: Boolean): Boolean =
         suspendCancellableCoroutine { cont ->
             val opened = AtomicBoolean(false)
-            val reqBuilder = Request.Builder()
-                .url(session.baseUrl.trimEnd('/') + "/api/push/stream")
-                .header("Authorization", "Bearer ${session.accessToken}")
-            lastEventId?.let { reqBuilder.header("Last-Event-ID", it) }
-            val request = reqBuilder.build()
+            val req = runCatching {
+                val reqBuilder = Request.Builder()
+                    .url(session.baseUrl.trimEnd('/') + "/api/push/stream")
+                    .header("Authorization", "Bearer ${session.accessToken}")
+                lastEventId?.let { reqBuilder.header("Last-Event-ID", it) }
+                reqBuilder.build()
+            }.getOrElse {
+                cont.resume(false)
+                return@suspendCancellableCoroutine
+            }
             val listener = object : EventSourceListener() {
                 override fun onOpen(eventSource: EventSource, response: Response) {
+                    if (eventSource !== current.get()) return
                     opened.set(true)
                     AppLog.d("push", "connected")
-                    if (catchUp) scope.launch { catchUp() }
+                    if (catchUp) scope.launch { catchUp(showCatchUpBanner) }
                 }
 
                 override fun onEvent(eventSource: EventSource, id: String?, type: String?, data: String) {
+                    if (eventSource !== current.get()) return
                     // 心跳是注释行，OkHttp 读到就丢了，不会走到这里
                     id?.takeIf { it.isNotBlank() }?.let { lastEventId = it }
                     if (type != "notice") return
@@ -249,7 +269,7 @@ class PushConnectionService : Service() {
                     if (cont.isActive) cont.resume(opened.get())
                 }
             }
-            val source = EventSources.createFactory(http).newEventSource(request, listener)
+            val source = EventSources.createFactory(http).newEventSource(req, listener)
             current.set(source)
             cont.invokeOnCancellation { source.cancel() }
         }
@@ -269,9 +289,10 @@ class PushConnectionService : Service() {
      * 断线重连之后补一次：连接断开到察觉之间（最长一分多钟）来的通知是收不到的，
      * 这时有未读消息就提示一下。哪几条是断线期间来的分不清，按未读总数提示，点开进最近有未读的那个会话
      */
-    private suspend fun catchUp() {
+    private suspend fun catchUp(showBanner: Boolean) {
         // 断线这段时间里账单 / 报销单可能有变动，那些信号没收到：让界面整体重新拉一次
         PushEvents.notices.tryEmit(PushNotice(title = "", content = "", type = PushNotice.TYPE_RECORDS))
+        if (!showBanner) return
         try {
             val session = tokenStore.read() ?: return
             api.baseUrl = session.baseUrl

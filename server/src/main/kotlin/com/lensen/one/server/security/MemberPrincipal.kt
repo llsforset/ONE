@@ -15,6 +15,7 @@ data class MemberPrincipal(
      * 对管理员不起作用：管理员两种视图都有（见 [SecurityUtils.hasBillView]）
      */
     val simpleView: Boolean = true,
+    val tokenVersion: Int = 0,
 )
 
 object SecurityUtils {

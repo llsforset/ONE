@@ -26,11 +26,30 @@ class LoginRateLimiter {
     private val ipSlots = ConcurrentHashMap<String, Slot>()
     private val userSlots = ConcurrentHashMap<String, Slot>()
     private val uploadSlots = ConcurrentHashMap<String, Slot>()
+    private val actionSlots = ConcurrentHashMap<String, Slot>()
 
     private val usernameBandwidth: Bandwidth =
         Bandwidth.builder().capacity(5).refillGreedy(5, Duration.ofMinutes(1)).build()
 
     private val ipBandwidth: Bandwidth =
+        Bandwidth.builder().capacity(30).refillGreedy(30, Duration.ofMinutes(1)).build()
+
+    private val refreshIpBandwidth: Bandwidth =
+        Bandwidth.builder().capacity(60).refillGreedy(60, Duration.ofMinutes(1)).build()
+
+    private val downloadIpBandwidth: Bandwidth =
+        Bandwidth.builder().capacity(10).refillGreedy(10, Duration.ofMinutes(5)).build()
+
+    private val passwordBandwidth: Bandwidth =
+        Bandwidth.builder().capacity(5).refillGreedy(5, Duration.ofMinutes(5)).build()
+
+    private val chatConvBandwidth: Bandwidth =
+        Bandwidth.builder().capacity(20).refillGreedy(20, Duration.ofMinutes(1)).build()
+
+    private val writeBandwidth: Bandwidth =
+        Bandwidth.builder().capacity(120).refillGreedy(120, Duration.ofMinutes(1)).build()
+
+    private val streamBandwidth: Bandwidth =
         Bandwidth.builder().capacity(30).refillGreedy(30, Duration.ofMinutes(1)).build()
 
     private val uploadBandwidth: Bandwidth =
@@ -39,12 +58,40 @@ class LoginRateLimiter {
     fun checkLoginAllowed(username: String, clientIp: String) {
         // 先检查 IP 再检查用户名：被封 IP 无法通过随机用户名污染用户桶或误伤受害账号
         consume(ipSlots, "ip:$clientIp", ipBandwidth)
-        val normalized = username.trim().lowercase()
+        val normalized = username.trim().lowercase().take(128)
         consume(userSlots, "u:$normalized", usernameBandwidth)
     }
 
     fun checkRegisterAllowed(clientIp: String) {
         consume(ipSlots, "reg-ip:$clientIp", ipBandwidth)
+    }
+
+    fun checkRefreshAllowed(clientIp: String) {
+        consume(ipSlots, "ref-ip:$clientIp", refreshIpBandwidth)
+    }
+
+    fun checkLogoutAllowed(clientIp: String) {
+        consume(ipSlots, "out-ip:$clientIp", refreshIpBandwidth)
+    }
+
+    fun checkDownloadAllowed(clientIp: String) {
+        consume(ipSlots, "dl-ip:$clientIp", downloadIpBandwidth)
+    }
+
+    fun checkPasswordChangeAllowed(memberId: Long) {
+        consume(actionSlots, "pw:$memberId", passwordBandwidth)
+    }
+
+    fun checkChatConversationAllowed(memberId: Long) {
+        consume(actionSlots, "conv:$memberId", chatConvBandwidth)
+    }
+
+    fun checkWriteAllowed(memberId: Long) {
+        consume(actionSlots, "wr:$memberId", writeBandwidth)
+    }
+
+    fun checkStreamAllowed(memberId: Long) {
+        consume(actionSlots, "sse:$memberId", streamBandwidth)
     }
 
     fun checkUploadAllowed(memberId: Long) {
@@ -83,6 +130,6 @@ class LoginRateLimiter {
 
     private companion object {
         const val MAX_SLOTS = 10_000
-        val IDLE_MS: Long = Duration.ofMinutes(2).toMillis()
+        val IDLE_MS: Long = Duration.ofMinutes(6).toMillis()
     }
 }

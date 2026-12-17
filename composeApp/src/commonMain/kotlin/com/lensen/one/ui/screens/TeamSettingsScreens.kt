@@ -45,6 +45,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -759,8 +760,9 @@ fun RetentionScreen(
         }
     }
 
-    // 会删记录的开关（只删超期已完结记录），改之前确认，并说明会影响几笔
-    retentionTarget?.let { months ->
+    // 会删记录的开关（只删超期已完结记录），锁屏期间不挂载，避免异步返回的弹窗叠在锁屏 Dialog 之上
+    val isLocked by com.lensen.one.ui.LockEvents.locked.collectAsState()
+    if (!isLocked) retentionTarget?.let { months ->
         val current = retention?.months ?: months
         val shrinking = current > months
         AlertDialog(

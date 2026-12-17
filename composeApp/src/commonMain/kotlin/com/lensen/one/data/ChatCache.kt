@@ -23,6 +23,8 @@ class ChatCache(
     private val store: LocalCache,
     // 删掉的记录默认大家共用一份、按账号分开记；假界面另给一份（见 OneRepository）
     private val deleted: LocalCache = LocalCache("one_chat_deleted"),
+    /** 命名空间前缀（区分不同服务器上的同 numeric memberId） */
+    private val namespace: () -> String = { "default" },
 ) {
 
     private val json = Json { ignoreUnknownKeys = true }
@@ -103,9 +105,11 @@ class ChatCache(
         deleted.write(clearedKey(memberId), json.encodeToString(longMap, map))
     }
 
-    private fun hiddenKey(memberId: Long, conversationId: Long) = "$memberId:hidden.$conversationId"
+    private fun scoped(memberId: Long, suffix: String) = "${namespace()}:$memberId:$suffix"
 
-    private fun clearedKey(memberId: Long) = "$memberId:cleared"
+    private fun hiddenKey(memberId: Long, conversationId: Long) = scoped(memberId, "hidden.$conversationId")
+
+    private fun clearedKey(memberId: Long) = scoped(memberId, "cleared")
 
     private fun List<MessageView>.withoutHidden(memberId: Long, conversationId: Long): List<MessageView> {
         val gone = hidden(memberId, conversationId)
@@ -114,7 +118,7 @@ class ChatCache(
     }
 
     private fun <T> decode(memberId: Long, name: String, serializer: KSerializer<T>): List<T> {
-        val raw = store.read("$memberId:$name") ?: return emptyList()
+        val raw = store.read(scoped(memberId, name)) ?: return emptyList()
         return try {
             val cached = json.decodeFromString(CachedList.serializer(serializer), raw)
             if (Clock.System.now().toEpochMilliseconds() - cached.savedAt > MAX_AGE_MILLIS) emptyList() else cached.items
@@ -125,7 +129,7 @@ class ChatCache(
 
     private fun <T> encode(memberId: Long, name: String, serializer: KSerializer<T>, list: List<T>) {
         val cached = CachedList(Clock.System.now().toEpochMilliseconds(), list)
-        store.write("$memberId:$name", json.encodeToString(CachedList.serializer(serializer), cached))
+        store.write(scoped(memberId, name), json.encodeToString(CachedList.serializer(serializer), cached))
     }
 
     private companion object {

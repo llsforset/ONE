@@ -13,6 +13,7 @@ import com.lensen.one.server.mapper.FeedbackSeenMapper
 import com.lensen.one.server.mapper.MemberMapper
 import com.lensen.one.server.push.pushAfterCommit
 import com.lensen.one.server.push.PushService
+import com.lensen.one.server.security.LoginRateLimiter
 import com.lensen.one.server.security.SecurityUtils
 import org.springframework.dao.DuplicateKeyException
 import org.springframework.stereotype.Service
@@ -39,13 +40,15 @@ class FeedbackService(
     private val feedbackSeenMapper: FeedbackSeenMapper,
     private val memberMapper: MemberMapper,
     private val pushService: PushService,
+    private val rateLimiter: LoginRateLimiter,
 ) {
     /** 提交一条。刚提过一模一样的一条（一分钟内）不算，连点两下不会出两条 */
     @Transactional
     fun submit(raw: String): FeedbackView {
+        val me = SecurityUtils.memberId()
+        rateLimiter.checkWriteAllowed(me)
         val content = FeedbackText.normalize(raw)
             ?: throw ApiException(ErrorCode.BAD_REQUEST, "请填写反馈内容")
-        val me = SecurityUtils.memberId()
         val now = LocalDateTime.now()
         val latest = feedbackMapper.selectOne(
             QueryWrapper<Feedback>().eq("member_id", me).orderByDesc("created_at").orderByDesc("id").last("LIMIT 1")
@@ -60,8 +63,9 @@ class FeedbackService(
         }
         feedbackMapper.insert(row)
         val admin = SecurityUtils.isAdmin()
+        val tenantId = SecurityUtils.principal().tenantId
         // 本团队管理员的 App 马上重新数「没看过的反馈」（unreadCount 已排除自己提的，不往前推 seenId 以免误清他人未读红点）
-        pushAfterCommit { pushService.feedbackAdded(SecurityUtils.principal().tenantId, listOf(me)) }
+        pushAfterCommit { pushService.feedbackAdded(tenantId, listOf(me)) }
         return view(row, memberMapper.selectById(me), showRealName = admin)
     }
 

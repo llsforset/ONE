@@ -472,10 +472,10 @@ private class TransferForm(record: RecordView) {
     private val occur = record.occurAt ?: DateUtil.nowDateTimeString()
     var channelId by mutableStateOf(record.channelId)
     var amount by mutableStateOf(formatMoney(record.amount))
-    var occurDate by mutableStateOf(LocalDate.parse(occur.take(10)))
+    var occurDate by mutableStateOf(DateUtil.dateOf(occur) ?: DateUtil.today())
 
     /** 账目只到日期：时刻不让人改，保存时原样带着 */
-    val occurTime = occur.substring(11)
+    val occurTime = DateUtil.hmsOf(occur)
     /** 关联人：文本框里的名字 + 选中的账号（null = 没选账号，按手写姓名算）。从账单当前值开始 */
     var personText by mutableStateOf(record.personName.takeUnless { it == "-" } ?: "")
     var personMemberId by mutableStateOf(record.personMemberId)
@@ -764,15 +764,15 @@ private fun TransferEditForm(
 
 /** 还款日条目的修改表单状态：从账单当前值初始化 */
 private class RepayForm(record: RecordView) {
-    var repayDate by mutableStateOf(record.repayAt?.let { LocalDate.parse(it.take(10)) })
+    var repayDate by mutableStateOf(record.repayAt?.let { DateUtil.dateOf(it) })
     // 还款提醒：没单独设过 = 关（只到还款时间提醒一次）；打开后默认跟随还款时间（这时和关着一样只提醒一次），改过时间才另外多提醒一次
     var remindOn by mutableStateOf(record.repayRemindAt != null)
-    var remindCustomized by mutableStateOf(false)
+    var remindCustomized by mutableStateOf(record.repayRemindAt != null)
     var remindDate by mutableStateOf(
-        record.repayRemindAt?.let { LocalDate.parse(it.take(10)) } ?: repayDate ?: DateUtil.today(),
+        record.repayRemindAt?.let { DateUtil.dateOf(it) } ?: repayDate ?: DateUtil.today(),
     )
-    var remindHour by mutableIntStateOf(record.repayRemindAt?.substring(11, 13)?.toInt() ?: 12)
-    var remindMinute by mutableIntStateOf(record.repayRemindAt?.substring(14, 16)?.toInt() ?: 0)
+    var remindHour by mutableIntStateOf(DateUtil.hourOf(record.repayRemindAt) ?: 12)
+    var remindMinute by mutableIntStateOf(DateUtil.minuteOf(record.repayRemindAt) ?: 0)
     /** 还款状态属于还款日条目 */
     var repaid by mutableStateOf(record.repayment == "REPAID")
 

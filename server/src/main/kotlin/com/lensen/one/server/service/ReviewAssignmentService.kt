@@ -9,6 +9,7 @@ import com.lensen.one.server.entity.ReviewAssignment
 import com.lensen.one.server.mapper.MemberMapper
 import com.lensen.one.server.mapper.ReviewAssignmentMapper
 import com.lensen.one.server.security.SecurityUtils
+import org.springframework.dao.DuplicateKeyException
 import org.springframework.stereotype.Service
 import org.springframework.transaction.annotation.Transactional
 
@@ -68,10 +69,17 @@ class ReviewAssignmentService(
         if (memberId == adminId) throw ApiException(ErrorCode.BAD_REQUEST, "不能把自己指派给自己审核")
 
         if (existing == null) {
-            reviewAssignmentMapper.insert(ReviewAssignment().apply {
-                this.memberId = memberId
-                this.adminId = adminId
-            })
+            try {
+                reviewAssignmentMapper.insert(ReviewAssignment().apply {
+                    this.memberId = memberId
+                    this.adminId = adminId
+                })
+            } catch (_: DuplicateKeyException) {
+                reviewAssignmentMapper.selectOne(QueryWrapper<ReviewAssignment>().eq("member_id", memberId))?.let { row ->
+                    row.adminId = adminId
+                    reviewAssignmentMapper.updateById(row)
+                }
+            }
         } else {
             existing.adminId = adminId
             reviewAssignmentMapper.updateById(existing)

@@ -20,6 +20,7 @@ import com.lensen.one.server.mapper.TenantMapper
 import com.lensen.one.server.push.PushRouter
 import com.lensen.one.server.push.pushAfterCommit
 import com.lensen.one.server.security.SecurityUtils
+import org.springframework.dao.DuplicateKeyException
 import org.springframework.security.crypto.password.PasswordEncoder
 import org.springframework.stereotype.Service
 import org.springframework.transaction.annotation.Transactional
@@ -50,6 +51,7 @@ class MemberService(
      */
     @Transactional
     fun createUser(req: CreateUserBody): MemberBrief {
+        AuthService.assertPasswordByteLimit(req.password)
         val username = req.username.trim()
         val exists = memberMapper.selectCount(
             QueryWrapper<Member>().eq("username", username)
@@ -66,7 +68,11 @@ class MemberService(
             pushAlias = authService.generatePushAlias()
             this.role = role
         }
-        memberMapper.insert(member)
+        try {
+            memberMapper.insert(member)
+        } catch (_: DuplicateKeyException) {
+            throw ApiException(ErrorCode.USERNAME_EXISTS)
+        }
         return MemberBrief(member.id!!, member.username, member.displayName, member.role.name, member.simpleView, member.realName, chatId = member.chatId)
     }
 
@@ -79,6 +85,9 @@ class MemberService(
             ?.takeIf { it.tenantId == tenantId }
             ?: throw ApiException(ErrorCode.NOT_FOUND, "成员不存在")
         val newRole = parseRole(roleRaw)
+        if (target.role == newRole) {
+            return MemberBrief(target.id!!, target.username, target.displayName, target.role.name, target.simpleView, target.realName, chatId = target.chatId)
+        }
         if (target.role == Role.ADMIN && newRole == Role.MEMBER) {
             val adminCount = memberMapper.selectCount(
                 QueryWrapper<Member>().eq("tenant_id", tenantId).eq("role", "ADMIN")
@@ -115,10 +124,12 @@ class MemberService(
         if (target.role == Role.ADMIN) {
             throw ApiException(ErrorCode.BAD_REQUEST, "管理员记账和报销两个视图都有，不用设置")
         }
-        target.simpleView = enabled
-        memberMapper.updateById(target)
+        memberMapper.update(
+            null,
+            UpdateWrapper<Member>().eq("id", memberId).set("simple_view", enabled),
+        )
         pushAfterCommit { pushRouter.memberChanged(tenantId, memberId) }
-        return MemberBrief(target.id!!, target.username, target.displayName, target.role.name, target.simpleView, target.realName, chatId = target.chatId)
+        return MemberBrief(target.id!!, target.username, target.displayName, target.role.name, enabled, target.realName, chatId = target.chatId)
     }
 
     /**

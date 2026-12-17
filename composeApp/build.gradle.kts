@@ -175,6 +175,10 @@ android {
         manifestPlaceholders["pushHonorAppId"] = pushHonorAppId ?: ""
         manifestPlaceholders["pushVivoAppId"] = pushVivo?.first ?: ""
         manifestPlaceholders["pushVivoAppKey"] = pushVivo?.second ?: ""
+        // 仅在确实配置了厂商推送参数时才导出 PushPopupActivity，避免未接入厂商通道时暴露第三方 Intent 入口
+        val hasVendorPush = listOf(pushHuaweiAppId, pushHonorAppId, pushXiaomi?.first, pushOppo?.first, pushVivo?.first)
+            .any { !it.isNullOrBlank() }
+        manifestPlaceholders["pushPopupExported"] = hasVendorPush.toString()
     }
 
     packaging {

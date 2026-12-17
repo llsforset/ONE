@@ -38,8 +38,9 @@ class MybatisPlusConfig {
             override fun getTenantIdColumn(): String = "tenant_id"
 
             override fun ignoreTable(tableName: String): Boolean {
-                if (tableName.lowercase() in IGNORED_TABLES) return true
-                return TenantContext.getOrNull() == null // 系统模式（定时任务）
+                val clean = tableName.trim('`').lowercase()
+                if (clean in IGNORED_TABLES) return true
+                return TenantContext.isSystemMode()
             }
         }))
         return interceptor

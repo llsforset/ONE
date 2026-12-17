@@ -41,7 +41,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -190,6 +189,7 @@ fun ChatListScreen(
     repo: OneRepository,
     member: MemberInfo,
     refreshTick: Int,
+    activeForeground: Boolean = true,
     setBusy: (Boolean) -> Unit,
     showMessage: (String) -> Unit,
     onSessionExpired: () -> Unit,
@@ -222,21 +222,23 @@ fun ChatListScreen(
         }
     }
 
-    LaunchedEffect(refreshTick) {
+    LaunchedEffect(refreshTick, activeForeground) {
+        if (!activeForeground) return@LaunchedEffect
         loadOr(onSessionExpired, showMessage, "chat-list") {
             repo.conversations(member.id).also { conversations = it }
         }
         loaded = true
-        // 轮询：静默刷新，失败不提示，会话过期才回登录页
+        // 轮询：仅在前台、未锁屏且未被覆盖页遮挡时静默刷新
         while (true) {
             delay(6_000)
             refreshQuietly()
         }
     }
 
-    // 长连接推来通知：马上刷新，不用等下一次轮询
-    LaunchedEffect(member.id) {
-        PushEvents.notices.collect { refreshQuietly() }
+    // 长连接推来非同步通知（消息/提醒）：仅在前台未锁屏时马上刷新
+    LaunchedEffect(member.id, activeForeground) {
+        if (!activeForeground) return@LaunchedEffect
+        PushEvents.notices.filter { !it.isRecordsSync }.collect { refreshQuietly() }
     }
 
     fun createConversation() {
@@ -626,7 +628,8 @@ fun ChatDetailScreen(
 
     suspend fun pollQuietly() {
         try {
-            poll(full = false)
+            // 假界面数据在内存中且 pokeLure() 会换新 id 移到末尾，用 full=true 直接覆盖避免增量合并出现重复「一会儿有空不」
+            poll(full = com.lensen.one.data.DecoyBackend.active)
         } catch (e: CancellationException) {
             throw e
         } catch (_: SessionExpiredException) {
@@ -646,13 +649,16 @@ fun ChatDetailScreen(
         }
     }
 
-    // 告诉长连接服务「这个会话正开着」：它收到这个会话的通知时不弹系统通知，改由这里马上拉新消息
-    val isActiveForeground by rememberUpdatedState(activeForeground)
-    LaunchedEffect(conversation.id) {
+    // 告诉长连接服务「这个会话正开着且在前台未锁屏」：锁屏或退后台时立即清空，避免在锁屏界面误吞/清除通知
+    LaunchedEffect(conversation.id, activeForeground) {
+        if (!activeForeground) {
+            PushEvents.visibleConversation.compareAndSet(conversation.id, null)
+            return@LaunchedEffect
+        }
         PushEvents.visibleConversation.value = conversation.id
         try {
             PushEvents.notices.collect { notice ->
-                if (notice.conversationId?.toLongOrNull() == conversation.id && isActiveForeground) pollQuietly()
+                if (notice.conversationId?.toLongOrNull() == conversation.id) pollQuietly()
             }
         } finally {
             // 只清掉自己设的那个：中间可能已经被别的会话页面换掉了
@@ -920,7 +926,9 @@ fun ChatDetailScreen(
             safeCall(setBusy, showMessage, onSessionExpired) {
                 val bytes = repo.fetchMessageImage(msg.id)
                 // 存相册要读写系统媒体库，放到后台线程
-                val problem = withContext(Dispatchers.Default) { MediaSaver.saveImage(bytes, "ONE_chat_${msg.id}_${fileStamp()}.jpg") }
+                val problem = withContext(Dispatchers.Default) {
+                    MediaSaver.saveImage(bytes, "ONE_chat_${msg.id}_${fileStamp()}.${imageExtOf(bytes)}")
+                }
                 showMessage(problem ?: "已保存到相册")
             }
         }
@@ -967,6 +975,20 @@ fun ChatDetailScreen(
             recorder.onMax = null
             recorder.cancel()
             player.stop()
+        }
+    }
+    // 锁屏或退到后台时立即停止正在进行的录音与语音播放
+    LaunchedEffect(activeForeground) {
+        if (!activeForeground) {
+            if (recording) {
+                recording = false
+                slideCancel = false
+                recorder.cancel()
+            }
+            if (playingId != 0L) {
+                player.stop()
+                playingId = 0L
+            }
         }
     }
     LaunchedEffect(fieldInteraction) {
@@ -1474,7 +1496,18 @@ private fun ChatImageViewer(
             AppLog.d("chat", "image-bytes-fail ${e::class.simpleName}")
         }
     }
-    bitmap?.let { FullScreenImage(it, bytes, "ONE_chat_${photo.id}_${fileStamp()}.jpg", onDismiss) }
+    bitmap?.let { FullScreenImage(it, bytes, "ONE_chat_${photo.id}_${fileStamp()}.${imageExtOf(bytes)}", onDismiss) }
+}
+
+private fun imageExtOf(bytes: ByteArray?): String {
+    if (bytes == null || bytes.size < 12) return "jpg"
+    return when {
+        bytes[0] == 0x89.toByte() && bytes[1] == 0x50.toByte() && bytes[2] == 0x4E.toByte() && bytes[3] == 0x47.toByte() -> "png"
+        bytes[0] == 0x52.toByte() && bytes[1] == 0x49.toByte() && bytes[2] == 0x46.toByte() && bytes[3] == 0x46.toByte() &&
+            bytes[8] == 0x57.toByte() && bytes[9] == 0x45.toByte() && bytes[10] == 0x42.toByte() && bytes[11] == 0x50.toByte() -> "webp"
+        bytes[0] == 0x47.toByte() && bytes[1] == 0x49.toByte() && bytes[2] == 0x46.toByte() -> "gif"
+        else -> "jpg"
+    }
 }
 
 /**
@@ -1866,7 +1899,11 @@ private fun ChatImage(
         if (local || bitmap != null || failed) return@LaunchedEffect
         try {
             val bytes = repo.fetchMessageImage(message.id)
-            images[message.id] = decodeImageScaled(bytes, 1080) ?: throw IllegalStateException("decode failed")
+            val decoded = decodeImageScaled(bytes, 1080) ?: throw IllegalStateException("decode failed")
+            if (images.size >= 40) {
+                images.keys.firstOrNull { it != message.id }?.let { images.remove(it) }
+            }
+            images[message.id] = decoded
         } catch (e: CancellationException) {
             throw e
         } catch (_: SessionExpiredException) {

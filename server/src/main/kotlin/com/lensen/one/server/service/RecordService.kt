@@ -30,7 +30,9 @@ import com.lensen.one.server.mapper.RecordMapper
 import com.lensen.one.server.mapper.ReviewAssignmentMapper
 import com.lensen.one.server.push.PushService
 import com.lensen.one.server.push.pushAfterCommit
+import com.lensen.one.server.security.LoginRateLimiter
 import com.lensen.one.server.security.SecurityUtils
+import com.lensen.one.server.security.TenantContext
 import org.springframework.dao.DuplicateKeyException
 import org.springframework.stereotype.Service
 import org.springframework.transaction.annotation.Transactional
@@ -50,6 +52,7 @@ class RecordService(
     private val fileStorageService: FileStorageService,
     private val payeeService: PayeeService,
     private val pushService: PushService,
+    private val rateLimiter: LoginRateLimiter,
 ) {
     /**
      * 记一条：
@@ -60,6 +63,7 @@ class RecordService(
     @Transactional
     fun create(req: RecordRequest): RecordView {
         val tenantId = SecurityUtils.principal().tenantId
+        rateLimiter.checkWriteAllowed(SecurityUtils.memberId())
         val relatedMemberId = req.relatedMemberId
         val personName = req.personName?.trim().orEmpty()
         val type = parseType(req.type)
@@ -68,11 +72,11 @@ class RecordService(
         val given = req.amount ?: throw ApiException(ErrorCode.BAD_REQUEST, "请填写金额")
         if (given.signum() <= 0) throw ApiException(ErrorCode.BAD_REQUEST, "金额必须大于 0")
 
-        val materials = RecordMaterials.normalize(req.imagePaths).orEmpty()
-        if (materials.size > RecordMaterials.MAX) {
+        val rawMaterials = RecordMaterials.normalize(req.imagePaths).orEmpty()
+        if (rawMaterials.size > RecordMaterials.MAX) {
             throw ApiException(ErrorCode.BAD_REQUEST, "材料最多 ${RecordMaterials.MAX} 张")
         }
-        materials.forEach { path ->
+        val materials = rawMaterials.map { path ->
             fileStorageService.requireUploadedFile(path, tenantId, MediaKind.IMAGE, "图片不存在，请重新上传")
         }
 
@@ -129,7 +133,10 @@ class RecordService(
 
         record.tenantId = tenantId
         recordMapper.insert(record)
-        record.payee?.let { payeeService.touch(it) }
+        // 仅已审核通过的账单写入公共收款方名单，避免未审核 PENDING 账单污染共享列表
+        if (record.status == RecordStatus.APPROVED) {
+            record.payee?.let { payeeService.touch(it) }
+        }
 
         if (record.status == RecordStatus.PENDING) notifyReviewers(record)
         syncChanged(record)
@@ -198,6 +205,7 @@ class RecordService(
         if (updated != 1) throw ApiException(ErrorCode.BAD_REQUEST, "该账单不在待审批状态")
 
         val fresh = recordMapper.selectById(id) ?: record
+        fresh.payee?.let { payeeService.touch(it) }
         syncChanged(fresh)
         return toView(fresh, now)
     }
@@ -270,75 +278,105 @@ class RecordService(
         }
 
         val oldMaterials = record.materials()
-        val newMaterials = RecordMaterials.normalize(req.imagePaths) ?: oldMaterials
-        if (newMaterials.size > RecordMaterials.MAX) {
+        val rawNewMaterials = RecordMaterials.normalize(req.imagePaths) ?: oldMaterials
+        if (rawNewMaterials.size > RecordMaterials.MAX) {
             throw ApiException(ErrorCode.BAD_REQUEST, "材料最多 ${RecordMaterials.MAX} 张")
         }
-        newMaterials.filter { it !in oldMaterials }.forEach { path ->
-            fileStorageService.requireUploadedFile(path, tenantId, MediaKind.IMAGE, "材料不存在，请重新上传")
+        val newMaterials = rawNewMaterials.map { path ->
+            if (path in oldMaterials) path
+            else fileStorageService.requireUploadedFile(path, tenantId, MediaKind.IMAGE, "材料不存在，请重新上传")
         }
 
+        val oldPersonId = record.personId
         val personMembers = changePerson(record, req)
 
-        req.channelId?.let { record.channelId = requireChannel(it).id }
-        req.amount?.let { record.amount = it }
-        var remindAtCleared = false
+        // 仅按本次变更的列执行 UpdateWrapper，避免整行 updateById 覆盖并发结算/还款修改或定时任务 reminded* 标记
+        val wrap = UpdateWrapper<Record>().eq("id", record.id).eq("status", RecordStatus.APPROVED.name)
+        var dirty = false
+        if (record.personId != oldPersonId) {
+            wrap.set("person_id", record.personId)
+            dirty = true
+        }
+        req.channelId?.let {
+            val resolved = requireChannel(it).id
+            if (resolved != record.channelId) {
+                wrap.set("channel_id", resolved)
+                dirty = true
+            }
+        }
+        req.amount?.let {
+            if (it.compareTo(record.amount) != 0) {
+                wrap.set("amount", it)
+                dirty = true
+            }
+        }
         if (occurAt != oldOccur) {
             val customized = record.remindAt != null && record.remindAt != oldOccur
             val remindAt = if (customized) record.remindAt else occurAt.takeIf { it.isAfter(now) }
             if (remindAt != record.remindAt) {
-                if (remindAt == null) remindAtCleared = true
-                record.remindAt = remindAt
-                record.reminded = false
+                wrap.set("remind_at", remindAt).set("reminded", false)
             }
-            record.remindedAtOccur = !occurAt.isAfter(now)
-            record.occurAt = occurAt
+            wrap.set("reminded_at_occur", !occurAt.isAfter(now)).set("occur_at", occurAt)
+            dirty = true
         }
         val oldRepayAt = record.repayAt
         val oldCustomRemind = record.repayRemindAt
-        var repayRemindCleared = false
-        if (req.clearRepayRemind && record.repayRemindAt != null) {
-            record.repayRemindAt = null
-            repayRemindCleared = true
+        val repayRemindCleared = req.clearRepayRemind && oldCustomRemind != null
+        val nextCustomRemind = when {
+            repayRemindCleared -> null
+            req.repayRemindAt != null -> req.repayRemindAt
+            else -> oldCustomRemind
         }
-        req.repayRemindAt?.let { record.repayRemindAt = it }
-        record.repayAt = repayAt
-        if (repayAt != oldRepayAt) record.remindedRepay = !repayAt.isAfter(now)
-        val customRemindAt = record.repayRemindAt
-        when {
-            repayRemindCleared -> record.remindedRepayCustom = true
-            customRemindAt != null && customRemindAt != oldCustomRemind ->
-                record.remindedRepayCustom = !customRemindAt.isAfter(now)
+        if (repayAt != oldRepayAt) {
+            wrap.set("repay_at", repayAt).set("reminded_repay", !repayAt.isAfter(now))
+            dirty = true
         }
-        settlement?.let { record.settlement = it }
-        repayment?.let { record.repayment = it }
+        if (repayRemindCleared) {
+            wrap.set("repay_remind_at", null).set("reminded_repay_custom", true)
+            dirty = true
+        } else if (nextCustomRemind != null && nextCustomRemind != oldCustomRemind) {
+            wrap.set("repay_remind_at", nextCustomRemind).set("reminded_repay_custom", !nextCustomRemind.isAfter(now))
+            dirty = true
+        }
+        settlement?.takeIf { it != record.settlement }?.let {
+            wrap.set("settlement", it.name)
+            dirty = true
+        }
+        repayment?.takeIf { it != record.repayment }?.let {
+            wrap.set("repayment", it.name)
+            dirty = true
+        }
 
         val materialsChanged = newMaterials != oldMaterials
         if (materialsChanged) {
             record.setMaterials(newMaterials)
             record.imageMime = record.imagePath?.let { fileStorageService.mimeOf(it) }
+            wrap.set("image_path", record.imagePath)
+                .set("image_mime", record.imageMime)
+                .set("image_paths", record.imagePaths)
+            dirty = true
         }
-        val payeeCleared = req.payee != null && payeeService.normalize(req.payee) == null
-        if (req.payee != null) record.payee = payeeService.normalize(req.payee)
-        recordMapper.updateById(record)
-        record.payee?.takeIf { req.payee != null }?.let { payeeService.touch(it) }
-        if (materialsChanged || repayRemindCleared || payeeCleared || remindAtCleared) {
-            val wrap = UpdateWrapper<Record>().eq("id", record.id)
-            if (materialsChanged) {
-                wrap.set("image_path", record.imagePath).set("image_mime", record.imageMime).set("image_paths", record.imagePaths)
-            }
-            if (repayRemindCleared) wrap.set("repay_remind_at", null)
-            if (payeeCleared) wrap.set("payee", null)
-            if (remindAtCleared) wrap.set("remind_at", null)
+        val nextPayee = if (req.payee != null) payeeService.normalize(req.payee) else record.payee
+        if (req.payee != null && nextPayee != record.payee) {
+            wrap.set("payee", nextPayee)
+            dirty = true
+        }
+        if (dirty) {
             recordMapper.update(null, wrap)
+        }
+        if (req.payee != null && nextPayee != null) {
+            payeeService.touch(nextPayee)
         }
         // 等事务真正提交后，再删除不再被任何记录引用的物理文件
         val removedFiles = oldMaterials.filter { it !in newMaterials }
         if (removedFiles.isNotEmpty()) {
             pushAfterCommit { deleteUnreferencedFiles(removedFiles) }
         }
-        syncChanged(record, personMembers)
-        return toView(record, now, withPersonCount = true)
+        val fresh = if (dirty) (recordMapper.selectById(id) ?: record) else record
+        if (dirty || personMembers.isNotEmpty()) {
+            syncChanged(fresh, personMembers)
+        }
+        return toView(fresh, now, withPersonCount = true)
     }
 
     /** 待审核列表（仅管理员）：悬空指派给非在任管理员的视为未指派 */
@@ -349,7 +387,7 @@ class RecordService(
             .filter { it.adminId in activeAdminIds }
             .associate { it.memberId to it.adminId }
         val pending = recordMapper.selectList(
-            QueryWrapper<Record>().eq("status", RecordStatus.PENDING.name).orderByDesc("created_at")
+            QueryWrapper<Record>().eq("status", RecordStatus.PENDING.name).orderByDesc("created_at").last("LIMIT $LIST_LIMIT")
         )
         return toViews(pending.filter { canReview(it.memberId, assignments) }, now())
     }
@@ -364,6 +402,7 @@ class RecordService(
                     .and { w -> w.eq("status", RecordStatus.APPROVED.name).or().eq("status", RecordStatus.REJECTED.name) }
                     .orderByDesc("approved_at")
                     .orderByDesc("created_at")
+                    .last("LIMIT $LIST_LIMIT")
             ).filterNot { it.addedDirectly() },
             now(),
         )
@@ -377,6 +416,7 @@ class RecordService(
                     .typesVisibleToMe()
                     .eq("member_id", SecurityUtils.memberId())
                     .orderByDesc("created_at")
+                    .last("LIMIT $LIST_LIMIT")
             ),
             now(),
         )
@@ -408,7 +448,8 @@ class RecordService(
                     } else {
                         w.ge("occur_at", start).lt("occur_at", end)
                     }
-                },
+                }
+                .last("LIMIT $MONTH_LIMIT"),
         )
         val expenses = recordMapper.selectList(
             QueryWrapper<Record>()
@@ -417,6 +458,7 @@ class RecordService(
                 .ownExpensesOnly()
                 .ge("occur_at", start)
                 .lt("occur_at", end)
+                .last("LIMIT $MONTH_LIMIT")
         )
         return toViews((bills + expenses).sortedWith(compareBy({ it.occurAt }, { it.id })), now())
     }
@@ -429,7 +471,8 @@ class RecordService(
                 .eq("type", RecordType.BILL.name)
                 .eq("status", RecordStatus.APPROVED.name)
                 .gt("occur_at", now)
-                .ownBillsOnly(),
+                .ownBillsOnly()
+                .last("LIMIT $LIST_LIMIT"),
         )
         return toViews(bills.sortedWith(compareBy({ it.occurAt }, { it.id })), now())
     }
@@ -444,6 +487,7 @@ class RecordService(
                     .eq("status", RecordStatus.APPROVED.name)
                     .ownBillsOnly()
                     .orderByDesc("occur_at")
+                    .last("LIMIT $LIST_LIMIT")
             ),
             now(),
         )
@@ -458,6 +502,7 @@ class RecordService(
                     .eq("status", RecordStatus.APPROVED.name)
                     .ownExpensesOnly()
                     .orderByDesc("occur_at")
+                    .last("LIMIT $LIST_LIMIT")
             ),
             now(),
         )
@@ -474,7 +519,9 @@ class RecordService(
         }
         if (SecurityUtils.isAdmin() &&
             (record.type == RecordType.BILL || record.type == RecordType.EXPENSE) &&
-            record.status == RecordStatus.PENDING && !canReview(record.memberId)
+            record.status == RecordStatus.PENDING &&
+            record.memberId != SecurityUtils.memberId() &&
+            !canReview(record.memberId)
         ) {
             throw ApiException(ErrorCode.NOT_FOUND)
         }
@@ -490,20 +537,35 @@ class RecordService(
     fun delete(id: Long) {
         val record = recordMapper.selectById(id) ?: throw ApiException(ErrorCode.NOT_FOUND)
         val isAdmin = SecurityUtils.isAdmin()
-        if (record.memberId != SecurityUtils.memberId() && !isAdmin) {
+        val me = SecurityUtils.memberId()
+        if (!isAdmin && !isOwnRecord(record)) {
+            throw ApiException(ErrorCode.NOT_FOUND)
+        }
+        if (record.type == RecordType.BILL) SecurityUtils.requireBillAccess()
+        if (!isAdmin && record.memberId != me) {
             throw ApiException(ErrorCode.FORBIDDEN)
         }
-        if (!isAdmin && record.status == RecordStatus.APPROVED) {
+        if (!isAdmin && record.status !in setOf(RecordStatus.PENDING, RecordStatus.REJECTED)) {
             throw ApiException(ErrorCode.FORBIDDEN, "已审核通过的记录仅管理员可删除")
         }
         if ((record.type == RecordType.BILL || record.type == RecordType.EXPENSE) &&
             record.status == RecordStatus.PENDING &&
-            isAdmin && record.memberId != SecurityUtils.memberId() && !canReview(record.memberId)
+            isAdmin && record.memberId != me && !canReview(record.memberId)
         ) {
             throw ApiException(ErrorCode.NOT_FOUND)
         }
-        if (record.type == RecordType.BILL) SecurityUtils.requireBillAccess()
-        recordMapper.deleteById(id)
+        if (isAdmin) {
+            recordMapper.deleteById(id)
+        } else {
+            // 原子条件删除：防止与管理员并发 approve() 产生 TOCTOU 竞态
+            val deleted = recordMapper.delete(
+                QueryWrapper<Record>()
+                    .eq("id", id)
+                    .eq("member_id", me)
+                    .`in`("status", listOf(RecordStatus.PENDING.name, RecordStatus.REJECTED.name)),
+            )
+            if (deleted != 1) throw ApiException(ErrorCode.FORBIDDEN, "已审核通过的记录仅管理员可删除")
+        }
         val files = record.materials()
         if (files.isNotEmpty()) {
             pushAfterCommit { deleteUnreferencedFiles(files) }
@@ -514,18 +576,21 @@ class RecordService(
     // ---------- 内部实现 ----------
 
     private fun deleteUnreferencedFiles(paths: List<String>) {
-        paths.distinct().forEach { path ->
-            val usedByRecord = (recordMapper.selectCount(
-                QueryWrapper<Record>()
-                    .eq("image_path", path)
-                    .or()
-                    .like("image_paths", path)
-            ) ?: 0L) > 0L
-            val usedByChat = (messageMapper.selectCount(
-                QueryWrapper<Message>().eq("image_path", path)
-            ) ?: 0L) > 0L
-            if (!usedByRecord && !usedByChat) {
-                fileStorageService.delete(path)
+        // 跨租户核对引用（保护历史无前缀存量文件不被误删）
+        TenantContext.runAsSystem {
+            paths.distinct().forEach { path ->
+                val usedByRecord = (recordMapper.selectCount(
+                    QueryWrapper<Record>()
+                        .eq("image_path", path)
+                        .or()
+                        .apply("FIND_IN_SET({0}, image_paths) > 0", path)
+                ) ?: 0L) > 0L
+                val usedByChat = (messageMapper.selectCount(
+                    QueryWrapper<Message>().eq("image_path", path)
+                ) ?: 0L) > 0L
+                if (!usedByRecord && !usedByChat) {
+                    fileStorageService.delete(path)
+                }
             }
         }
     }
@@ -573,7 +638,14 @@ class RecordService(
         }
         if (target.id == record.personId) return emptyList()
         record.personId?.let { old ->
-            recordMapper.update(null, UpdateWrapper<Record>().eq("person_id", old).set("person_id", target.id))
+            recordMapper.update(
+                null,
+                UpdateWrapper<Record>()
+                    .eq("person_id", old)
+                    .eq("type", RecordType.BILL.name)
+                    .eq("status", RecordStatus.APPROVED.name)
+                    .set("person_id", target.id),
+            )
         }
         record.personId = target.id
         return listOfNotNull(source?.memberId, target.memberId)
@@ -707,9 +779,17 @@ class RecordService(
                 throw ApiException(ErrorCode.BAD_REQUEST, "结算状态仅支持 SETTLED / UNSETTLED")
             }
         }
-        settlement?.let { record.settlement = it }
-        recordMapper.updateById(record)
-        syncChanged(record)
+        if (settlement != null && settlement != record.settlement) {
+            recordMapper.update(
+                null,
+                UpdateWrapper<Record>()
+                    .eq("id", record.id)
+                    .eq("status", RecordStatus.APPROVED.name)
+                    .set("settlement", settlement.name),
+            )
+            record.settlement = settlement
+            syncChanged(record)
+        }
         return toView(record, LocalDateTime.now())
     }
 
@@ -832,5 +912,7 @@ class RecordService(
 
     private companion object {
         val MAX_AMOUNT = BigDecimal("99999999.99")
+        const val LIST_LIMIT = 1000
+        const val MONTH_LIMIT = 500
     }
 }

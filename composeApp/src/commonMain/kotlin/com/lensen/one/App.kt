@@ -12,6 +12,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -79,6 +80,8 @@ import com.lensen.one.data.SavedAccount
 import com.lensen.one.data.SessionExpiredException
 import com.lensen.one.data.ReleaseNotes
 import com.lensen.one.data.TokenStore
+import com.lensen.one.data.cancelAllNotifications
+import com.lensen.one.data.setScreenSecure
 import com.lensen.one.ui.AppLock
 import com.lensen.one.ui.AppLockSettings
 import com.lensen.one.ui.BackHandler
@@ -172,6 +175,15 @@ fun App() {
         // 退到后台时盖在界面上的遮罩（多任务列表的缩略图不露出真实内容）
         val covered by LockEvents.covered.collectAsState()
         // 回到前台、离开得太久：锁上
+        LaunchedEffect(locked) {
+            LockEvents.locked.value = locked
+        }
+        // 密码输入页（锁屏 / 首次设锁 / 登录）临时开启 FLAG_SECURE 防截屏与录屏
+        var inAddAccount by remember { mutableStateOf(false) }
+        LaunchedEffect(locked, needSetup, member, decoy, inAddAccount) {
+            val needSecure = locked || member == null || (needSetup && !decoy) || inAddAccount
+            setScreenSecure(needSecure)
+        }
         LaunchedEffect(Unit) {
             LockEvents.relock.collect {
                 if (tokenStore.readLockPin() != null && hasAccount()) locked = true
@@ -181,9 +193,12 @@ fun App() {
         fun unlock(result: AppLock.Unlock) {
             val toDecoy = result == AppLock.Unlock.DECOY
             if (toDecoy != decoy) {
-                // 真 / 假界面来回切：先把界面收成转圈，等下面的启动流程换成另一套数据
+                // 真 / 假界面来回切：先把界面收成转圈，并清掉残留待发队列与通知栏（进假界面绝不残留真通知）
                 booting = true
+                clearChatOutbox()
                 if (toDecoy) {
+                    cancelAllNotifications()
+                    repo.clearCache()
                     AppLock.decoy = true
                 } else {
                     appScope.launch {
@@ -236,6 +251,7 @@ fun App() {
                 tokenStore.clearAll()
                 repo.clearCache()
                 clearChatOutbox()
+                cancelAllNotifications()
                 PushManager.onLoggedOut()
                 tokenStore.writeLockPin(null)
                 tokenStore.writeDecoyPin(null)
@@ -298,6 +314,8 @@ fun App() {
                             member = repo.me()
                             offline = false
                         } catch (_: SessionExpiredException) {
+                            repo.clearCache()
+                            clearChatOutbox()
                             member = null
                             offline = false
                             prefillUsername = username.ifEmpty { null }
@@ -436,6 +454,7 @@ fun App() {
                                 tokenStore.writeIgnoredUpdateVersion(code)
                                 updatePrompt = null
                             },
+                            onAddAccountChanged = { inAddAccount = it },
                         ) }
                         offline -> Column(
                             modifier = Modifier.fillMaxSize().padding(32.dp),
@@ -623,10 +642,13 @@ private fun MainScreen(
     updatePrompt: AppUpdateInfo?,
     onUpdateLater: () -> Unit,
     onUpdateIgnored: (versionCode: Int) -> Unit,
+    onAddAccountChanged: (Boolean) -> Unit = {},
 ) {
     // 这是记账工具：启动落在日历，消息是辅助
     var tab by remember { mutableStateOf(MainTab.CALENDAR) }
     var overlay by remember { mutableStateOf<Overlay?>(null) }
+    LaunchedEffect(overlay) { onAddAccountChanged(overlay == Overlay.Me(MePage.ADD_ACCOUNT)) }
+    DisposableEffect(Unit) { onDispose { onAddAccountChanged(false) } }
     // 从「我」的小页面回来时加一：「我」页卡片上的概要重新取
     var meTick by remember { mutableIntStateOf(0) }
     // 账目详情的进出场：每点开一次加一（同一条账关掉再点开，也重新放大出来一遍）；
@@ -748,17 +770,28 @@ private fun MainScreen(
 
     // 实时同步：别人记了一笔 / 改了一笔（或者自己在别的设备上改的），这里马上重新拉数据。
     // 连着来几个信号只刷一次；发信号的这个人自己的 App 也会收到，多刷一次没有坏处
-    LaunchedEffect(member.id) {
+    // 从后台/锁屏回到前台且未锁屏时补刷一次，防止锁屏期间被跳过的 sync 信号漏刷列表
+    var wasActiveForeground by remember { mutableStateOf(activeForeground) }
+    LaunchedEffect(activeForeground) {
+        if (activeForeground && !wasActiveForeground) {
+            refreshTick++
+            badgeTick++
+        }
+        wasActiveForeground = activeForeground
+    }
+
+    LaunchedEffect(member.id, activeForeground) {
+        if (!activeForeground) return@LaunchedEffect
         PushEvents.notices.filter { it.isRecordsSync }.collectLatest {
             delay(250)
             refreshTick++
         }
     }
 
-    // 「我是谁」在服务端变了（管理员给这个账号打开 / 关掉了账目视图）：马上重新取一次，界面按新的来，
-    // 不用重新登录。视图变了的话之前拉过的东西清掉重拉（比如账目视图刚被关掉，之前看到的账单不该还留在列表里）
+    // 「我是谁」在服务端变了（管理员给这个账号打开 / 关掉了账目视图）：仅在前台未锁屏时响应刷新
     val currentMember by rememberUpdatedState(member)
-    LaunchedEffect(member.id) {
+    LaunchedEffect(member.id, activeForeground) {
+        if (!activeForeground) return@LaunchedEffect
         PushEvents.notices.filter { it.isMeChanged }.collectLatest {
             val fresh = quiet { repo.me() } ?: return@collectLatest
             if (fresh.simpleView != currentMember.simpleView || fresh.role != currentMember.role) {
@@ -879,7 +912,7 @@ private fun MainScreen(
         },
         snackbarHost = { SnackbarHost(snackbar) },
     ) { padding ->
-        Box(Modifier.fillMaxSize().padding(padding)) {
+        Box(Modifier.fillMaxSize().padding(padding).consumeWindowInsets(padding)) {
             when (tab) {
                 // 聊天界面的文字按聊天自己的字体大小显示（没单独设过就是全局的）
                 MainTab.CHAT -> ChatFontScale(chatFontScale ?: fontScale) {
@@ -887,6 +920,7 @@ private fun MainScreen(
                         repo = repo,
                         member = member,
                         refreshTick = refreshTick,
+                        activeForeground = activeForeground && overlay == null,
                         setBusy = setBusy,
                         showMessage = { showMessage(it) },
                         onSessionExpired = onSessionExpired,
@@ -1063,6 +1097,7 @@ private fun MainScreen(
                         repo = repo,
                         me = member,
                         refreshTick = refreshTick,
+                        activeForeground = activeForeground,
                         // 页面里看到过的都算看过了：红点消掉
                         onSeen = { feedbackUnread = 0 },
                         onClose = closeMePage,
@@ -1188,8 +1223,7 @@ private fun MainScreen(
                             onUpdateLater()
                             scope.launch {
                                 safeCall(setBusy = setBusy, showMessage = { showMessage(it) }, onSessionExpired = onSessionExpired) {
-                                    val bytes = repo.downloadApk()
-                                    ApkInstaller.install(bytes, info.sha256)
+                                    ApkInstaller.downloadAndInstall(repo.apkDownloadUrl(), info.sha256)
                                     showMessage("下载完成，请在系统弹窗中确认安装")
                                 }
                             }

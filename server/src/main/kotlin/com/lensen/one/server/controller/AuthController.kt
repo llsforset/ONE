@@ -35,12 +35,12 @@ class AuthController(private val authService: AuthService) {
         ApiResponse.ok(authService.login(req, clientIp(request)))
 
     @PostMapping("/refresh")
-    fun refresh(@Valid @RequestBody req: RefreshRequest): ApiResponse<TokenResponse> =
-        ApiResponse.ok(authService.refresh(req))
+    fun refresh(@Valid @RequestBody req: RefreshRequest, request: HttpServletRequest): ApiResponse<TokenResponse> =
+        ApiResponse.ok(authService.refresh(req, clientIp(request)))
 
     @PostMapping("/logout")
-    fun logout(@RequestBody(required = false) body: Map<String, String>?): ApiResponse<Unit> {
-        authService.logout(body?.get("refreshToken"))
+    fun logout(@RequestBody(required = false) body: Map<String, String>?, request: HttpServletRequest): ApiResponse<Unit> {
+        authService.logout(body?.get("refreshToken"), clientIp(request))
         return ApiResponse.ok()
     }
 

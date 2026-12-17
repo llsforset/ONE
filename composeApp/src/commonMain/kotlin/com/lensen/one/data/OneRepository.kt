@@ -279,7 +279,11 @@ class OneRepository(private val api: ApiClient, decoy: Boolean = false) {
     // ---------- 聊天（本地缓存 + 联网刷新） ----------
 
     // 聊天里自己删掉的会话 / 消息另记一份（见 ChatCache）。假界面单独一份：它的数据每次进来都重新生成，那份每次都清空
-    private val chatCache = ChatCache(LocalCache(), LocalCache(if (decoy) "one_chat_decoy_deleted" else "one_chat_deleted"))
+    private val chatCache = ChatCache(
+        store = LocalCache(),
+        deleted = LocalCache(if (decoy) "one_chat_decoy_deleted" else "one_chat_deleted"),
+        namespace = { if (decoy) "decoy" else (api.tokenStore.currentAccountKey() ?: "default") },
+    )
 
     /** 上次联网拿到的会话列表，切回消息页时先显示它 */
     fun cachedConversations(memberId: Long): List<ConversationView> = chatCache.conversations(memberId)
@@ -370,6 +374,6 @@ class OneRepository(private val api: ApiClient, decoy: Boolean = false) {
         api.get<AppUpdateInfo>("/api/app/latest?current=$currentCode").data
             ?: throw ApiException(50000, "版本信息为空")
 
-    /** 下载新版 APK 全量字节 */
-    suspend fun downloadApk(): ByteArray = api.fetchBytes("/api/app/download")
+    /** 返回新版 APK 的完整下载地址（供 ApkInstaller 流式下载，避免整包读入堆内存） */
+    fun apkDownloadUrl(): String = api.resolveUrl("/api/app/download")
 }

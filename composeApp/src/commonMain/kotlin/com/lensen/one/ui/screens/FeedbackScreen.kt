@@ -41,7 +41,9 @@ import com.lensen.one.data.FeedbackView
 import com.lensen.one.data.MemberInfo
 import com.lensen.one.data.OneRepository
 import com.lensen.one.data.SessionExpiredException
+import com.lensen.one.ui.BackHandler
 import com.lensen.one.ui.DateUtil
+import com.lensen.one.ui.DiscardConfirmDialog
 import com.lensen.one.ui.OnePalette
 import com.lensen.one.ui.TagText
 import com.lensen.one.ui.loadOr
@@ -64,6 +66,8 @@ fun FeedbackScreen(
     me: MemberInfo,
     /** 别人刚提了一条（长连接推了「数据变了」）时加一：重新取一遍，新来的这条也一起看到 */
     refreshTick: Int = 0,
+    /** 是否在前台且未锁屏（锁屏或后台时不自动 markSeen 消红点） */
+    activeForeground: Boolean = true,
     /** 页面里看到过的都算看过了：红点消掉 */
     onSeen: () -> Unit = {},
     onClose: () -> Unit,
@@ -77,17 +81,24 @@ fun FeedbackScreen(
     var loadFailed by remember { mutableStateOf(false) }
     var loadTick by remember { mutableIntStateOf(0) }
     var text by remember { mutableStateOf("") }
+    var submitting by remember { mutableStateOf(false) }
+    var showDiscard by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
 
-    LaunchedEffect(loadTick, refreshTick) {
+    fun requestClose() {
+        if (text.isNotBlank()) showDiscard = true else onClose()
+    }
+    BackHandler(enabled = text.isNotBlank()) { showDiscard = true }
+
+    LaunchedEffect(loadTick, refreshTick, activeForeground) {
         loadFailed = false
         // 取不到时 loadOr 返回 null：显示「重试」，不冒充「还没有反馈」
         val loaded = loadOr(onSessionExpired, showMessage, "feedback") { repo.feedback() }
         loadFailed = loaded == null
         list = loaded
-        // 管理员：看到过的最后一条记到服务端。记不上也不打扰人，顶多红点多亮一会儿
+        // 管理员：仅在前台未锁屏时记为已看，避免锁屏期间后台刷新误消红点
         val newest = loaded?.maxOfOrNull { it.id } ?: 0L
-        if (isAdmin && newest > 0) {
+        if (isAdmin && activeForeground && newest > 0) {
             try {
                 repo.feedbackSeen(newest)
                 onSeen()
@@ -101,24 +112,39 @@ fun FeedbackScreen(
     }
 
     fun submit() {
+        if (submitting) return
         if (text.isBlank()) {
             showMessage("请先写点内容")
             return
         }
         scope.launch {
-            safeCall(setBusy, showMessage, onSessionExpired) {
-                repo.submitFeedback(text)
-                text = ""
-                showMessage("已提交，谢谢你的反馈")
-                loadTick++
+            submitting = true
+            try {
+                safeCall(setBusy, showMessage, onSessionExpired) {
+                    repo.submitFeedback(text)
+                    text = ""
+                    showMessage("已提交，谢谢你的反馈")
+                    loadTick++
+                }
+            } finally {
+                submitting = false
             }
         }
     }
 
+    DiscardConfirmDialog(
+        show = showDiscard,
+        onStay = { showDiscard = false },
+        onDiscard = {
+            showDiscard = false
+            onClose()
+        },
+    )
+
     Surface(modifier = Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
         Column(Modifier.fillMaxSize()) {
             Row(Modifier.fillMaxWidth().padding(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                IconButton(onClick = onClose) {
+                IconButton(onClick = { requestClose() }) {
                     Icon(Icons.Outlined.Close, contentDescription = "关闭")
                 }
                 Text(

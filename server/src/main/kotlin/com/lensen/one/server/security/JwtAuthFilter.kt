@@ -61,7 +61,7 @@ class JwtAuthFilter(
                 val member = memberMapper.selectById(claims.subject.toLong())
                 if (member != null && member.tokenVersion == tokenVer) {
                     val auth = UsernamePasswordAuthenticationToken(
-                        MemberPrincipal(member.id!!, member.tenantId, member.role.name, member.simpleView),
+                        MemberPrincipal(member.id!!, member.tenantId, member.role.name, member.simpleView, member.tokenVersion),
                         null,
                         listOf(SimpleGrantedAuthority("ROLE_${member.role.name}")),
                     )

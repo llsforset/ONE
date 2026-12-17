@@ -26,18 +26,18 @@ data class RegisterRequest(
     @field:Size(max = 64)
     val displayName: String,
     /** CREATE=新建租户（成为管理员）；JOIN=凭加入码加入现有租户 */
-    val mode: String = "CREATE",
-    val joinCode: String? = null,
-    val tenantName: String? = null,
+    @field:Size(max = 16) val mode: String = "CREATE",
+    @field:Size(max = 32) val joinCode: String? = null,
+    @field:Size(max = 64) val tenantName: String? = null,
 )
 
 data class LoginRequest(
-    @field:NotBlank val username: String,
-    @field:NotBlank val password: String,
+    @field:NotBlank @field:Size(max = 64) val username: String,
+    @field:NotBlank @field:Size(max = 128) val password: String,
 )
 
 data class RefreshRequest(
-    @field:NotBlank val refreshToken: String,
+    @field:NotBlank @field:Size(max = 256) val refreshToken: String,
 )
 
 /**
@@ -145,6 +145,7 @@ data class RecordRequest(
     @field:Future(message = "提醒时间必须是未来时间")
     val remindAt: LocalDateTime? = null,
     /** 全部材料（选填，最多 9 张） */
+    @field:Size(max = 9, message = "材料最多 9 张")
     val imagePaths: List<String>? = null,
 )
 
@@ -192,6 +193,7 @@ data class RecordUpdateRequest(
     /** REPAID / UNPAID（还款日条目），与 settlement 相互独立 */
     val repayment: String? = null,
     /** 改材料：传改完之后的整份清单（全删掉就传空清单），不传 = 不动 */
+    @field:Size(max = 9, message = "材料最多 9 张")
     val imagePaths: List<String>? = null,
     /** 改关联人：挂到这个账号的人物下（带下面的 personName 时以账号为准）。改的是这个人物名下的所有账单，见 RecordService.changePerson */
     val relatedMemberId: Long? = null,
@@ -293,7 +295,7 @@ data class ProfileBody(
 )
 
 data class PasswordBody(
-    @field:NotBlank val oldPassword: String,
+    @field:NotBlank @field:Size(max = 128) val oldPassword: String,
     @field:NotBlank
     @field:Size(min = 8, max = 64, message = "新密码长度需为 8-64 位")
     val newPassword: String,
@@ -354,7 +356,7 @@ data class FeedbackUnread(val count: Int)
 data class FeedbackSeenBody(val maxId: Long)
 
 /** 把一个用户 ID 加进保护名单 */
-data class ChatIdBody(val chatId: String)
+data class ChatIdBody(@field:NotBlank @field:Size(max = 16) val chatId: String)
 
 /** 用户 ID 保护名单里的一项 */
 data class ProtectedIdView(
@@ -400,9 +402,9 @@ data class ReadBody(val messageId: Long)
  *  quoteId = 引用这个会话里的哪一条（选填）。内容的校验放在 ChatService 里 */
 data class SendMessageBody(
     @field:NotNull val conversationId: Long,
-    val content: String = "",
-    val type: String = "TEXT",
-    val imagePath: String? = null,
+    @field:Size(max = 600, message = "消息最多 500 个字") val content: String = "",
+    @field:Size(max = 16) val type: String = "TEXT",
+    @field:Size(max = 256) val imagePath: String? = null,
     /** 图片的像素宽高（选填）：客户端先留好位置 */
     val imageW: Int? = null,
     val imageH: Int? = null,

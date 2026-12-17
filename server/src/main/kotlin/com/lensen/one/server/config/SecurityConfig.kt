@@ -59,6 +59,7 @@ class SecurityConfig(
     }
 
     private fun writeJson(resp: HttpServletResponse, code: ErrorCode) {
+        if (resp.isCommitted) return
         resp.status = code.status.value()
         resp.contentType = MediaType.APPLICATION_JSON_VALUE
         resp.characterEncoding = "UTF-8"

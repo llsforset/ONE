@@ -18,7 +18,9 @@ import org.springframework.stereotype.Service
 import java.time.Instant
 import java.time.format.DateTimeFormatter
 import java.time.temporal.ChronoUnit
-import java.util.concurrent.Executors
+import java.util.concurrent.ArrayBlockingQueue
+import java.util.concurrent.ThreadPoolExecutor
+import java.util.concurrent.TimeUnit
 
 /**
  * 阿里云 EMAS 推送：使用 128-bit 随机不可枚举的 [Member.pushAlias] 作为 TargetValue（彻底杜绝按自增 memberId 窃听推送）。
@@ -33,7 +35,14 @@ class EmasPushService(
 
     private val log = LoggerFactory.getLogger(EmasPushService::class.java)
 
-    private val executor = Executors.newFixedThreadPool(4) { r -> Thread(r, "emas-push").apply { isDaemon = true } }
+    private val executor = ThreadPoolExecutor(
+        2,
+        4,
+        60L,
+        TimeUnit.SECONDS,
+        ArrayBlockingQueue(512),
+        { r -> Thread(r, "emas-push").apply { isDaemon = true } },
+    ) { _, _ -> log.warn("EMAS 推送队列已满（512），丢弃一条异步推送以防内存膨胀") }
 
     val configured: Boolean = props.emas.appKey != 0L &&
         props.emas.accessKeyId.isNotBlank() && props.emas.accessKeySecret.isNotBlank()
@@ -68,7 +77,7 @@ class EmasPushService(
 
     override fun sendToMemberAsync(member: Member, title: String, content: String, clickData: Map<String, String>) {
         val alias = member.pushAlias?.takeIf { it.isNotBlank() } ?: return
-        executor.execute {
+        submit("sendToMemberAsync") {
             val messageId = notice(listOf(alias), title, content, clickData)
             if (messageId != null) log.info("EMAS 通知：memberId={}「{}」已受理 {}", member.id, title, messageId)
         }
@@ -80,29 +89,41 @@ class EmasPushService(
     override fun feedbackAdded(tenantId: Long, memberIds: Collection<Long>) =
         dataChanged(tenantId, memberIds, includeAdmins = true)
 
-    override fun memberChanged(tenantId: Long, memberId: Long) {
+    override fun memberChanged(tenantId: Long, memberId: Long) =
+        memberChanged(tenantId, memberId, forceEmas = false)
+
+    fun memberChanged(tenantId: Long, memberId: Long, forceEmas: Boolean) {
         val payload = objectMapper.writeValueAsString(PushNotice(type = PushNotice.TYPE_RECORDS, title = "", content = "", me = true))
-        executor.execute {
-            val alias = memberMapper.selectById(memberId)?.pushAlias?.takeIf { it.isNotBlank() } ?: return@execute
+        submit("memberChanged") {
+            val member = memberMapper.selectById(memberId) ?: return@submit
+            if (member.tenantId != tenantId) return@submit
+            if (!forceEmas && member.pushSse) return@submit
+            val alias = member.pushAlias?.takeIf { it.isNotBlank() } ?: return@submit
             message(listOf(alias), payload)?.let { log.debug("EMAS 透传 meChanged：memberId={} 已受理 {}", memberId, it) }
         }
     }
 
     private fun dataChanged(tenantId: Long, memberIds: Collection<Long>, includeAdmins: Boolean) {
         val payload = objectMapper.writeValueAsString(PushNotice(type = PushNotice.TYPE_RECORDS, title = "", content = ""))
-        executor.execute {
-            val accounts = (emasAccounts(memberIds) + if (includeAdmins) adminAccounts(tenantId) else emptyList()).distinct()
+        submit("dataChanged") {
+            val accounts = (emasAccounts(tenantId, memberIds) + if (includeAdmins) adminAccounts(tenantId) else emptyList()).distinct()
             accounts.chunked(MAX_TARGETS).forEach { batch ->
                 message(batch, payload)?.let { log.debug("EMAS 透传：{} 个账号，已受理 {}", batch.size, it) }
             }
         }
     }
 
-    private fun emasAccounts(memberIds: Collection<Long>): List<String> {
+    private fun submit(op: String, block: () -> Unit) {
+        executor.execute {
+            runCatching(block).onFailure { log.warn("EMAS 异步任务 {} 异常: {}", op, it.message) }
+        }
+    }
+
+    private fun emasAccounts(tenantId: Long, memberIds: Collection<Long>): List<String> {
         val ids = memberIds.distinct()
         if (ids.isEmpty()) return emptyList()
         return memberMapper.selectBatchIds(ids)
-            .filter { !it.pushSse }
+            .filter { it.tenantId == tenantId && !it.pushSse }
             .mapNotNull { it.pushAlias?.takeIf(String::isNotBlank) }
     }
 

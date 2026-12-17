@@ -15,10 +15,10 @@ expect fun compressForChat(bytes: ByteArray): CompressedImage?
 /** 解码成可以显示的位图；长边超过 maxDim 的按比例缩小（聊天里不用看原图，省内存）。解不了返回 null */
 expect suspend fun decodeImageScaled(bytes: ByteArray, maxDim: Int): ImageBitmap?
 
-/** 缩小倍数（只取 2 的整数次幂）：让长边不超过 maxDim，至少是 1 */
+/** 缩小倍数（只取 2 的整数次幂）：保留足够像素给后续双线性缩放到 maxDim（避免 4000px 被直接采成 1000px 变糊） */
 fun sampleSizeFor(longest: Int, maxDim: Int): Int {
     if (maxDim <= 0) return 1
     var sample = 1
-    while (longest / sample > maxDim) sample *= 2
+    while (longest / (sample * 2) >= maxDim) sample *= 2
     return sample
 }

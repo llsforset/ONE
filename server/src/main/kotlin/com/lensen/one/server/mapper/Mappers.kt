@@ -1,6 +1,8 @@
 package com.lensen.one.server.mapper
 
+import com.baomidou.mybatisplus.annotation.InterceptorIgnore
 import com.baomidou.mybatisplus.core.mapper.BaseMapper
+import org.apache.ibatis.annotations.Param
 import org.apache.ibatis.annotations.Select
 import com.lensen.one.server.entity.Channel
 import com.lensen.one.server.entity.Conversation
@@ -41,7 +43,26 @@ interface ReviewAssignmentMapper : BaseMapper<ReviewAssignment>
 
 interface ConversationMapper : BaseMapper<Conversation>
 
-interface MessageMapper : BaseMapper<Message>
+interface MessageMapper : BaseMapper<Message> {
+    /** 批量统计指定成员在每个会话中的未读消息数（消除会话列表 N+1 COUNT） */
+    @InterceptorIgnore(tenantLine = "true")
+    @Select(
+        """
+        SELECT m.conversation_id AS cid, COUNT(*) AS cnt
+        FROM message m
+        JOIN conversation c ON c.id = m.conversation_id
+        LEFT JOIN conversation_read r
+          ON r.conversation_id = m.conversation_id AND r.member_id = #{memberId} AND r.tenant_id = #{tenantId}
+        WHERE m.tenant_id = #{tenantId}
+          AND c.tenant_id = #{tenantId}
+          AND (c.member_low = #{memberId} OR c.member_high = #{memberId})
+          AND m.sender_id <> #{memberId}
+          AND m.id > COALESCE(r.last_read_id, 0)
+        GROUP BY m.conversation_id
+        """
+    )
+    fun countUnreadByMember(@Param("tenantId") tenantId: Long, @Param("memberId") memberId: Long): List<Map<String, Any>>
+}
 
 interface ConversationReadMapper : BaseMapper<ConversationRead>
 
