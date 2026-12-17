@@ -186,7 +186,7 @@ fun UsersScreen(
                         OutlinedTextField(
                             value = query,
                             onValueChange = { query = it },
-                            label = { Text("搜索用户名 / 昵称 / ID") },
+                            label = { Text("搜索用户名 / 昵称 / ID", maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis) },
                             leadingIcon = { Icon(Icons.Outlined.Search, contentDescription = null) },
                             modifier = Modifier.weight(1f),
                             singleLine = true,
@@ -200,7 +200,7 @@ fun UsersScreen(
                         }) {
                             Icon(Icons.Outlined.PersonAdd, contentDescription = null, modifier = Modifier.size(18.dp))
                             Spacer(Modifier.width(6.dp))
-                            Text("新增用户")
+                            Text("新增用户", maxLines = 1, softWrap = false)
                         }
                     }
                     Spacer(Modifier.height(10.dp))
@@ -277,7 +277,7 @@ fun UsersScreen(
                 OutlinedTextField(
                     value = realNameText,
                     onValueChange = { realNameText = it.take(64) },
-                    label = { Text("名称（比如真名），留空则清除") },
+                    label = { Text("名称（比如真名），留空则清除", maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis) },
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth(),
                 )
@@ -408,7 +408,7 @@ fun UsersScreen(
                     FieldError(addUserError)
                     OutlinedTextField(
                         value = newUsername, onValueChange = { newUsername = it; addUserError = null },
-                        label = { Text("用户名") }, singleLine = true, modifier = Modifier.fillMaxWidth(),
+                        label = { Text("用户名", maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis) }, singleLine = true, modifier = Modifier.fillMaxWidth(),
                         keyboardOptions = PlainNextKeyboard,
                         isError = addUserSubmitted && usernameError != null,
                         supportingText = { if (addUserSubmitted && usernameError != null) Text(usernameError) },
@@ -422,7 +422,7 @@ fun UsersScreen(
                     if (addUserSubmitted && passwordError != null) FieldError(passwordError)
                     OutlinedTextField(
                         value = newDisplayName, onValueChange = { newDisplayName = it },
-                        label = { Text("昵称") }, singleLine = true, modifier = Modifier.fillMaxWidth(),
+                        label = { Text("昵称", maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis) }, singleLine = true, modifier = Modifier.fillMaxWidth(),
                         isError = addUserSubmitted && nameError != null,
                         supportingText = { if (addUserSubmitted && nameError != null) Text(nameError) },
                     )
@@ -610,7 +610,7 @@ fun AssignmentsScreen(
                     OutlinedTextField(
                         value = query,
                         onValueChange = { query = it },
-                        label = { Text("搜索成员") },
+                        label = { Text("搜索成员", maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis) },
                         modifier = Modifier.fillMaxWidth(),
                         singleLine = true,
                         keyboardOptions = SearchKeyboard,

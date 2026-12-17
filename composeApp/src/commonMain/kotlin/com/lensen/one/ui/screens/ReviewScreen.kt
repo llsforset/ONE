@@ -39,6 +39,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.lensen.one.data.MemberInfo
 import com.lensen.one.data.OneRepository
@@ -450,7 +451,7 @@ fun ReviewScreen(
                     OutlinedTextField(
                         value = approveAmount,
                         onValueChange = { approveAmount = it },
-                        label = { Text("金额（元，可修正）") },
+                        label = { Text("金额（元，可修正）", maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis) },
                         modifier = Modifier.fillMaxWidth(),
                         singleLine = true,
                         keyboardOptions = AmountKeyboard,
@@ -489,7 +490,7 @@ fun ReviewScreen(
                     OutlinedTextField(
                         value = rejectReason,
                         onValueChange = { rejectReason = it; rejectError = false; rejectRequestError = null },
-                        label = { Text("驳回原因（提交人可见）") },
+                        label = { Text("驳回原因（提交人可见）", maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis) },
                         modifier = Modifier.fillMaxWidth(),
                         isError = rejectError,
                         supportingText = { if (rejectError) Text("请填写驳回原因") },

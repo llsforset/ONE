@@ -339,7 +339,7 @@ fun MeScreen(
                     OutlinedTextField(
                         value = newName,
                         onValueChange = { newName = it; requestError = null },
-                        label = { Text("昵称") },
+                        label = { Text("昵称", maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis) },
                         modifier = Modifier.fillMaxWidth(),
                         singleLine = true,
                         isError = submitted && nameError != null,

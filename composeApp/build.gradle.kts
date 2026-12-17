@@ -169,8 +169,8 @@ android {
         applicationId = (findProperty("one.applicationId") as String?)?.takeIf { it.isNotBlank() } ?: "com.albatross.one"
         minSdk = libs.versions.androidMinSdk.get().toInt()
         targetSdk = libs.versions.androidTargetSdk.get().toInt()
-        versionCode = 16
-        versionName = "1.1.12"
+        versionCode = 17
+        versionName = "1.1.12-fix"
 
         // EMAS 与厂商通道的参数编进 BuildConfig（来源于不入库的 local.properties，见 push/EmasPush.kt、push/VendorPush.kt）；
         // 华为、荣耀、vivo 的 SDK 是从清单的 meta-data 里读参数的，也从这里填进清单（没配是空的）

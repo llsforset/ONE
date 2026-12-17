@@ -38,6 +38,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.lensen.one.data.MemberBrief
 import com.lensen.one.data.MemberInfo
@@ -217,7 +218,7 @@ fun AddBillScreen(
     var payees by remember { mutableStateOf<List<PayeeView>>(emptyList()) }
     // 转账日期默认今天（或日历上选中的那一天）。服务端要的是带时刻的时间，而账目只到天：
     // 时刻取打开表单时的钟点（不取固定的中午：早上记今天的账就成了「未来时间」，到点提醒会被触发）。表单里不露出来
-    val defaultDate = initialDate ?: DateUtil.today()
+    val defaultDate = remember(initialDate) { initialDate ?: DateUtil.today() }
     val initHour = remember { currentHour() }
     val initMinute = remember { currentMinute() }
     var occurDate by remember { mutableStateOf(defaultDate) }
@@ -368,7 +369,7 @@ fun AddBillScreen(
                 OutlinedTextField(
                     value = amountText,
                     onValueChange = { amountText = it },
-                    label = { Text("金额（元，最多两位小数）") },
+                    label = { Text("金额（元，最多两位小数）", maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis) },
                     modifier = Modifier.fillMaxWidth(),
                     singleLine = true,
                     keyboardOptions = AmountKeyboard,
@@ -531,8 +532,8 @@ fun AddExpenseScreen(
                 OutlinedTextField(
                     value = title,
                     onValueChange = { title = it.take(64) },
-                    label = { Text("报销事由") },
-                    placeholder = { Text("比如打车、餐费、办公用品") },
+                    label = { Text("报销事由", maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis) },
+                    placeholder = { Text("比如打车、餐费、办公用品", maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis) },
                     modifier = Modifier.fillMaxWidth(),
                     singleLine = true,
                     isError = submitted && titleError != null,
@@ -541,7 +542,7 @@ fun AddExpenseScreen(
                 OutlinedTextField(
                     value = amountText,
                     onValueChange = { amountText = it },
-                    label = { Text("金额（元，最多两位小数）") },
+                    label = { Text("金额（元，最多两位小数）", maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis) },
                     modifier = Modifier.fillMaxWidth(),
                     singleLine = true,
                     keyboardOptions = AmountKeyboard,

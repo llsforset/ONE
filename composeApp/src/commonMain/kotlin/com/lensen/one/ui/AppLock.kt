@@ -48,6 +48,7 @@ import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.lensen.one.data.PinHash
 import com.lensen.one.data.TokenStore
@@ -758,7 +759,7 @@ private fun PinField(
     OutlinedTextField(
         value = value,
         onValueChange = { onValueChange(it.filter { c -> c in '0'..'9' }.take(AppLock.PIN_MAX)) },
-        label = { Text(label) },
+        label = { Text(label, maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis) },
         singleLine = true,
         enabled = enabled,
         isError = isError,

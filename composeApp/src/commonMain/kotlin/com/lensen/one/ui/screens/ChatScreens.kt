@@ -384,7 +384,7 @@ fun ChatListScreen(
                 OutlinedTextField(
                     value = peerChatId,
                     onValueChange = { peerChatId = it.uppercase().take(8); newError = null },
-                    label = { Text("对方的用户 ID") },
+                    label = { Text("对方的用户 ID", maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis) },
                     isError = newError != null,
                     supportingText = {
                         Text(newError ?: "3 到 8 位字母或数字，在对方的「我」页可以复制", color = if (newError != null) MaterialTheme.colorScheme.error else Color.Unspecified)
@@ -1286,7 +1286,7 @@ fun ChatDetailScreen(
                 OutlinedTextField(
                     value = input,
                     onValueChange = { input = it },
-                    placeholder = { Text("输入消息…") },
+                    placeholder = { Text("输入消息…", maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis) },
                     modifier = Modifier.weight(1f),
                     // 文字长了往下换行，输入框跟着长高；长到 INPUT_MAX_LINES 行就不再长，在里面滚动
                     minLines = 1,

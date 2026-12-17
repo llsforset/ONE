@@ -33,6 +33,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -44,6 +45,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
@@ -470,9 +472,10 @@ private fun RepayReadOnly(repo: OneRepository, record: RecordView, onSwitchEntry
 /** 转账日条目的修改表单状态：从账单当前值初始化 */
 private class TransferForm(record: RecordView) {
     private val occur = record.occurAt ?: DateUtil.nowDateTimeString()
+    private val initialOccurDate = DateUtil.dateOf(occur) ?: DateUtil.today()
     var channelId by mutableStateOf(record.channelId)
     var amount by mutableStateOf(formatMoney(record.amount))
-    var occurDate by mutableStateOf(DateUtil.dateOf(occur) ?: DateUtil.today())
+    var occurDate by mutableStateOf(initialOccurDate)
 
     /** 账目只到日期：时刻不让人改，保存时原样带着 */
     val occurTime = DateUtil.hmsOf(occur)
@@ -487,7 +490,7 @@ private class TransferForm(record: RecordView) {
     /** 要发给服务端的「改关联人」：选了别的账号，或者（没选账号时）手写的名字和原来不一样；都没发生就是两个 null */
     fun personChange(record: RecordView): Pair<Long?, String?> =
         personMemberId?.takeIf { it != record.personMemberId } to
-            personText.trim().takeIf { personMemberId == null && it.isNotEmpty() && it != record.personName }
+            personText.trim().takeIf { personMemberId == null && it.isNotEmpty() && it != record.personName.trim() }
     /** 结算状态属于转账日条目 */
     var settled by mutableStateOf(record.settlement == "SETTLED")
 
@@ -496,12 +499,12 @@ private class TransferForm(record: RecordView) {
         // 金额合法、而且按分比和原来一样，才算没改；填得不合法也算有改动，关闭时照常提醒
         val amountChanged = !amountValid ||
             (amount.trim().toDoubleOrNull()?.let { (it * 100).roundToLong() } ?: -1L) != (record.amount * 100).roundToLong()
-        // 服务端的时间都是 yyyy-MM-dd HH:mm:ss，两边用同一种格式比
-        val occurChanged = DateUtil.at(occurDate).take(10) + " " + occurTime != record.occurAt
+        // 转账条目只允许改日期（不改时刻），直接与初始日期对比，避免 null/秒数格式差异误判为有改动
+        val occurChanged = occurDate != initialOccurDate
         val (member, name) = personChange(record)
         return channelId != record.channelId || amountChanged || occurChanged ||
             settled != (record.settlement == "SETTLED") ||
-            payeeText.trim() != (record.payee ?: "") || member != null || name != null
+            payeeText.trim() != (record.payee ?: "").trim() || member != null || name != null
     }
 }
 
@@ -560,10 +563,11 @@ private fun TransferEditForm(
     } else {
         rawOccurAt
     }
-    // 材料也算改动：去掉了原来的哪张，或者新选了
-    val materialsChanged = kept != record.materials.indices.toList() || uploader.items.isNotEmpty()
+    // 材料也算改动：去掉了原来的哪张，或者新选了。注意 SnapshotStateList 未覆写 equals，必须 toList() 后再比较
+    val materialsChanged = kept.toList() != record.materials.indices.toList() || uploader.items.isNotEmpty()
     val dirty = form.differsFrom(record, amountValid) || materialsChanged
     LaunchedEffect(dirty) { onDirtyChange(dirty) }
+    DisposableEffect(record.id) { onDispose { onDirtyChange(false) } }
     val (personMember, personTyped) = form.personChange(record)
     val personChanged = personMember != null || personTyped != null
     // 改完之后这个人叫什么（确认弹窗里用）
@@ -685,7 +689,7 @@ private fun TransferEditForm(
         OutlinedTextField(
             value = form.amount,
             onValueChange = { form.amount = it },
-            label = { Text("金额（元，最多两位小数）") },
+            label = { Text("金额（元，最多两位小数）", maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis) },
             modifier = Modifier.fillMaxWidth(),
             singleLine = true,
             keyboardOptions = AmountKeyboard,
@@ -779,7 +783,9 @@ private class RepayForm(record: RecordView) {
     /** 和账单当前值比有没有变；remindPicked = 当前选的提醒时间（没打开提醒就是 null） */
     fun differsFrom(record: RecordView, remindPicked: String?): Boolean {
         val repayChanged = repayDate?.toString() != record.repayAt?.take(10)
-        val remindChanged = remindOn && remindPicked != record.repayRemindAt
+        // 提醒选择器只精确到分钟，按 yyyy-MM-dd HH:mm 归一化比较，避免秒数或 T 分隔符差异误判
+        val remindChanged = remindOn &&
+            remindPicked?.replace('T', ' ')?.take(16) != record.repayRemindAt?.replace('T', ' ')?.take(16)
         val remindToggled = remindOn != (record.repayRemindAt != null)
         return repayChanged || remindChanged || remindToggled || repaid != (record.repayment == "REPAID")
     }
@@ -813,10 +819,11 @@ private fun RepayEditForm(
     }
     val remindPicked = if (form.remindOn) DateUtil.at(form.remindDate, form.remindHour, form.remindMinute) else null
     // 仅当用户修改/新设了提醒时间时才要求晚于当前时间，避免历史已过期的提醒阻塞单独改还款状态或还款日
-    val remindChanged = remindPicked != record.repayRemindAt
+    val remindChanged = remindPicked?.replace('T', ' ')?.take(16) != record.repayRemindAt?.replace('T', ' ')?.take(16)
     val remindError = if (remindPicked != null && remindChanged && remindPicked <= DateUtil.nowDateTimeString()) "提醒时间需晚于当前时间" else null
     val dirty = form.differsFrom(record, remindPicked)
     LaunchedEffect(dirty) { onDirtyChange(dirty) }
+    DisposableEffect(record.id) { onDispose { onDirtyChange(false) } }
     val errors = listOfNotNull(repayError, remindError)
 
     /** 提醒时间回到「跟随还款时间」 */
@@ -846,7 +853,7 @@ private fun RepayEditForm(
                 // 只传这个条目管得到、而且真的改了的字段
                 val body = UpdateBillBody(
                     repayAt = repayAt.takeIf { it != record.repayAt },
-                    repayRemindAt = remindPicked?.takeIf { it != record.repayRemindAt },
+                    repayRemindAt = remindPicked?.takeIf { remindChanged },
                     clearRepayRemind = (!form.remindOn && record.repayRemindAt != null).takeIf { it },
                     repayment = status.takeIf { it != record.repayment },
                 )

@@ -14,7 +14,6 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -24,6 +23,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
@@ -97,6 +97,7 @@ import com.lensen.one.ui.formatMoney
 import com.lensen.one.ui.safeCall
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
@@ -294,9 +295,14 @@ private fun monthLayout(month: LocalDate, records: List<RecordView>, forHeight: 
     // 每周各事件落在哪一行；6 行的月份下方空间紧，最多排 3 行，其余月份 4 行，再多的折叠成 +N
     val maxLanes = if (weeks.size >= 6) 3 else 4
     val placements = weeks.map { layoutWeek(it, records, maxLanes) }
-    fun lanesOf(list: List<RecordView>) =
-        (weeks.map { layoutWeek(it, list, maxLanes) }.maxOfOrNull { w -> w.maxOfOrNull { it.second } ?: -1 } ?: -1) + 1
-    val lanesNeeded = maxOf(lanesOf(records), lanesOf(forHeight))
+    val recLanes = (placements.maxOfOrNull { w -> w.maxOfOrNull { it.second } ?: -1 } ?: -1) + 1
+    // 仅当 records 是 forHeight 的真子集（按视图过滤掉了另一类记录）时才重算总高度行数，避免每页重复算 3 遍
+    val heightLanes = if (forHeight === records || forHeight.size == records.size) {
+        recLanes
+    } else {
+        (weeks.maxOfOrNull { w -> layoutWeek(w, forHeight, maxLanes).maxOfOrNull { it.second } ?: -1 } ?: -1) + 1
+    }
+    val lanesNeeded = maxOf(recLanes, heightLanes)
     return MonthLayout(weeks, rowHeightFor(minOf(lanesNeeded, maxLanes)), maxLanes, placements)
 }
 
@@ -311,6 +317,7 @@ private fun monthLayout(month: LocalDate, records: List<RecordView>, forHeight: 
 @Composable
 private fun MonthPage(
     month: LocalDate,
+    today: LocalDate,
     records: List<RecordView>,
     forHeight: List<RecordView>,
     selected: LocalDate?,
@@ -326,6 +333,7 @@ private fun MonthPage(
             GridCell(fraction = { if (i == keepIndex) 1f else 1f - collapse() }, height = layout.rowHeight) {
                 WeekRow(
                     week = week,
+                    today = today,
                     placed = layout.placements[i],
                     maxLanes = layout.maxLanes,
                     rowHeight = layout.rowHeight,
@@ -410,15 +418,20 @@ fun CalendarScreen(
     onToggleView: (() -> Unit)? = null,
     onOpenRecord: (recordId: Long, entry: BillEntry) -> Unit = { _, _ -> },
     onChanged: () -> Unit = {},
+    /** 每次递增时把日历重置回当天与当月（从后台/锁屏重新打开 App 或跨午夜返回时由外部触发） */
+    resetTick: Int = 0,
+    /** 当前是否正在前台展示（外层保活隐藏时停用返回键拦截、收起总览、延迟网络刷新） */
+    visible: Boolean = true,
 ) {
-    // 今天在 HOME_PAGE 那一页；别的页 = 这个月的同一个日子往前 / 往后数几个月
-    val startMonth = remember { DateUtil.today() }
+    // 今天在 HOME_PAGE 那一页；别的页 = 这个月的同一个日子往前 / 往后数几个月。
+    // 用 mutableStateOf 避免进程在后台跨午夜/跨月后 startMonth 一直停在旧日期
+    var startMonth by remember { mutableStateOf(DateUtil.today()) }
     fun monthOf(page: Int): LocalDate = DateUtil.addMonths(startMonth, page - HOME_PAGE)
     val pager = rememberPagerState(initialPage = HOME_PAGE) { Int.MAX_VALUE }
     // 翻到哪一页了：拖着的时候过了半页就算翻过去，顶上的年月、下面的详情跟着换
     var page by remember { mutableIntStateOf(HOME_PAGE) }
     val month = monthOf(page)
-    var selected by remember { mutableStateOf(DateUtil.today()) }
+    var selected by remember { mutableStateOf(startMonth) }
     /** 各个月的记录（服务端给的账单、报销单都在一起）。当前月和它两边各一个月都提前备好，翻过去不用等 */
     var recordsByMonth by remember { mutableStateOf<Map<String, List<RecordView>>>(emptyMap()) }
     // 当前视图下看得到的那几种（切换视图时已经加载过的月份不用重拉）
@@ -442,16 +455,48 @@ fun CalendarScreen(
     var expandedKey by remember { mutableStateOf<String?>(null) }
     val scope = rememberCoroutineScope()
 
+    // 避免系统重建 Activity（rememberSaveable）时把 pager 恢复到上次停过的旧月份
+    LaunchedEffect(Unit) {
+        val today = DateUtil.today()
+        startMonth = today
+        if (pager.currentPage != HOME_PAGE) pager.scrollToPage(HOME_PAGE)
+        page = HOME_PAGE
+        selected = today
+    }
+
+    // 从后台/锁屏重新打开 App（或跨午夜后从二级页返回）时，把日历锚点、页码与选中日一起回到当天
+    var lastResetTick by remember { mutableIntStateOf(resetTick) }
+    LaunchedEffect(resetTick) {
+        if (resetTick == lastResetTick) return@LaunchedEffect
+        lastResetTick = resetTick
+        val today = DateUtil.today()
+        startMonth = today
+        if (pager.currentPage != HOME_PAGE) pager.scrollToPage(HOME_PAGE)
+        page = HOME_PAGE
+        selected = today
+    }
+
     // 翻到新一页：选中日换成那个月的「同一天」（回到今天那一页就是今天），和点箭头翻月一个效果
+    // drop(1) 避免首次订阅时 rememberSaveable 恢复出的旧 settledPage 覆盖刚设好的当天
     LaunchedEffect(pager) {
-        snapshotFlow { pager.settledPage }.collect { p ->
+        snapshotFlow { pager.settledPage }.drop(1).collect { p ->
             page = p
             selected = monthOf(p)
         }
     }
 
-    // 当前月和两边各一个月一起拉；翻月、数据有变动（refreshTick）时都重拉这三个月
-    LaunchedEffect(page, refreshTick) {
+    // 切走日历页签时收起总览，避免隐藏状态下的总览拦截系统返回键
+    LaunchedEffect(visible) {
+        if (!visible && showOverview) showOverview = false
+    }
+
+    // 当前月和两边各一个月一起拉；仅在当前可见且月份或 refreshTick 变化时发起请求，切回未变动页签直接复用内存缓存
+    val currentMonthKey = DateUtil.monthKey(month)
+    var lastLoaded by remember { mutableStateOf<Pair<String, Int>?>(null) }
+    LaunchedEffect(currentMonthKey, refreshTick, visible) {
+        if (!visible) return@LaunchedEffect
+        val target = currentMonthKey to refreshTick
+        if (lastLoaded == target) return@LaunchedEffect
         val keys = ((page - 1)..(page + 1)).map { DateUtil.monthKey(monthOf(it)) }
         try {
             val fresh = loadMonths(repo, keys) {
@@ -465,6 +510,7 @@ fun CalendarScreen(
             // 只留着前后三个月的，翻得再远也不会越攒越多
             val keep = ((page - 3)..(page + 3)).map { DateUtil.monthKey(monthOf(it)) }.toSet()
             recordsByMonth = (recordsByMonth + fresh).filterKeys { it in keep }
+            lastLoaded = target
         } catch (_: SessionExpiredException) {
             onSessionExpired()
         }
@@ -558,7 +604,10 @@ fun CalendarScreen(
     }
 
     fun goToday() {
-        selected = DateUtil.today()
+        val today = DateUtil.today()
+        startMonth = today
+        page = HOME_PAGE
+        selected = today
         scope.launch {
             // 隔了好几个月就直接跳过去，一页页翻太慢
             if (abs(pager.settledPage - HOME_PAGE) > 1) pager.scrollToPage(HOME_PAGE) else pager.animateScrollToPage(HOME_PAGE)
@@ -711,8 +760,8 @@ fun CalendarScreen(
                     )
                 }
             } else {
-                // 收缩着月历时返回键先复原，而不是退出 App
-                BackHandler(enabled = collapsed) { settleTo(0f) }
+                // 收缩着月历时返回键先复原，而不是退出 App（隐藏时不拦截其他页签的返回）
+                BackHandler(enabled = visible && collapsed) { settleTo(0f) }
                 Column(Modifier.fillMaxSize().padding(horizontal = 16.dp)) {
                     // 顶上年月这一行 + 星期标题：不跟着手指滑，左右滑一下翻一页
                     Column(
@@ -802,11 +851,13 @@ fun CalendarScreen(
                             .axisDrag(onVertical, canStart, onStart, onDragEnd, {}, onGestureEnd, passHorizontal = true),
                     ) { p ->
                         val pageMonth = monthOf(p)
-                        // 相邻的月份也要按视图过滤：不然切了视图，格子里的条还是原来那几种
+                        // 相邻的月份也要按视图过滤，并用 remember 缓存结果以免每次重组打穿 MonthPage 的 layout 缓存
                         val pageRecords = recordsByMonth[DateUtil.monthKey(pageMonth)] ?: emptyList()
+                        val filteredRecords = remember(pageRecords, mode) { pageRecords.filter { it.shownIn(mode) } }
                         MonthPage(
                             month = pageMonth,
-                            records = pageRecords.filter { it.shownIn(mode) },
+                            today = startMonth,
+                            records = filteredRecords,
                             forHeight = pageRecords,
                             // 只有当前这一页有选中的日子；两边的是相邻月份，翻过去之前不高亮
                             selected = if (p == page) selected else null,
@@ -1085,10 +1136,27 @@ private fun layoutWeek(
     return laneOf.entries.map { it.key to it.value }
 }
 
-/** 周行渲染：日期数字层 + 事件横条层 */
+/** 把子元素定位到一周 7 列中的第 idx 列，避免每行都套一层 BoxWithConstraints（SubcomposeLayout） */
+private fun Modifier.dayColumn(idx: Int, top: Dp = 0.dp, horizontalPad: Dp = 0.dp): Modifier =
+    this.layout { measurable, constraints ->
+        val cellW = constraints.maxWidth / 7f
+        val padPx = horizontalPad.roundToPx()
+        val x = (cellW * idx).roundToInt() + padPx
+        val nextX = (cellW * (idx + 1)).roundToInt() - padPx
+        val w = (nextX - x).coerceAtLeast(0)
+        val placeable = measurable.measure(
+            Constraints(minWidth = w, maxWidth = w, minHeight = 0, maxHeight = constraints.maxHeight),
+        )
+        layout(constraints.maxWidth, constraints.maxHeight) {
+            placeable.placeRelative(x, top.roundToPx())
+        }
+    }
+
+/** 周行渲染：日期数字层 + 事件横条层（纯 layout 定位，无 SubcomposeLayout） */
 @Composable
 private fun WeekRow(
     week: List<LocalDate?>,
+    today: LocalDate,
     placed: List<Pair<WeekEvent, Int>>,
     maxLanes: Int,
     rowHeight: Dp,
@@ -1096,16 +1164,15 @@ private fun WeekRow(
     selected: LocalDate?,
     onSelect: (LocalDate?) -> Unit,
 ) {
-    BoxWithConstraints(Modifier.fillMaxWidth().height(rowHeight)) {
-        val cellW = maxWidth / 7
+    Box(Modifier.fillMaxWidth().height(rowHeight)) {
+        val shape = RoundedCornerShape(8.dp)
 
         // 底层：格子底色（选中）+ 今天的描边 + 可点选
         Row(Modifier.fillMaxSize()) {
             repeat(7) { idx ->
                 val date = week.getOrNull(idx)
                 val isSelected = date != null && date == selected
-                val isToday = date != null && date == DateUtil.today()
-                val shape = RoundedCornerShape(8.dp)
+                val isToday = date != null && date == today
                 Box(
                     Modifier
                         .weight(1f)
@@ -1125,21 +1192,22 @@ private fun WeekRow(
         }
 
         // 日期数字
-        repeat(7) { idx ->
-            val date = week.getOrNull(idx)
-            if (date != null) {
-                val isToday = date == DateUtil.today()
-                Text(
-                    "${date.dayOfMonth}",
-                    fontSize = 11.sp,
-                    fontWeight = if (isToday) FontWeight.Bold else FontWeight.Normal,
-                    color = if (isToday) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
-                    modifier = Modifier
-                        .offset(x = cellW * idx)
-                        .width(cellW)
-                        .padding(top = 3.dp),
-                    textAlign = TextAlign.Center,
-                )
+        Row(Modifier.fillMaxWidth().padding(top = 3.dp)) {
+            repeat(7) { idx ->
+                val date = week.getOrNull(idx)
+                if (date != null) {
+                    val isToday = date == today
+                    Text(
+                        "${date.dayOfMonth}",
+                        fontSize = 11.sp,
+                        fontWeight = if (isToday) FontWeight.Bold else FontWeight.Normal,
+                        color = if (isToday) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
+                        modifier = Modifier.weight(1f),
+                        textAlign = TextAlign.Center,
+                    )
+                } else {
+                    Spacer(Modifier.weight(1f))
+                }
             }
         }
 
@@ -1159,11 +1227,7 @@ private fun WeekRow(
             val barColor = base.copy(alpha = OnePalette.colors.eventBarAlpha)
             Box(
                 Modifier
-                    .offset(
-                        x = cellW * ev.idx + 1.dp,
-                        y = BAR_TOP + (BAR_HEIGHT + BAR_GAP) * lane,
-                    )
-                    .width(cellW - 2.dp)
+                    .dayColumn(ev.idx, top = BAR_TOP + (BAR_HEIGHT + BAR_GAP) * lane, horizontalPad = 1.dp)
                     .height(BAR_HEIGHT)
                     .background(barColor, RoundedCornerShape(4.dp))
                     .clickable { onSelect(week.getOrNull(ev.idx)) },
@@ -1193,7 +1257,7 @@ private fun WeekRow(
             .groupBy { it.first.idx }
             .forEach { (idx, hidden) ->
                 Box(
-                    modifier = Modifier.offset(x = cellW * idx, y = 1.dp).width(cellW).padding(end = 4.dp),
+                    modifier = Modifier.dayColumn(idx, top = 1.dp).padding(end = 4.dp),
                     contentAlignment = Alignment.TopEnd,
                 ) {
                     Text(

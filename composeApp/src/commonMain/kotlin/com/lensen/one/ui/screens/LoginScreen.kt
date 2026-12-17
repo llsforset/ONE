@@ -164,7 +164,7 @@ fun LoginScreen(
                             OutlinedTextField(
                                 value = username,
                                 onValueChange = { username = it },
-                                label = { Text("用户名") },
+                                label = { Text("用户名", maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis) },
                                 modifier = Modifier.fillMaxWidth(),
                                 singleLine = true,
                                 keyboardOptions = PlainNextKeyboard,

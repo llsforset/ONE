@@ -36,6 +36,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.lensen.one.data.FeedbackView
 import com.lensen.one.data.MemberInfo
@@ -167,7 +168,7 @@ fun FeedbackScreen(
                 OutlinedTextField(
                     value = text,
                     onValueChange = { text = it.take(FEEDBACK_MAX) },
-                    label = { Text("意见、建议，或遇到的问题") },
+                    label = { Text("意见、建议，或遇到的问题", maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis) },
                     modifier = Modifier.fillMaxWidth(),
                     minLines = 4,
                     maxLines = 8,

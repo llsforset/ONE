@@ -26,6 +26,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.lensen.one.data.OneRepository
 import com.lensen.one.data.ProtectedIdView
@@ -155,14 +156,14 @@ fun IdProtectionScreen(
             OutlinedTextField(
                 value = input,
                 onValueChange = { input = it.uppercase().take(8); error = null },
-                label = { Text("用户 ID") },
+                label = { Text("用户 ID", maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis) },
                 isError = error != null,
                 singleLine = true,
                 keyboardOptions = PlainNextKeyboard.copy(imeAction = ImeAction.Done),
                 keyboardActions = KeyboardActions(onDone = { add() }),
                 modifier = Modifier.weight(1f),
             )
-            Button(onClick = { add() }, enabled = input.isNotBlank()) { Text("添加") }
+            Button(onClick = { add() }, enabled = input.isNotBlank()) { Text("添加", maxLines = 1, softWrap = false) }
         }
         error?.let {
             Text(

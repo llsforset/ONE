@@ -60,6 +60,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.layout
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
@@ -85,6 +86,7 @@ import com.lensen.one.ui.AppLock
 import com.lensen.one.ui.AppLockSettings
 import com.lensen.one.ui.BackHandler
 import com.lensen.one.ui.ChatFontScale
+import com.lensen.one.ui.DateUtil
 import com.lensen.one.ui.FontScale
 import com.lensen.one.ui.LockEvents
 import com.lensen.one.ui.LockScreen
@@ -769,14 +771,34 @@ private fun MainScreen(
 
     // 实时同步：别人记了一笔 / 改了一笔（或者自己在别的设备上改的），这里马上重新拉数据。
     // 连着来几个信号只刷一次；发信号的这个人自己的 App 也会收到，多刷一次没有坏处
-    // 从后台/锁屏回到前台且未锁屏时补刷一次，防止锁屏期间被跳过的 sync 信号漏刷列表
+    // 从后台/锁屏回到前台且未锁屏时补刷一次，防止锁屏期间被跳过的 sync 信号漏刷列表；
+    // 同时让日历回到当天（若当前正停在二级页如记账/详情/聊天里，不打断操作；若已跨午夜，等退出二级页再回当天）
+    var calendarResetTick by remember { mutableIntStateOf(0) }
+    var pendingCalendarReset by remember { mutableStateOf(false) }
+    var lastForegroundDay by remember { mutableStateOf(DateUtil.today()) }
     var wasActiveForeground by remember { mutableStateOf(activeForeground) }
     LaunchedEffect(activeForeground) {
         if (activeForeground && !wasActiveForeground) {
             refreshTick++
             badgeTick++
+            val today = DateUtil.today()
+            if (overlay == null) {
+                calendarResetTick++
+                pendingCalendarReset = false
+            } else if (today != lastForegroundDay) {
+                pendingCalendarReset = true
+            }
+            lastForegroundDay = today
+        } else if (!activeForeground && wasActiveForeground) {
+            lastForegroundDay = DateUtil.today()
         }
         wasActiveForeground = activeForeground
+    }
+    LaunchedEffect(overlay) {
+        if (overlay == null && pendingCalendarReset) {
+            pendingCalendarReset = false
+            calendarResetTick++
+        }
     }
 
     LaunchedEffect(member.id, activeForeground) {
@@ -823,15 +845,16 @@ private fun MainScreen(
         }
     }
 
-    // 角标的后台刷新：仅在前台且未锁屏时每 30 秒静默拉一次，退后台或锁屏暂停轮询
-    LaunchedEffect(tab, badgeTick, activeForeground) {
+    // 角标的后台刷新：仅在前台且未锁屏时每 30 秒静默拉一次，退后台或锁屏暂停轮询（不因切换底栏页签反复触发多余请求）
+    val currentTab by rememberUpdatedState(tab)
+    LaunchedEffect(badgeTick, activeForeground) {
         if (!activeForeground) return@LaunchedEffect
         while (true) {
-            if (tab != MainTab.CHAT) {
+            if (currentTab != MainTab.CHAT) {
                 quiet { repo.conversations(member.id).sumOf { it.unread } }?.let { unreadTotal = it }
             }
             // 「审核」页开着的时候页面自己回报；账单、报销单一起数（不跟日历的视图走）
-            if (tab != MainTab.REVIEW) {
+            if (currentTab != MainTab.REVIEW) {
                 quiet {
                     if (isAdmin) {
                         repo.recordsPending().count { it.id > reviewSeenId }
@@ -911,8 +934,54 @@ private fun MainScreen(
         },
         snackbarHost = { SnackbarHost(snackbar) },
     ) { padding ->
+        // 日历页签结构最重（月历分页 + 多周网格）：首次进入后保留实例与已加载月份，切回时直接 place，避免每次重建卡顿
+        var calendarMounted by remember { mutableStateOf(tab == MainTab.CALENDAR) }
+        val calendarVisible = tab == MainTab.CALENDAR
+        if (calendarVisible && !calendarMounted) calendarMounted = true
+
         Box(Modifier.fillMaxSize().padding(padding).consumeWindowInsets(padding)) {
+            if (calendarMounted) {
+                Box(
+                    Modifier
+                        .fillMaxSize()
+                        .layout { measurable, constraints ->
+                            val placeable = measurable.measure(constraints)
+                            layout(placeable.width, placeable.height) {
+                                if (calendarVisible) placeable.place(0, 0)
+                            }
+                        },
+                ) {
+                    CalendarScreen(
+                        repo = repo,
+                        refreshTick = refreshTick,
+                        setBusy = setBusy,
+                        showMessage = { showMessage(it) },
+                        onSessionExpired = onSessionExpired,
+                        onAddBill = { overlay = Overlay.AddBill(it) },
+                        isAdmin = isAdmin,
+                        ownPersonId = member.personId,
+                        mode = calendarMode,
+                        // 没有账目视图的，操作条里只有「费用报销」
+                        hasBillView = hasBillView,
+                        onAddExpense = { overlay = Overlay.AddExpense(it) },
+                        // 顶上总览入口左边的切换符号：切到另一种视图，记在本机
+                        onToggleView = if (canSwitchView) {
+                            {
+                                val toExpense = !expenseView
+                                expenseViewPref = toExpense
+                                lockStore.writeExpenseView(toExpense)
+                                showMessage(if (toExpense) "已切到报销视图" else "已切到账目视图", millis = 2_000L)
+                            }
+                        } else null,
+                        onOpenRecord = { id, entry -> openRecord(id, entry) },
+                        onChanged = { refreshTick++ },
+                        resetTick = calendarResetTick,
+                        visible = calendarVisible,
+                    )
+                }
+            }
             when (tab) {
+                MainTab.CALENDAR -> Unit
                 // 聊天界面的文字按聊天自己的字体大小显示（没单独设过就是全局的）
                 MainTab.CHAT -> ChatFontScale(chatFontScale ?: fontScale) {
                     ChatListScreen(
@@ -927,31 +996,6 @@ private fun MainScreen(
                         onUnread = { unreadTotal = it },
                     )
                 }
-                MainTab.CALENDAR -> CalendarScreen(
-                    repo = repo,
-                    refreshTick = refreshTick,
-                    setBusy = setBusy,
-                    showMessage = { showMessage(it) },
-                    onSessionExpired = onSessionExpired,
-                    onAddBill = { overlay = Overlay.AddBill(it) },
-                    isAdmin = isAdmin,
-                    ownPersonId = member.personId,
-                    mode = calendarMode,
-                    // 没有账目视图的，操作条里只有「费用报销」
-                    hasBillView = hasBillView,
-                    onAddExpense = { overlay = Overlay.AddExpense(it) },
-                    // 顶上总览入口左边的切换符号：切到另一种视图，记在本机
-                    onToggleView = if (canSwitchView) {
-                        {
-                            val toExpense = !expenseView
-                            expenseViewPref = toExpense
-                            lockStore.writeExpenseView(toExpense)
-                            showMessage(if (toExpense) "已切到报销视图" else "已切到账目视图", millis = 2_000L)
-                        }
-                    } else null,
-                    onOpenRecord = { id, entry -> openRecord(id, entry) },
-                    onChanged = { refreshTick++ },
-                )
                 // 仅在审核页内容区捕获首次触摸以结束 reviewHold，点底部导航栏切走不吞未读红点
                 MainTab.REVIEW -> Box(
                     Modifier.fillMaxSize().pointerInput(member.id) {
