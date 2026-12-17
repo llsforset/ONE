@@ -1,5 +1,6 @@
 package com.lensen.one.data
 
+import androidx.compose.runtime.Composable
 import java.io.File
 
 /** 桌面：存到「下载」文件夹的 ONE 子目录 */
@@ -13,3 +14,8 @@ actual object MediaSaver {
         "保存失败，请稍后再试"
     }
 }
+
+actual fun hasSaveImagePermission(): Boolean = true
+
+@Composable
+actual fun rememberSaveImagePermissionRequest(onResult: (Boolean) -> Unit): () -> Unit = { onResult(true) }

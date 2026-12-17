@@ -76,7 +76,9 @@ import com.lensen.one.data.MediaSaver
 import com.lensen.one.data.OneRepository
 import com.lensen.one.data.PickedImage
 import com.lensen.one.data.decodeImageScaled
+import com.lensen.one.data.hasSaveImagePermission
 import com.lensen.one.data.imageExtensionOf
+import com.lensen.one.data.rememberSaveImagePermissionRequest
 import com.lensen.one.ui.BackHandler
 import com.lensen.one.ui.safeCall
 import kotlinx.coroutines.CancellationException
@@ -318,7 +320,7 @@ private fun RowScope.ExistingThumb(repo: OneRepository, material: ExistingMateri
         ThumbImage(preview, UploadState.DONE, failedToLoad = failed, onOpen = bytes?.let { { peeking = true } })
         RemoveButton { onRemove(material) }
     }
-    if (peeking) ThumbPeek(bytes) { peeking = false }
+    if (peeking) ThumbPeek(bytes, material.recordId) { peeking = false }
 }
 
 /** 新选的一张：小图从本机那份解出来；上传状态是它自己的 */
@@ -338,27 +340,28 @@ private fun RowScope.NewThumb(item: MaterialItem, uploader: MaterialUploader) {
         )
         RemoveButton { uploader.remove(item) }
     }
-    if (peeking) ThumbPeek(item.bytes) { peeking = false }
+    if (peeking) ThumbPeek(item.bytes, null) { peeking = false }
 }
 
-/** 表单里点开一张材料看大图：还没记到哪笔账上，只看不存 */
+/** 表单 / 可编辑账目详情里点开一张材料看大图：复用全屏看图（支持双指缩放、双击放大、长按/底部保存到相册） */
 @Composable
-private fun ThumbPeek(bytes: ByteArray?, onDismiss: () -> Unit) {
+private fun ThumbPeek(bytes: ByteArray?, recordId: Long?, onDismiss: () -> Unit) {
     var full by remember(bytes) { mutableStateOf<ImageBitmap?>(null) }
     LaunchedEffect(bytes) {
         if (full == null) full = bytes?.let { decodeImageScaled(it, PEEK_DIM) }
     }
     val shown = full
+    if (shown != null) {
+        val fileName = remember(bytes, recordId) { bytes?.let { savedImageName(recordId, it) } ?: "" }
+        FullScreenImage(shown, bytes, fileName, onDismiss)
+        return
+    }
     Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
         Box(
             modifier = Modifier.fillMaxSize().background(Color.Black).clickable(onClick = onDismiss),
             contentAlignment = Alignment.Center,
         ) {
-            if (shown != null) {
-                Image(bitmap = shown, contentDescription = null, contentScale = ContentScale.Fit, modifier = Modifier.fillMaxSize())
-            } else {
-                CircularProgressIndicator(color = Color.White)
-            }
+            CircularProgressIndicator(color = Color.White)
         }
     }
 }
@@ -542,9 +545,8 @@ fun FullScreenImage(bitmap: ImageBitmap, bytes: ByteArray?, fileName: String, on
         }
     }
 
-    fun save() {
+    fun saveNow(data: ByteArray) {
         if (saving) return
-        val data = bytes ?: return
         saving = true
         scope.launch {
             // 存相册要读写系统媒体库，放到后台线程
@@ -552,6 +554,28 @@ fun FullScreenImage(bitmap: ImageBitmap, bytes: ByteArray?, fileName: String, on
             saving = false
             result = problem ?: SAVED_TEXT
         }
+    }
+
+    var pendingSave by remember { mutableStateOf(false) }
+    val requestSavePermission = rememberSaveImagePermissionRequest { granted ->
+        if (!pendingSave) return@rememberSaveImagePermissionRequest
+        pendingSave = false
+        if (granted) {
+            bytes?.let(::saveNow)
+        } else {
+            result = "没有存储权限，保存失败"
+        }
+    }
+
+    fun save() {
+        if (saving) return
+        val data = bytes ?: return
+        if (!hasSaveImagePermission()) {
+            pendingSave = true
+            requestSavePermission()
+            return
+        }
+        saveNow(data)
     }
 
     fun glide(toScale: Float, toOffset: Offset) {

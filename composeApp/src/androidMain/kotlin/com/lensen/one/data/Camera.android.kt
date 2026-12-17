@@ -68,7 +68,7 @@ import kotlinx.coroutines.withContext
  * 第一次用要先给相机权限；不给、或者这台设备没有摄像头，回调 onUnavailable 关掉这一页。
  */
 @Composable
-actual fun CameraCapture(onPhoto: (ByteArray) -> Unit, onClose: () -> Unit, onUnavailable: (reason: String) -> Unit) {
+actual fun CameraCapture(onPhoto: (CompressedImage) -> Unit, onClose: () -> Unit, onUnavailable: (reason: String) -> Unit) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     // CameraX 要绑在一个有生命周期的页面上：取景跟着这个 Activity 起停
@@ -193,7 +193,7 @@ actual fun CameraCapture(onPhoto: (ByteArray) -> Unit, onClose: () -> Unit, onUn
                         if (compressed == null) {
                             error = "这张照片处理不了，再拍一张试试"
                         } else {
-                            onPhoto(compressed.bytes)
+                            onPhoto(compressed)
                         }
                     }
                 }

@@ -48,6 +48,20 @@ fun pushPair(first: String, second: String): Pair<String, String>? =
 val emasAppKey = pushLocal.getProperty("one.emas.appKey")?.trim()?.takeIf { it.isNotEmpty() }
 val emasAppSecret = pushLocal.getProperty("one.emas.appSecret")?.trim()?.takeIf { it.isNotEmpty() }
 
+fun releaseSigningParam(key: String, envKey: String): String? =
+    pushLocal.getProperty("one.release.$key")?.trim()?.takeIf { it.isNotEmpty() }
+        ?: (findProperty("one.release.$key") as String?)?.trim()?.takeIf { it.isNotEmpty() }
+        ?: System.getenv(envKey)?.trim()?.takeIf { it.isNotEmpty() }
+
+val releaseStoreFile = releaseSigningParam("storeFile", "ONE_RELEASE_STORE_FILE")
+val releaseStorePassword = releaseSigningParam("storePassword", "ONE_RELEASE_STORE_PASSWORD")
+val releaseKeyAlias = releaseSigningParam("keyAlias", "ONE_RELEASE_KEY_ALIAS")
+val releaseKeyPassword = releaseSigningParam("keyPassword", "ONE_RELEASE_KEY_PASSWORD") ?: releaseStorePassword
+val hasReleaseSigning = !releaseStoreFile.isNullOrBlank() &&
+    !releaseStorePassword.isNullOrBlank() &&
+    !releaseKeyAlias.isNullOrBlank() &&
+    !releaseKeyPassword.isNullOrBlank()
+
 val pushHuaweiAppId = pushParam("huawei.appId")
 val pushHonorAppId = pushParam("honor.appId")
 val pushXiaomi = pushPair("xiaomi.appId", "xiaomi.appKey")
@@ -155,8 +169,8 @@ android {
         applicationId = (findProperty("one.applicationId") as String?)?.takeIf { it.isNotBlank() } ?: "com.albatross.one"
         minSdk = libs.versions.androidMinSdk.get().toInt()
         targetSdk = libs.versions.androidTargetSdk.get().toInt()
-        versionCode = 15
-        versionName = "1.1.11"
+        versionCode = 16
+        versionName = "1.1.12"
 
         // EMAS 与厂商通道的参数编进 BuildConfig（来源于不入库的 local.properties，见 push/EmasPush.kt、push/VendorPush.kt）；
         // 华为、荣耀、vivo 的 SDK 是从清单的 meta-data 里读参数的，也从这里填进清单（没配是空的）
@@ -191,6 +205,17 @@ android {
         buildConfig = true
     }
 
+    signingConfigs {
+        if (hasReleaseSigning) {
+            create("release") {
+                storeFile = file(releaseStoreFile!!)
+                storePassword = releaseStorePassword
+                keyAlias = releaseKeyAlias
+                keyPassword = releaseKeyPassword
+            }
+        }
+    }
+
     buildTypes {
         // 默认连的服务器按构建类型区分：调试包是模拟器访问开发机的地址，发布包连线上（见 ServerConfig.android.kt）
         debug {
@@ -199,17 +224,33 @@ android {
             buildConfigField("String", "DEFAULT_BASE_URL", "\"" + (debugBaseUrl ?: "http://10.0.2.2:8090") + "\"")
         }
         release {
-            isMinifyEnabled = false
+            isMinifyEnabled = true
+            isShrinkResources = true
+            proguardFiles(
+                getDefaultProguardFile("proguard-android-optimize.txt"),
+                "proguard-rules.pro",
+            )
             buildConfigField("String", "DEFAULT_BASE_URL", "\"https://47.103.65.160\"")
-            // 项目还没有正式签名证书，发布包先用调试证书签：已装的也都是调试证书签的，能直接覆盖升级。
-            // 换正式证书前要记得：换过之后旧包都得卸载重装
-            signingConfig = signingConfigs.getByName("debug")
+            if (hasReleaseSigning) {
+                signingConfig = signingConfigs.getByName("release")
+            }
         }
     }
 
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
+    }
+}
+
+gradle.taskGraph.whenReady {
+    val wantsReleasePackage = allTasks.any {
+        it.path.startsWith(":composeApp:") &&
+            it.name.contains("Release") &&
+            (it.name.startsWith("assemble") || it.name.startsWith("package") || it.name.startsWith("bundle"))
+    }
+    if (wantsReleasePackage && !hasReleaseSigning) {
+        error("缺少正式签名配置：请在 local.properties 设置 one.release.storeFile / storePassword / keyAlias / keyPassword（绝不提交到 Git）")
     }
 }
 

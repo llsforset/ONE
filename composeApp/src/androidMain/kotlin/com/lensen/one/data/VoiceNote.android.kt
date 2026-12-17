@@ -11,6 +11,7 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.runtime.Composable
 import androidx.core.content.ContextCompat
 import java.io.File
+import kotlin.concurrent.thread
 
 /** 录音最长多少毫秒：到了系统自己停，再通过 onMax 告诉界面 */
 private const val MAX_MS = 60_000
@@ -93,47 +94,142 @@ actual class VoiceRecorder {
 }
 
 actual class VoicePlayer {
+    private val lock = Any()
+    private val main = Handler(Looper.getMainLooper())
+    private var generation = 0L
     private var player: MediaPlayer? = null
     private var playingFile: File? = null
     private var onEnd: (() -> Unit)? = null
+    private var prepared = false
 
     actual fun play(bytes: ByteArray, onEnd: () -> Unit) {
-        stop()
-        val target = File(TokenStore.applicationContext.cacheDir, "play_${System.currentTimeMillis()}.m4a")
-        this.onEnd = onEnd
-        val p = MediaPlayer()
-        try {
-            target.writeBytes(bytes)
-            playingFile = target
-            p.setDataSource(target.absolutePath)
-            p.setOnCompletionListener { finished() }
-            p.setOnErrorListener { _, _, _ ->
-                finished()
-                true
+        val prevCallback: (() -> Unit)?
+        val prevPlayer: MediaPlayer?
+        val prevFile: File?
+        val wasPrepared: Boolean
+        val gen: Long
+        synchronized(lock) {
+            prevCallback = this.onEnd
+            prevPlayer = this.player
+            prevFile = this.playingFile
+            wasPrepared = this.prepared
+            this.onEnd = onEnd
+            this.player = null
+            this.playingFile = null
+            this.prepared = false
+            gen = ++generation
+        }
+        releaseQuietly(prevPlayer, prevFile, wasPrepared)
+        dispatchMain(prevCallback)
+
+        val cacheDir = TokenStore.applicationContext.cacheDir
+        // 写临时文件与 MediaPlayer.prepareAsync 都放到后台线程，避免阻塞主线程
+        thread(name = "voice-prep", isDaemon = true) {
+            val target = File(cacheDir, "play_${System.currentTimeMillis()}_$gen.m4a")
+            val p = try {
+                target.writeBytes(bytes)
+                if (!synchronized(lock) { generation == gen }) {
+                    target.delete()
+                    return@thread
+                }
+                MediaPlayer()
+            } catch (_: Exception) {
+                target.delete()
+                finished(expectedGen = gen)
+                return@thread
             }
-            p.prepare()
-            p.start()
-            player = p
-        } catch (e: Exception) {
-            runCatching { p.release() }
-            finished()
+            try {
+                p.setDataSource(target.absolutePath)
+                p.setOnCompletionListener { finished(expectedGen = gen) }
+                p.setOnErrorListener { _, _, _ ->
+                    finished(expectedGen = gen)
+                    true
+                }
+                p.setOnPreparedListener { mp ->
+                    val shouldStart = synchronized(lock) {
+                        if (generation == gen && player === mp) {
+                            prepared = true
+                            true
+                        } else {
+                            false
+                        }
+                    }
+                    if (shouldStart) {
+                        try {
+                            mp.start()
+                        } catch (_: Exception) {
+                            finished(expectedGen = gen)
+                        }
+                    } else {
+                        runCatching { mp.release() }
+                    }
+                }
+                val attached = synchronized(lock) {
+                    if (generation == gen) {
+                        player = p
+                        playingFile = target
+                        p.prepareAsync()
+                        true
+                    } else {
+                        false
+                    }
+                }
+                if (!attached) {
+                    runCatching { p.release() }
+                    target.delete()
+                }
+            } catch (_: Exception) {
+                val owned = synchronized(lock) { player === p }
+                if (!owned) {
+                    runCatching { p.release() }
+                    target.delete()
+                }
+                finished(expectedGen = gen)
+            }
         }
     }
 
-    actual fun stop() = finished()
+    actual fun stop() {
+        finished(expectedGen = null)
+    }
 
-    /** 收尾：放开着的那条（只会调一次），再把临时文件删掉 */
-    private fun finished() {
-        val callback = onEnd
-        onEnd = null
-        player?.let { p ->
+    /** 收尾：放开着的那条（只会调一次），再把临时文件删掉。expectedGen != null 时仅在仍是当前代才生效 */
+    private fun finished(expectedGen: Long?) {
+        val callback: (() -> Unit)?
+        val currentPlayer: MediaPlayer?
+        val currentFile: File?
+        val wasPrepared: Boolean
+        synchronized(lock) {
+            if (expectedGen != null && generation != expectedGen) return
+            if (expectedGen == null) generation++
+            callback = onEnd
+            onEnd = null
+            currentPlayer = player
             player = null
-            runCatching { p.stop() }
+            currentFile = playingFile
+            playingFile = null
+            wasPrepared = prepared
+            prepared = false
+        }
+        releaseQuietly(currentPlayer, currentFile, wasPrepared)
+        dispatchMain(callback)
+    }
+
+    private fun releaseQuietly(p: MediaPlayer?, file: File?, wasPrepared: Boolean) {
+        if (p != null) {
+            if (wasPrepared) runCatching { p.stop() }
             runCatching { p.release() }
         }
-        playingFile?.delete()
-        playingFile = null
-        callback?.invoke()
+        file?.delete()
+    }
+
+    private fun dispatchMain(callback: (() -> Unit)?) {
+        if (callback == null) return
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            callback()
+        } else {
+            main.post { callback() }
+        }
     }
 }
 

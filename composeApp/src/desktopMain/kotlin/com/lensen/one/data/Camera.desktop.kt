@@ -18,7 +18,7 @@ import androidx.compose.ui.unit.dp
 
 /** 桌面端没接摄像头（V1 只在安卓上发布）：给一页说明，点一下关闭 */
 @Composable
-actual fun CameraCapture(onPhoto: (ByteArray) -> Unit, onClose: () -> Unit, onUnavailable: (reason: String) -> Unit) {
+actual fun CameraCapture(onPhoto: (CompressedImage) -> Unit, onClose: () -> Unit, onUnavailable: (reason: String) -> Unit) {
     Box(Modifier.fillMaxSize().background(Color.Black), contentAlignment = Alignment.Center) {
         Column(horizontalAlignment = Alignment.CenterHorizontally) {
             Text("桌面版还不能拍照", color = Color.White, style = MaterialTheme.typography.bodyLarge)

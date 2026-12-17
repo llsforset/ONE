@@ -14,3 +14,5 @@ internal actual fun enableRecentsProtection() = Unit
 internal actual fun setScreenSecure(secure: Boolean) = Unit
 
 internal actual fun cancelAllNotifications() = Unit
+
+internal actual fun copySensitiveText(text: String): Boolean = false

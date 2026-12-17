@@ -14,3 +14,10 @@ internal expect fun setScreenSecure(secure: Boolean)
 
 /** 清除本应用已弹出的全部系统通知（进入假界面、忘记密码重置时调用） */
 internal expect fun cancelAllNotifications()
+
+/**
+ * 复制敏感文本到系统剪贴板。
+ * Android 13+（API 33+）会附加 EXTRA_IS_SENSITIVE 隐藏系统剪贴板浮窗明文预览。
+ * 返回 true 表示已由平台原生剪贴板写入；false 表示交由调用方走 Compose 剪贴板回退。
+ */
+internal expect fun copySensitiveText(text: String): Boolean

@@ -355,6 +355,8 @@ data class AppUpdateInfo(
     val versionCode: Int = 0,
     val url: String = "",
     val sha256: String? = null,
+    val packageName: String? = null,
+    val signingSha256: String? = null,
 )
 
 /** 业务异常：code 对应服务端错误码 */

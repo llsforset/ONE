@@ -139,6 +139,7 @@ import androidx.compose.ui.window.Popup
 import androidx.compose.ui.window.PopupPositionProvider
 import androidx.compose.ui.window.PopupProperties
 import com.lensen.one.data.AppLog
+import com.lensen.one.data.CompressedImage
 import com.lensen.one.data.ConversationView
 import com.lensen.one.data.MemberInfo
 import com.lensen.one.data.MessageView
@@ -154,7 +155,10 @@ import com.lensen.one.data.compressForChat
 import com.lensen.one.data.decodeImageScaled
 import com.lensen.one.data.CameraCapture
 import com.lensen.one.data.MediaSaver
+import com.lensen.one.data.copySensitiveText
+import com.lensen.one.data.hasSaveImagePermission
 import com.lensen.one.data.rememberImagePicker
+import com.lensen.one.data.rememberSaveImagePermissionRequest
 import com.lensen.one.ui.AdminName
 import com.lensen.one.ui.BackHandler
 import com.lensen.one.ui.DateUtil
@@ -536,8 +540,8 @@ fun ChatDetailScreen(
     var deleting by remember(conversation.id) { mutableStateOf<MessageView?>(null) }
     /** 点开看大图的那条图片消息 */
     var viewing by remember(conversation.id) { mutableStateOf<MessageView?>(null) }
-    /** 拍到了、还没确认的照片：先给人看一眼，点「发送」才发出去 */
-    var shot by remember(conversation.id) { mutableStateOf<ByteArray?>(null) }
+    /** 拍到了、还没确认的照片：先给人看一眼，点「发送」才发出去（拍照页已转正并压好，避免二次压缩） */
+    var shot by remember(conversation.id) { mutableStateOf<CompressedImage?>(null) }
     /** 相册里选好、还没发出去的图片：挂在输入栏上面，可以先打字，点发送才发出去 */
     val pending = remember(conversation.id) { mutableStateListOf<PendingImage>() }
     /** 正在放大看的、还没发出去的那张图 */
@@ -737,10 +741,8 @@ fun ChatDetailScreen(
             .collect { if (stickNow.value) scrollToBottom(animate = false) }
     }
 
-    /** 压小、上传、发出去。相册里选的和拍出来的照片最后都走这里 */
-    suspend fun sendUploadedImage(bytes: ByteArray, quoteId: Long?): MessageView {
-        val compressed = withContext(Dispatchers.Default) { compressForChat(bytes) }
-            ?: throw IllegalStateException("这张图片处理不了，换一张试试")
+    /** 直接上传已经压好的图片并发出去（相机拍照已转正并压缩，直接走这里避免二次 JPEG 压缩） */
+    suspend fun uploadAndSendCompressed(compressed: CompressedImage, quoteId: Long?): MessageView {
         val uploaded = repo.uploadImage(compressed.bytes, "chat_${Clock.System.now().toEpochMilliseconds()}.jpg", "image/jpeg")
         return repo.sendImage(
             conversation.id,
@@ -749,6 +751,13 @@ fun ChatDetailScreen(
             compressed.height.takeIf { it > 0 },
             quoteId,
         )
+    }
+
+    /** 压小、上传、发出去（相册选出来的原图走这里） */
+    suspend fun sendUploadedImage(bytes: ByteArray, quoteId: Long?): MessageView {
+        val compressed = withContext(Dispatchers.Default) { compressForChat(bytes) }
+            ?: throw IllegalStateException("这张图片处理不了，换一张试试")
+        return uploadAndSendCompressed(compressed, quoteId)
     }
 
     /** 一条还没发出去的消息在列表里的样子：和发成功之后服务端给的那条一样，只是 id 是本地的（见 enqueue） */
@@ -851,14 +860,14 @@ fun ChatDetailScreen(
         }
     }
 
-    /** 发一张照片（拍完点过「发送」的）：气泡先出来，缩略图解出来再补上；压小、传上去、发出去 */
-    fun sendImage(bytes: ByteArray) {
+    /** 发一张照片（拍完点过「发送」的）：气泡先出来，缩略图解出来再补上；直接复用已压缩结果上传发送 */
+    fun sendImage(compressed: CompressedImage) {
         val quote = quoting
         quoting = null
-        val out = enqueue(draft("IMAGE", "", quote)) { sendUploadedImage(bytes, quote?.id) }
+        val out = enqueue(draft("IMAGE", "", quote)) { uploadAndSendCompressed(compressed, quote?.id) }
         scope.launch {
-            val preview = withContext(Dispatchers.Default) { decodeImageScaled(bytes, 720) }
-            out.pending.value = preview?.let { PendingImage(bytes, "image/jpeg", "shot.jpg", it) }
+            val preview = withContext(Dispatchers.Default) { decodeImageScaled(compressed.bytes, 720) }
+            out.pending.value = preview?.let { PendingImage(compressed.bytes, "image/jpeg", "shot.jpg", it) }
         }
     }
 
@@ -920,8 +929,7 @@ fun ChatDetailScreen(
         }
     }
 
-    /** 把一条图片消息存到相册。存的是服务端上那张原图，不是列表里的缩略图 */
-    fun saveImage(msg: MessageView) {
+    fun saveImageNow(msg: MessageView) {
         scope.launch {
             safeCall(setBusy, showMessage, onSessionExpired) {
                 val bytes = repo.fetchMessageImage(msg.id)
@@ -932,6 +940,23 @@ fun ChatDetailScreen(
                 showMessage(problem ?: "已保存到相册")
             }
         }
+    }
+
+    var pendingSaveMsg by remember(conversation.id) { mutableStateOf<MessageView?>(null) }
+    val requestSavePermission = rememberSaveImagePermissionRequest { granted ->
+        val target = pendingSaveMsg ?: return@rememberSaveImagePermissionRequest
+        pendingSaveMsg = null
+        if (granted) saveImageNow(target) else showMessage("没有存储权限，保存失败")
+    }
+
+    /** 把一条图片消息存到相册。存的是服务端上那张原图，不是列表里的缩略图 */
+    fun saveImage(msg: MessageView) {
+        if (!hasSaveImagePermission()) {
+            pendingSaveMsg = msg
+            requestSavePermission()
+            return
+        }
+        saveImageNow(msg)
     }
 
     /** 点一条语音：没在放就放，正在放或正在下载就停；同一时间只放一条 */
@@ -947,7 +972,7 @@ fun ChatDetailScreen(
             try {
                 val bytes = repo.fetchMessageAudio(msg.id)
                 // 取的这会儿又点了别的（或者关了页面）：这条不放了
-                if (playingId == msg.id) player.play(bytes) { playingId = 0L }
+                if (playingId == msg.id) player.play(bytes) { if (playingId == msg.id) playingId = 0L }
             } catch (e: CancellationException) {
                 throw e
             } catch (_: SessionExpiredException) {
@@ -1124,7 +1149,9 @@ fun ChatDetailScreen(
                                         }
                                     } else if (!msg.isVoice) {
                                         BubbleMenuItem(Icons.Outlined.ContentPaste, "复制") {
-                                            clipboard.setText(AnnotatedString(msg.content))
+                                            if (!copySensitiveText(msg.content)) {
+                                                clipboard.setText(AnnotatedString(msg.content))
+                                            }
                                             showMessage("已复制")
                                             pressing = null
                                         }
@@ -1364,17 +1391,9 @@ fun ChatDetailScreen(
         ChatImageViewer(photo, images[photo.id], repo, onSessionExpired, onDismiss = { viewing = null })
     }
 
-    // 放大看一张还没发出去的图：盖住整个聊天页面，点一下或按返回关掉（图还挂着，不会因此发出去或被撤掉）
+    // 放大看一张还没发出去的图：复用全屏看图（支持缩放，点一下或按返回关掉；图还挂着，不会因此发出去或被撤掉）
     previewing?.let { image ->
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .background(Color.Black.copy(alpha = 0.94f))
-                .clickable { previewing = null },
-            contentAlignment = Alignment.Center,
-        ) {
-            Image(bitmap = image.preview, contentDescription = null, modifier = Modifier.fillMaxSize(), contentScale = ContentScale.Fit)
-        }
+        FullScreenImage(image.preview, null, "", onDismiss = { previewing = null })
     }
 
     // 拍照页盖在整个聊天页上面：拍完先进预览，点了「发送」才发；关掉就回到聊天
@@ -1391,16 +1410,16 @@ fun ChatDetailScreen(
             },
         )
     }
-    shot?.let { bytes ->
+    shot?.let { photo ->
         PhotoConfirm(
-            bytes = bytes,
+            bytes = photo.bytes,
             onRetake = {
                 shot = null
                 cameraOpen = true
             },
             onSend = {
                 shot = null
-                sendImage(bytes)
+                sendImage(photo)
             },
             onCancel = { shot = null },
         )

@@ -28,7 +28,7 @@ expect fun rememberMultiImagePicker(maxItems: Int, onPicked: (List<PickedImage>)
  */
 @Composable
 expect fun CameraCapture(
-    onPhoto: (ByteArray) -> Unit,
+    onPhoto: (CompressedImage) -> Unit,
     onClose: () -> Unit,
     onUnavailable: (reason: String) -> Unit = {},
 )

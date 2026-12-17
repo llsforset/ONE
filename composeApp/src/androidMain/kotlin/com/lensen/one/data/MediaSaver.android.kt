@@ -1,9 +1,15 @@
 package com.lensen.one.data
 
+import android.Manifest
 import android.content.ContentValues
+import android.content.pm.PackageManager
 import android.os.Build
 import android.os.Environment
 import android.provider.MediaStore
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.runtime.Composable
+import androidx.core.content.ContextCompat
 
 /** 安卓：存进系统相册的 Pictures/ONE（安卓 10 起不用申请存储权限；更早的系统要在清单里声明写存储的权限） */
 actual object MediaSaver {
@@ -44,5 +50,23 @@ actual object MediaSaver {
         "没有存储权限，保存失败"
     } catch (_: Exception) {
         "保存失败，请稍后再试"
+    }
+}
+
+actual fun hasSaveImagePermission(): Boolean =
+    Build.VERSION.SDK_INT >= 29 ||
+        ContextCompat.checkSelfPermission(
+            TokenStore.applicationContext,
+            Manifest.permission.WRITE_EXTERNAL_STORAGE,
+        ) == PackageManager.PERMISSION_GRANTED
+
+@Composable
+actual fun rememberSaveImagePermissionRequest(onResult: (Boolean) -> Unit): () -> Unit {
+    val launcher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        onResult(granted)
+    }
+    return {
+        if (Build.VERSION.SDK_INT >= 29) onResult(true)
+        else launcher.launch(Manifest.permission.WRITE_EXTERNAL_STORAGE)
     }
 }

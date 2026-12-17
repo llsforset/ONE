@@ -2,6 +2,9 @@
 .gradle
 **/build/
 /local.properties
+*.jks
+*.keystore
+*.p12
 .idea
 .DS_Store
 /captures

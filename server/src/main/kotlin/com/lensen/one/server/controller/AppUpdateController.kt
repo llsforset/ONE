@@ -42,6 +42,7 @@ class AppUpdateController(
     private var cachedApkHash: Triple<Long, Long, String>? = null
 
     private val hex64 = Regex("^[0-9a-fA-F]{64}$")
+    private val pkgPattern = Regex("^[a-zA-Z0-9_.]{1,128}$")
 
     @GetMapping("/latest")
     fun latest(@RequestParam(required = false, defaultValue = "0") current: Int): ApiResponse<Map<String, Any>> {
@@ -59,6 +60,8 @@ class AppUpdateController(
         val latestCode = (map["versionCode"] as? Number)?.toInt() ?: 0
         val hasUpdate = latestCode > current
         val sha256 = (map["sha256"] as? String)?.trim()?.takeIf { hex64.matches(it) }?.lowercase() ?: currentApkSha256()
+        val packageName = (map["packageName"] as? String)?.trim()?.takeIf { pkgPattern.matches(it) }
+        val signingSha256 = (map["signingSha256"] as? String)?.trim()?.takeIf { hex64.matches(it) }?.lowercase()
         val body = linkedMapOf<String, Any>(
             "hasUpdate" to hasUpdate,
             "versionName" to (map["versionName"] ?: ""),
@@ -66,6 +69,8 @@ class AppUpdateController(
             "url" to "/api/app/download",
         )
         if (!sha256.isNullOrBlank()) body["sha256"] = sha256
+        if (!packageName.isNullOrBlank()) body["packageName"] = packageName
+        if (!signingSha256.isNullOrBlank()) body["signingSha256"] = signingSha256
         return ApiResponse.ok(body)
     }
 

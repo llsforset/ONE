@@ -64,7 +64,6 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import com.lensen.one.data.ApiClient
-import com.lensen.one.data.ApkInstaller
 import com.lensen.one.data.AppUpdateInfo
 import com.lensen.one.data.AppMeta
 import com.lensen.one.data.ConversationView
@@ -1215,19 +1214,15 @@ private fun MainScreen(
                 updatePrompt?.let { info ->
                     UpdateDialog(
                         versionName = info.versionName,
+                        downloadUrl = repo.apkDownloadUrl(),
+                        expectedSha256 = info.sha256,
+                        targetPackageName = info.packageName,
+                        targetSigningSha256 = info.signingSha256,
                         onLater = onUpdateLater,
                         onIgnore = { onUpdateIgnored(info.versionCode) },
                         // 不放「暂不更新」按钮：点窗口外面就收起来，下次打开还会弹
                         laterLabel = null,
-                        onDownload = {
-                            onUpdateLater()
-                            scope.launch {
-                                safeCall(setBusy = setBusy, showMessage = { showMessage(it) }, onSessionExpired = onSessionExpired) {
-                                    ApkInstaller.downloadAndInstall(repo.apkDownloadUrl(), info.sha256)
-                                    showMessage("下载完成，请在系统弹窗中确认安装")
-                                }
-                            }
-                        },
+                        onDone = { showMessage(it) },
                     )
                 }
             }

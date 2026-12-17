@@ -60,7 +60,6 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.lensen.one.data.ApkInstaller
 import com.lensen.one.data.AppMeta
 import com.lensen.one.data.AppUpdateInfo
 import com.lensen.one.data.MemberInfo
@@ -131,6 +130,7 @@ fun MeScreen(
     }
 
     fun checkUpdate() {
+        if (checkingUpdate) return
         scope.launch {
             safeCall(
                 setBusy = { checkingUpdate = it },
@@ -420,16 +420,12 @@ fun MeScreen(
         updateDialog?.let { info ->
             UpdateDialog(
                 versionName = info.versionName,
+                downloadUrl = repo.apkDownloadUrl(),
+                expectedSha256 = info.sha256,
+                targetPackageName = info.packageName,
+                targetSigningSha256 = info.signingSha256,
                 onLater = { updateDialog = null },
-                onDownload = {
-                    updateDialog = null
-                    scope.launch {
-                        safeCall(setBusy, showMessage, onSessionExpired) {
-                            ApkInstaller.downloadAndInstall(repo.apkDownloadUrl(), info.sha256)
-                            showMessage("下载完成，请在系统弹窗中确认安装")
-                        }
-                    }
-                },
+                onDone = showMessage,
             )
         }
     }
